@@ -2,11 +2,11 @@ import React, { useState } from 'react';
 import { View, StyleSheet, Text, TouchableOpacity, Image } from 'react-native';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
-import PremiumButton from '../../../../components/PremiumButton';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
+import PremiumButton from '../../../components/PremiumButton';
 import { MapPin, Map, Navigation, FileText, Camera } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 
 export default function AddressStep({ formData, updateData }) {
   const { colors, isDarkMode } = useTheme();

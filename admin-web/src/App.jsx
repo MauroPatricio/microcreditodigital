@@ -23,6 +23,10 @@ const ProtectedRoute = ({ children, roles }) => {
 
   if (!user) return <Navigate to="/login" />;
 
+  if (user.mustChangePassword) {
+    return <Navigate to="/login" replace />;
+  }
+
   if (roles && !roles.includes(user.role)) {
     return <Navigate to="/dashboard" />;
   }
@@ -75,11 +79,15 @@ import CommunicationTemplates from './pages/CommunicationTemplates.jsx';
 import CommunicationHistory from './pages/CommunicationHistory.jsx';
 import UserList from './pages/UserList.jsx';
 import UserForm from './pages/UserForm.jsx';
-import PrivacyPolicy from './pages/LegalTerms.jsx';
+import LegalPrivacy from './pages/LegalPrivacy.jsx';
+import TermsAndConditions from './pages/TermsAndConditions.jsx';
 import RolesManagement from './pages/RolesManagement.jsx';
 import SuperAdminPackages from './pages/SuperAdminPackages.jsx';
+import CreditSimulatorSettings from './pages/CreditSimulatorSettings.jsx';
+import RiskManagement from './pages/RiskManagement.jsx';
 
 import LandingPage from './pages/LandingPage.jsx';
+import PlansPage from './pages/PlansPage.jsx';
 
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -91,6 +99,9 @@ function App() {
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/landing" element={<LandingPage />} />
+            <Route path="/planos" element={<PlansPage />} />
+            <Route path="/planos/:slug" element={<PlansPage />} />
+            <Route path="/plans" element={<PlansPage />} />
             <Route path="/institution-management" element={<ProtectedRoute roles={['super_admin']}><InstitutionManagement /></ProtectedRoute>} />
             <Route path="/superadmin-packages" element={<ProtectedRoute roles={['super_admin']}><SuperAdminPackages initialTab="packages" /></ProtectedRoute>} />
             <Route path="/superadmin-subscriptions" element={<ProtectedRoute roles={['super_admin']}><SuperAdminPackages initialTab="subscriptions" /></ProtectedRoute>} />
@@ -114,11 +125,14 @@ function App() {
             <Route path="/my-commissions" element={<ProtectedRoute><MyCommissions /></ProtectedRoute>} />
             <Route path="/sms-logs" element={<ProtectedRoute><SmsLogs /></ProtectedRoute>} />
             <Route path="/audit-logs" element={<ProtectedRoute roles={['owner', 'admin']}><AuditLogs /></ProtectedRoute>} />
-            <Route path="/pending-documents" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'super_admin', 'supervisor']}><PendingDocuments /></ProtectedRoute>} />
+            <Route path="/pending-documents" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'super_admin', 'supervisor', 'agent', 'analyst', 'representative']}><PendingDocuments /></ProtectedRoute>} />
             <Route path="/whatsapp-settings" element={<ProtectedRoute><WhatsAppSettings /></ProtectedRoute>} />
             <Route path="/contract-templates" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'super_admin', 'supervisor']}><ContractTemplates /></ProtectedRoute>} />
             <Route path="/global-dashboard" element={<ProtectedRoute roles={['owner', 'super_admin']}><GlobalDashboard /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute roles={['owner', 'admin']}><InstitutionSettings /></ProtectedRoute>} />
+            <Route path="/settings/credit-simulator" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'super_admin']}><CreditSimulatorSettings /></ProtectedRoute>} />
+            <Route path="/credit-simulator" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'super_admin']}><CreditSimulatorSettings /></ProtectedRoute>} />
+            <Route path="/risk-management" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'supervisor', 'super_admin', 'analyst', 'auditor']}><RiskManagement /></ProtectedRoute>} />
             <Route path="/my-subscription" element={<ProtectedRoute roles={['owner', 'admin', 'super_admin']}><MySubscription /></ProtectedRoute>} />
             <Route path="/institutions/new" element={<ProtectedRoute roles={['owner']}><InstitutionOnboarding /></ProtectedRoute>} />
             <Route path="/system-status" element={<ProtectedRoute roles={['owner', 'admin']}><SystemStatus /></ProtectedRoute>} />
@@ -138,7 +152,14 @@ function App() {
             <Route path="/users/:id" element={<ProtectedRoute roles={['owner', 'admin', 'super_admin']}><UserForm /></ProtectedRoute>} />
             <Route path="/roles" element={<ProtectedRoute><Layout><RolesManagement /></Layout></ProtectedRoute>} />
 
-            <Route path="/privacy" element={<PrivacyPolicy />} />
+            {/* Public Legal Pages for Google Play & Compliance */}
+            <Route path="/privacy" element={<LegalPrivacy />} />
+            <Route path="/privacy-policy" element={<LegalPrivacy />} />
+            <Route path="/politica-de-privacidade" element={<LegalPrivacy />} />
+            <Route path="/terms" element={<TermsAndConditions />} />
+            <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
+            <Route path="/termos" element={<TermsAndConditions />} />
+            <Route path="/termos-e-condicoes" element={<TermsAndConditions />} />
           </Routes>
         </Router>
       </AuthProvider>

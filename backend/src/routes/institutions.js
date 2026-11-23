@@ -4,6 +4,8 @@ import SubscriptionRequest from '../models/SubscriptionRequest.js';
 import SubscriptionPackage, { seedDefaultPackages } from '../models/SubscriptionPackage.js';
 import Credit from '../models/Credit.js';
 import User from '../models/User.js';
+import Installment from '../models/Installment.js';
+import { calculateConfidence } from '../services/confidenceService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import uploadPaymentReceipt from '../middleware/uploadPaymentMiddleware.js';
@@ -247,6 +249,15 @@ router.put('/my', protect, authorize('owner', 'admin'), auditAction('Institution
         }
 
         const payload = { ...req.body };
+
+        // Não permitir valores negativos nas taxas de juro, gestão e multas
+        if (payload.settings?.interestRates) {
+            const rates = payload.settings.interestRates;
+            if (rates.default !== undefined) rates.default = Math.max(0, Number(rates.default) || 0);
+            if (rates.management !== undefined) rates.management = Math.max(0, Number(rates.management) || 0);
+            if (rates.late !== undefined) rates.late = Math.max(0, Number(rates.late) || 0);
+        }
+
         if (payload.settings?.notificationSettings?.emailConfig) {
             const prevCfg = current.settings?.notificationSettings?.emailConfig?.toObject?.()
                 || current.settings?.notificationSettings?.emailConfig
@@ -353,6 +364,163 @@ router.post('/my/test-email', protect, authorize('owner', 'admin'), async (req, 
     }
 });
 
+// @route   GET /api/institutions/simulator-config
+// @desc    Obter configurações do simulador de crédito da instituição
+// @access  Private (Owner, Admin, Manager, Supervisor)
+router.get('/simulator-config', protect, async (req, res) => {
+    try {
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const institution = await Institution.findById(instId);
+        if (!institution) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada' });
+        }
+
+        const config = institution.settings?.creditSimulator || {
+            minAmount: 500,
+            initialAmount: 2000,
+            maxAmount: 50000,
+            stepAmount: 100,
+            newClientLimit: 2000,
+            recurringClientMaxLimit: 20000,
+            terms: [
+                { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0, description: 'Microcrédito de curto prazo (15 dias)' },
+                { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0, description: 'Microcrédito de médio prazo (21 dias)' },
+                { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0, description: 'Microcrédito regular (30 dias)' }
+            ],
+            calculationMethod: 'flat',
+            taxRate: 0,
+            lateFeeDailyRate: 1,
+            lateFeeFixed: 50,
+            gracePeriodDays: 0,
+            progressiveLimit: {
+                minPaidCreditsForLevel2: 3,
+                minDaysObservationLevel2: 60,
+                level2IncreasePercentage: 15,
+                minPaidCreditsForLevel3: 6,
+                level3IncreasePercentage: 25,
+                maxDebtToIncomeRatio: 40,
+                autoApproveIncrease: false
+            }
+        };
+
+        res.json({
+            success: true,
+            data: config
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   PUT /api/institutions/simulator-config
+// @desc    Atualizar configurações do simulador de crédito
+// @access  Private (Owner, Admin, Manager)
+router.put('/simulator-config', protect, authorize('owner', 'admin', 'manager', 'super_admin'), auditAction('Institution', 'update_simulator_config', 'high'), async (req, res) => {
+    try {
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const institution = await Institution.findById(instId);
+        if (!institution) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada' });
+        }
+
+        const incoming = req.body;
+
+        // Validar e garantir que os prazos são exatamente 15, 21 e 30 dias
+        let terms = incoming.terms;
+        if (!Array.isArray(terms) || terms.length === 0) {
+            terms = [
+                { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0 },
+                { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0 },
+                { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0 }
+            ];
+        } else {
+            // Assegurar que os 3 prazos existem
+            const validDays = [15, 21, 30];
+            terms = validDays.map(d => {
+                const found = terms.find(t => Number(t.days) === d);
+                if (found) {
+                    return {
+                        days: d,
+                        label: found.label || `${d} Dias`,
+                        active: Boolean(found.active),
+                        interestRate: Math.max(0, parseFloat(found.interestRate) || 0),
+                        feeRate: Math.max(0, parseFloat(found.feeRate) || 0),
+                        fixedFee: Math.max(0, parseFloat(found.fixedFee) || 0),
+                        description: found.description || `Microcrédito de ${d} dias`
+                    };
+                }
+                return {
+                    days: d,
+                    label: `${d} Dias`,
+                    active: true,
+                    interestRate: d === 15 ? 10 : (d === 21 ? 15 : 20),
+                    feeRate: 0,
+                    fixedFee: 0,
+                    description: `Microcrédito de ${d} dias`
+                };
+            });
+        }
+
+        // Pelo menos 1 prazo deve estar ativo
+        if (!terms.some(t => t.active)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Pelo menos um prazo de crédito (15, 21 ou 30 dias) deve estar ativo.'
+            });
+        }
+
+        const minAmount = Math.max(100, parseFloat(incoming.minAmount) || 500);
+        const initialAmount = Math.max(minAmount, parseFloat(incoming.initialAmount) || 2000);
+        const maxAmount = Math.max(initialAmount, parseFloat(incoming.maxAmount) || 50000);
+        const newClientLimit = Math.max(minAmount, parseFloat(incoming.newClientLimit) || initialAmount);
+        const recurringClientMaxLimit = Math.min(maxAmount, Math.max(newClientLimit, parseFloat(incoming.recurringClientMaxLimit) || 20000));
+        const stepAmount = Math.max(10, parseFloat(incoming.stepAmount) || 100);
+
+        const creditSimulator = {
+            minAmount,
+            initialAmount,
+            maxAmount,
+            stepAmount,
+            newClientLimit,
+            recurringClientMaxLimit,
+            terms,
+            calculationMethod: incoming.calculationMethod === 'declining_balance' ? 'declining_balance' : 'flat',
+            taxRate: Math.max(0, parseFloat(incoming.taxRate) || 0),
+            lateFeeDailyRate: Math.max(0, parseFloat(incoming.lateFeeDailyRate) || 1),
+            lateFeeFixed: Math.max(0, parseFloat(incoming.lateFeeFixed) || 50),
+            gracePeriodDays: Math.max(0, parseInt(incoming.gracePeriodDays) || 0),
+            progressiveLimit: {
+                minPaidCreditsForLevel2: Math.max(1, parseInt(incoming.progressiveLimit?.minPaidCreditsForLevel2) || 3),
+                minDaysObservationLevel2: Math.max(1, parseInt(incoming.progressiveLimit?.minDaysObservationLevel2) || 60),
+                level2IncreasePercentage: Math.max(1, parseFloat(incoming.progressiveLimit?.level2IncreasePercentage) || 15),
+                minPaidCreditsForLevel3: Math.max(2, parseInt(incoming.progressiveLimit?.minPaidCreditsForLevel3) || 6),
+                level3IncreasePercentage: Math.max(1, parseFloat(incoming.progressiveLimit?.level3IncreasePercentage) || 25),
+                maxDebtToIncomeRatio: Math.max(10, parseFloat(incoming.progressiveLimit?.maxDebtToIncomeRatio) || 40),
+                autoApproveIncrease: Boolean(incoming.progressiveLimit?.autoApproveIncrease)
+            }
+        };
+
+        if (!institution.settings) institution.settings = {};
+        institution.settings.creditSimulator = creditSimulator;
+
+        // Sincronizar loanLimits gerais
+        institution.settings.loanLimits = {
+            min: minAmount,
+            max: maxAmount
+        };
+
+        await institution.save();
+
+        res.json({
+            success: true,
+            message: 'Configurações do simulador de crédito salvas com sucesso!',
+            data: creditSimulator
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 // @route   GET /api/institutions/stats/global
 // @desc    Métricas consolidadas de todas as instituições do Owner
 // @access  Private (Owner)
@@ -362,9 +530,24 @@ router.get('/stats/global', protect, authorize('owner', 'super_admin'), async (r
         const institutions = await Institution.find(query);
         const instIds = institutions.map(i => i._id);
 
-        const volumeData = await Credit.aggregate([
-            { $match: { institution: { $in: instIds } } },
-            { $group: { _id: '$institution', totalValue: { $sum: '$amount' } } }
+        const startOfMonth = new Date();
+        startOfMonth.setDate(1);
+        startOfMonth.setHours(0, 0, 0, 0);
+
+        const [volumeData, clients, credits, installments] = await Promise.all([
+            Credit.aggregate([
+                { $match: { institution: { $in: instIds } } },
+                { $group: { _id: '$institution', totalValue: { $sum: '$amount' } } }
+            ]),
+            User.find({ role: 'client', institution: { $in: instIds } })
+                .select('_id institution riskProfile creditLimit createdAt')
+                .lean(),
+            Credit.find({ institution: { $in: instIds } })
+                .select('_id client institution amount approvedAmount totalPayable totalPaid status overdueDays timesLate delayPenalties createdAt')
+                .lean(),
+            Installment.find({ institution: { $in: instIds } })
+                .select('credit client institution status dueDate paidAt totalAmount paidAmount lateFee')
+                .lean()
         ]);
 
         const volumeMap = {};
@@ -372,13 +555,123 @@ router.get('/stats/global', protect, authorize('owner', 'super_admin'), async (r
             volumeMap[v._id.toString()] = v.totalValue;
         });
 
-        // Aqui faríamos agregações complexas em Credits, Installments, etc.
-        // Por agora, retornamos um resumo básico
+        // Agrupar créditos e parcelas por cliente para cálculo real de confiança
+        const creditsByClient = {};
+        credits.forEach(c => {
+            const cid = c.client?.toString();
+            if (!cid) return;
+            if (!creditsByClient[cid]) creditsByClient[cid] = [];
+            creditsByClient[cid].push(c);
+        });
+
+        const installmentsByClient = {};
+        installments.forEach(inst => {
+            const cid = inst.client?.toString();
+            if (!cid) return;
+            if (!installmentsByClient[cid]) installmentsByClient[cid] = [];
+            installmentsByClient[cid].push(inst);
+        });
+
+        const levelMeta = {
+            5: { level: 5, label: 'Nível 5 — Muito Confiável', color: '#16A34A', count: 0, totalPaidVolume: 0 },
+            4: { level: 4, label: 'Nível 4 — Confiável', color: '#2563EB', count: 0, totalPaidVolume: 0 },
+            3: { level: 3, label: 'Nível 3 — Moderado', color: '#EAB308', count: 0, totalPaidVolume: 0 },
+            2: { level: 2, label: 'Nível 2 — Arriscado', color: '#F97316', count: 0, totalPaidVolume: 0 },
+            1: { level: 1, label: 'Nível 1 — Muito Arriscado', color: '#DC2626', count: 0, totalPaidVolume: 0 }
+        };
+
+        for (const client of clients) {
+            const cid = client._id.toString();
+            const result = await calculateConfidence(
+                client,
+                creditsByClient[cid] || [],
+                installmentsByClient[cid] || []
+            );
+            const bucket = levelMeta[result.confidenceLevel] || levelMeta[3];
+            bucket.count++;
+            bucket.totalPaidVolume += result.metrics?.totalPaidVolume || 0;
+        }
+
+        const totalClients = clients.length;
+        const portfolioDistribution = [5, 4, 3, 2, 1].map(lvl => {
+            const bucket = levelMeta[lvl];
+            return {
+                level: bucket.level,
+                label: bucket.label,
+                color: bucket.color,
+                count: bucket.count,
+                percentage: totalClients > 0 ? Math.round((bucket.count / totalClients) * 1000) / 10 : 0,
+                totalPaidVolume: Math.round(bucket.totalPaidVolume * 100) / 100
+            };
+        });
+
+        // Métricas reais de pagamento da carteira
+        const excludedStatuses = ['rejected', 'cancelled', 'draft'];
+        const effectiveCredits = credits.filter(c => !excludedStatuses.includes(c.status));
+        const totalExpectedAmount = effectiveCredits.reduce(
+            (sum, c) => sum + (c.totalPayable || c.approvedAmount || c.amount || 0),
+            0
+        );
+        const totalPaidAmount = effectiveCredits.reduce(
+            (sum, c) => sum + (c.totalPaid || 0),
+            0
+        );
+        const collectionRate = totalExpectedAmount > 0
+            ? Math.round((totalPaidAmount / totalExpectedAmount) * 1000) / 10
+            : 0;
+
+        const paidCreditsCount = credits.filter(c => c.status === 'paid').length;
+        const overdueCreditsCount = credits.filter(c => c.status === 'overdue' || c.status === 'defaulted').length;
+
+        const now = new Date();
+        let paidOnTimeInstallments = 0;
+        let evaluatedInstallments = 0;
+        let overdueInstallmentsCount = 0;
+
+        installments.forEach(inst => {
+            const dueDate = inst.dueDate ? new Date(inst.dueDate) : null;
+            const paidAt = inst.paidAt ? new Date(inst.paidAt) : null;
+            if (inst.status === 'paid' || paidAt) {
+                evaluatedInstallments++;
+                if (!paidAt || !dueDate || paidAt <= dueDate) {
+                    paidOnTimeInstallments++;
+                }
+            } else if (inst.status === 'overdue' || (dueDate && dueDate < now)) {
+                evaluatedInstallments++;
+                overdueInstallmentsCount++;
+            }
+        });
+
+        const onTimePaymentRate = evaluatedInstallments > 0
+            ? Math.round((paidOnTimeInstallments / evaluatedInstallments) * 1000) / 10
+            : null;
+
+        const newInstitutionsThisMonth = institutions.filter(
+            i => i.createdAt && new Date(i.createdAt) >= startOfMonth
+        ).length;
+
         res.json({
             success: true,
             data: {
                 totalInstitutions: institutions.length,
                 activeInstitutions: institutions.filter(i => i.isActive).length,
+                newInstitutionsThisMonth,
+                criticalAlerts: {
+                    total: overdueCreditsCount + overdueInstallmentsCount,
+                    overdueCredits: overdueCreditsCount,
+                    overdueInstallments: overdueInstallmentsCount
+                },
+                portfolioDistribution,
+                paymentMetrics: {
+                    totalClients,
+                    totalExpectedAmount: Math.round(totalExpectedAmount * 100) / 100,
+                    totalPaidAmount: Math.round(totalPaidAmount * 100) / 100,
+                    collectionRate,
+                    onTimePaymentRate,
+                    paidCreditsCount,
+                    overdueCreditsCount,
+                    overdueInstallmentsCount
+                },
                 institutions: institutions.map(i => ({
                     id: i._id,
                     name: i.name,
@@ -544,14 +837,140 @@ router.put('/:id/status', protect, authorize('super_admin'), async (req, res) =>
     }
 });
 
-// Remover instituição (Super Admin)
+// Remover múltiplas instituições em lote (Super Admin)
+router.post('/batch-delete', protect, authorize('super_admin'), async (req, res) => {
+    try {
+        const { institutionIds } = req.body;
+        if (!Array.isArray(institutionIds) || institutionIds.length === 0) {
+            return res.status(400).json({ success: false, message: 'Nenhuma instituição selecionada para remoção.' });
+        }
+
+        // Remover instituições
+        const delResult = await Institution.deleteMany({ _id: { $in: institutionIds } });
+
+        // Remover todos os utilizadores vinculados a estas instituições
+        const userDelResult = await User.deleteMany({ institution: { $in: institutionIds } });
+
+        res.json({
+            success: true,
+            message: `${delResult.deletedCount || institutionIds.length} instituição(ões) e ${userDelResult.deletedCount || 0} utilizador(es) removidos com sucesso.`,
+            deletedCount: delResult.deletedCount
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// Remover instituição individual (Super Admin)
 router.delete('/:id', protect, authorize('super_admin'), async (req, res) => {
     try {
         const inst = await Institution.findByIdAndDelete(req.params.id);
         if (!inst) {
             return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
         }
-        res.json({ success: true, message: 'Instituição removida com sucesso.' });
+
+        // Remover utilizadores associados
+        const userDelResult = await User.deleteMany({ institution: req.params.id });
+
+        res.json({
+            success: true,
+            message: `Instituição "${inst.name}" e ${userDelResult.deletedCount || 0} utilizador(es) associados removidos com sucesso.`
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// Resetar senha do proprietário da instituição para 'Password123' (Super Admin)
+router.post('/:id/reset-password', protect, authorize('super_admin'), async (req, res) => {
+    try {
+        const inst = await Institution.findById(req.params.id);
+        if (!inst) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+        }
+
+        // Buscar proprietário da instituição
+        let owner = null;
+        if (inst.owner) {
+            owner = await User.findById(inst.owner).select('+password');
+        }
+        if (!owner) {
+            owner = await User.findOne({ institution: inst._id, role: 'owner' }).select('+password');
+        }
+        if (!owner) {
+            owner = await User.findOne({ email: inst.email }).select('+password');
+        }
+        if (!owner) {
+            owner = await User.findOne({ institution: inst._id, role: { $in: ['admin', 'manager'] } }).select('+password');
+        }
+
+        if (!owner) {
+            return res.status(404).json({
+                success: false,
+                message: `Nenhum utilizador proprietário ou administrador encontrado para a instituição "${inst.name}".`
+            });
+        }
+
+        owner.password = 'Password123';
+        owner.mustChangePassword = true;
+        await owner.save();
+
+        res.json({
+            success: true,
+            message: `Palavra-passe de "${owner.name}" (${owner.email}) redefinida com sucesso para o padrão "Password123". No primeiro acesso, ser-lhe-á exigido definir uma nova senha.`,
+            user: {
+                _id: owner._id,
+                name: owner.name,
+                email: owner.email,
+                mustChangePassword: true
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// Resetar senhas em lote para 'Password123' (Super Admin)
+router.post('/batch-reset-password', protect, authorize('super_admin'), async (req, res) => {
+    try {
+        const { institutionIds } = req.body;
+        if (!Array.isArray(institutionIds) || institutionIds.length === 0) {
+            return res.status(400).json({ success: false, message: 'Nenhuma instituição selecionada para reset de palavra-passe.' });
+        }
+
+        const institutions = await Institution.find({ _id: { $in: institutionIds } });
+        let resetCount = 0;
+        const processedUsers = new Set();
+
+        for (const inst of institutions) {
+            let owner = null;
+            if (inst.owner) {
+                owner = await User.findById(inst.owner).select('+password');
+            }
+            if (!owner) {
+                owner = await User.findOne({ institution: inst._id, role: 'owner' }).select('+password');
+            }
+            if (!owner) {
+                owner = await User.findOne({ email: inst.email }).select('+password');
+            }
+            if (!owner) {
+                owner = await User.findOne({ institution: inst._id, role: { $in: ['admin', 'manager'] } }).select('+password');
+            }
+
+            if (owner && !processedUsers.has(String(owner._id))) {
+                processedUsers.add(String(owner._id));
+                owner.password = 'Password123';
+                owner.mustChangePassword = true;
+                await owner.save();
+                resetCount++;
+            }
+        }
+
+        res.json({
+            success: true,
+            message: `Palavra-passe redefinida com sucesso para "Password123" em ${resetCount} proprietário(s) de instituição. No primeiro acesso, cada utilizador deverá definir uma nova senha.`,
+            resetCount
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

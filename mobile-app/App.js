@@ -33,8 +33,8 @@ export default function App() {
   }, []);
 
   return (
-    <SafeAreaProvider>
-      <GestureHandlerRootView style={styles.container}>
+    <GestureHandlerRootView style={styles.container}>
+      <SafeAreaProvider>
         <ThemeProvider>
           <AlertProvider>
             <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
@@ -45,8 +45,8 @@ export default function App() {
             </SafeAreaView>
           </AlertProvider>
         </ThemeProvider>
-      </GestureHandlerRootView>
-    </SafeAreaProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 

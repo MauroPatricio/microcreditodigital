@@ -92,16 +92,40 @@ const InstitutionSettings = () => {
     };
 
     const handleRateChange = (rateName, value) => {
+        const num = parseFloat(value);
+        const safeNum = isNaN(num) ? 0 : Math.max(0, num);
         setFormData({
             ...formData,
             settings: {
                 ...formData.settings,
                 interestRates: {
                     ...formData.settings.interestRates,
-                    [rateName]: parseFloat(value)
+                    [rateName]: safeNum
                 }
             }
         });
+    };
+
+    const handleAddRecipient = (emailToAdd) => {
+        const clean = emailToAdd?.trim().toLowerCase();
+        if (!clean) return;
+        const currentList = alertRecipientsText
+            .split(/[,;\s]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+        if (!currentList.includes(clean)) {
+            const newList = [...currentList, clean];
+            setAlertRecipientsText(newList.join(', '));
+        }
+    };
+
+    const handleRemoveRecipient = (emailToRemove) => {
+        const currentList = alertRecipientsText
+            .split(/[,;\s]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+        const newList = currentList.filter(e => e.toLowerCase() !== emailToRemove.toLowerCase());
+        setAlertRecipientsText(newList.join(', '));
     };
 
     const handleLogoUpload = async (e) => {
@@ -266,6 +290,21 @@ const InstitutionSettings = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+
+        // Não permitir valores negativos
+        const rates = formData.settings?.interestRates || {};
+        if ((rates.default !== undefined && Number(rates.default) < 0) ||
+            (rates.management !== undefined && Number(rates.management) < 0) ||
+            (rates.late !== undefined && Number(rates.late) < 0)) {
+            setModal({
+                isOpen: true,
+                title: 'Validação',
+                message: 'As taxas de juro, taxa de gestão e multas não podem ser valores negativos.',
+                type: 'error'
+            });
+            return;
+        }
+
         setSaving(true);
         try {
             const parsedRecipients = alertRecipientsText
@@ -315,6 +354,33 @@ const InstitutionSettings = () => {
             <div style={{ marginBottom: '2rem' }}>
                 <h1 style={{ fontSize: '1.8rem', fontWeight: 800 }}>Configurações da Instituição</h1>
                 <p style={{ color: 'var(--text-muted)' }}>Gerencie as regras de negócio e a identidade da sua firma.</p>
+            </div>
+
+            <div style={{
+                backgroundColor: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderRadius: '14px',
+                padding: '1rem 1.25rem',
+                marginBottom: '1.75rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.75rem'
+            }}>
+                <div>
+                    <strong style={{ color: '#1e40af', fontSize: '0.95rem' }}>Simulador de Crédito & Limites Progressivos</strong>
+                    <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: '#2563eb' }}>
+                        Configure os prazos ativos (15, 21 e 30 dias), limites para novos clientes e regras de aumento progressivo.
+                    </p>
+                </div>
+                <a
+                    href="/settings/credit-simulator"
+                    className="btn btn-primary"
+                    style={{ fontSize: '0.85rem', fontWeight: 800, textDecoration: 'none', display: 'inline-block' }}
+                >
+                    Configurar Simulador
+                </a>
             </div>
 
             <form onSubmit={handleSubmit}>
@@ -532,11 +598,11 @@ uplodar logo</span>
                                             minWidth: '70px',
                                             textAlign: 'center',
                                             boxShadow: '0 4px 10px rgba(0,0,0,0.2)'
-                                        }}>{formData.settings?.interestRates?.default || 0}%</span>
+                                        }}>{Math.max(0, formData.settings?.interestRates?.default || 0)}%</span>
                                     </div>
                                     <input
-                                        type="range" min="1" max="50" step="0.5"
-                                        value={formData.settings?.interestRates?.default}
+                                        type="range" min="0" max="100" step="0.5"
+                                        value={Math.max(0, formData.settings?.interestRates?.default || 0)}
                                         onChange={(e) => handleRateChange('default', e.target.value)}
                                         style={{ width: '100%', accentColor: 'var(--accent)' }}
                                     />
@@ -550,8 +616,14 @@ uplodar logo</span>
                                             <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Custo fixo por contrato</p>
                                         </div>
                                         <input
-                                            type="number" value={formData.settings?.interestRates?.management}
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={Math.max(0, formData.settings?.interestRates?.management ?? 0)}
                                             onChange={(e) => handleRateChange('management', e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === '-' || e.key === 'e') e.preventDefault();
+                                            }}
                                             style={{ width: '80px', padding: '0.5rem', background: 'var(--bg-main)', border: '1px solid var(--border-light)', borderRadius: '6px', color: 'var(--text-main)', textAlign: 'center' }}
                                         />
                                     </div>
@@ -561,8 +633,14 @@ uplodar logo</span>
                                             <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Sobre o valor da parcela</p>
                                         </div>
                                         <input
-                                            type="number" value={formData.settings?.interestRates?.late}
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={Math.max(0, formData.settings?.interestRates?.late ?? 0)}
                                             onChange={(e) => handleRateChange('late', e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === '-' || e.key === 'e') e.preventDefault();
+                                            }}
                                             style={{ width: '80px', padding: '0.5rem', background: 'var(--bg-main)', border: '1px solid var(--border-light)', borderRadius: '6px', color: 'var(--text-main)', textAlign: 'center' }}
                                         />
                                     </div>
@@ -653,10 +731,10 @@ uplodar logo</span>
                                 <FiMail style={{ color: 'var(--accent)' }} /> Emails de Notificação & Alertas
                             </h3>
                             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
-                                Configure quais emails recebem alertas ao receber pagamentos de clientes e, opcionalmente, o servidor SMTP de envio da instituição.
+                                Configure quais emails da microcrédito recebem notificações automáticas de registos, créditos e pagamentos.
                             </p>
 
-                            <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+                            <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
                                 {[
                                     { key: 'email', label: 'Alertas por Email' },
                                     { key: 'push', label: 'Notificações Push / App' },
@@ -674,35 +752,174 @@ uplodar logo</span>
                                 ))}
                             </div>
 
-                            <div style={{ marginBottom: '1rem' }}>
-                                <label>Emails para Recepção de Notificações e Alertas (separados por vírgula) *</label>
+                            <div style={{ marginBottom: '1.25rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                    <label style={{ margin: 0, fontWeight: 700, fontSize: '0.88rem' }}>
+                                        Emails para Recepção de Notificações e Alertas *
+                                    </label>
+                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                        Separe múltiplos emails com vírgula
+                                    </span>
+                                </div>
+
+                                {/* Botões de Preenchimento Rápido com 1 clique */}
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.65rem' }}>
+                                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Adicionar rapidamente:</span>
+                                    {formData.email && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleAddRecipient(formData.email)}
+                                            style={{
+                                                background: 'rgba(56, 189, 248, 0.1)',
+                                                border: '1px solid rgba(56, 189, 248, 0.3)',
+                                                color: 'var(--accent)',
+                                                borderRadius: '20px',
+                                                padding: '0.2rem 0.65rem',
+                                                fontSize: '0.75rem',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.35rem',
+                                                transition: 'all 0.15s ease'
+                                            }}
+                                            title="Clique para adicionar o email da instituição"
+                                        >
+                                            + Email da Instituição ({formData.email})
+                                        </button>
+                                    )}
+                                    {ownerData.email && ownerData.email !== formData.email && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleAddRecipient(ownerData.email)}
+                                            style={{
+                                                background: 'rgba(16, 185, 129, 0.1)',
+                                                border: '1px solid rgba(16, 185, 129, 0.3)',
+                                                color: '#10b981',
+                                                borderRadius: '20px',
+                                                padding: '0.2rem 0.65rem',
+                                                fontSize: '0.75rem',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.35rem',
+                                                transition: 'all 0.15s ease'
+                                            }}
+                                            title="Clique para adicionar o email do administrador"
+                                        >
+                                            + Email do Administrador ({ownerData.email})
+                                        </button>
+                                    )}
+                                </div>
+
+                                {/* Visualizador de Tags dos Emails Ativos */}
+                                {(() => {
+                                    const parsed = alertRecipientsText
+                                        .split(/[,;\s]+/)
+                                        .map(s => s.trim())
+                                        .filter(Boolean);
+                                    if (parsed.length === 0) return null;
+                                    return (
+                                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                                            {parsed.map(em => (
+                                                <span key={em} style={{
+                                                    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                                                    padding: '0.25rem 0.65rem', borderRadius: '8px',
+                                                    background: 'rgba(56, 189, 248, 0.12)', color: 'var(--accent)',
+                                                    border: '1px solid rgba(56, 189, 248, 0.28)', fontSize: '0.8rem', fontWeight: 600
+                                                }}>
+                                                    <FiMail size={12} /> {em}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleRemoveRecipient(em)}
+                                                        style={{
+                                                            background: 'none', border: 'none', color: 'inherit',
+                                                            cursor: 'pointer', padding: '0 2px', display: 'flex', alignItems: 'center',
+                                                            opacity: 0.75
+                                                        }}
+                                                        title="Remover este email"
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                </span>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+
                                 <input
                                     type="text"
                                     placeholder="ex: financeiro@empresa.co.mz, gerente@empresa.co.mz"
                                     value={alertRecipientsText}
                                     onChange={(e) => setAlertRecipientsText(e.target.value)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '0.75rem',
+                                        background: 'var(--bg-main)',
+                                        border: '1px solid var(--border-light)',
+                                        borderRadius: '8px',
+                                        color: 'var(--text-main)',
+                                        fontSize: '0.88rem'
+                                    }}
                                 />
+                                <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+                                    💡 Se deixar este campo vazio, os alertas serão enviados automaticamente para o email principal da instituição (<strong>{formData.email || 'email cadastrado'}</strong>).
+                                </p>
                             </div>
 
-                            <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnPaymentReceived !== false}
-                                        onChange={(e) => updateEmailConfig('notifyOnPaymentReceived', e.target.checked)}
-                                        style={{ width: 'auto' }}
-                                    />
-                                    Notificar ao receber pagamento de cliente
-                                </label>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnPaymentConfirmed !== false}
-                                        onChange={(e) => updateEmailConfig('notifyOnPaymentConfirmed', e.target.checked)}
-                                        style={{ width: 'auto' }}
-                                    />
-                                    Enviar email ao confirmar/rejeitar pagamento
-                                </label>
+                            {/* Seleção Granular dos Eventos que Disparam Notificação */}
+                            <div style={{ marginBottom: '1.25rem', padding: '1rem', background: 'var(--bg-main)', borderRadius: '10px', border: '1px solid var(--border-light)' }}>
+                                <p style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-heading)', marginBottom: '0.75rem' }}>
+                                    Eventos que disparam envio de notificação por email para a microcrédito:
+                                </p>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnClientRegistration !== false}
+                                            onChange={(e) => updateEmailConfig('notifyOnClientRegistration', e.target.checked)}
+                                            style={{ width: 'auto' }}
+                                        />
+                                        <span><strong>Novos registos de clientes</strong> (receber dados de novos clientes)</span>
+                                    </label>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnCreditRequest !== false}
+                                            onChange={(e) => updateEmailConfig('notifyOnCreditRequest', e.target.checked)}
+                                            style={{ width: 'auto' }}
+                                        />
+                                        <span><strong>Novas solicitações de crédito</strong> (pedidos de empréstimo)</span>
+                                    </label>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnPaymentReceived !== false}
+                                            onChange={(e) => updateEmailConfig('notifyOnPaymentReceived', e.target.checked)}
+                                            style={{ width: 'auto' }}
+                                        />
+                                        <span><strong>Pagamentos recebidos</strong> (comprovativos de clientes)</span>
+                                    </label>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnPaymentConfirmed !== false}
+                                            onChange={(e) => updateEmailConfig('notifyOnPaymentConfirmed', e.target.checked)}
+                                            style={{ width: 'auto' }}
+                                        />
+                                        <span><strong>Confirmação de pagamentos</strong> (recibos gerados)</span>
+                                    </label>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0, cursor: 'pointer', fontSize: '0.82rem' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.settings?.notificationSettings?.emailConfig?.notifyOnDocumentUploaded !== false}
+                                            onChange={(e) => updateEmailConfig('notifyOnDocumentUploaded', e.target.checked)}
+                                            style={{ width: 'auto' }}
+                                        />
+                                        <span><strong>Submissão de documentos</strong> (alerta para verificação)</span>
+                                    </label>
+                                </div>
                             </div>
 
                             <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: '1rem', marginBottom: '1rem' }}>

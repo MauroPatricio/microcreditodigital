@@ -77,6 +77,17 @@ export const PERMISSIONS_CATALOG = [
             { code: 'configuracoes.view', name: 'Visualizar Configurações' },
             { code: 'configuracoes.edit', name: 'Editar Configurações Críticas' }
         ]
+    },
+    {
+        module: 'marketing',
+        name: 'Marketing e Campanhas',
+        actions: [
+            { code: 'marketing.view', name: 'Visualizar Promoções e Pacotes' },
+            { code: 'marketing.create', name: 'Criar Promoções e Pacotes' },
+            { code: 'marketing.edit', name: 'Editar Promoções e Pacotes' },
+            { code: 'marketing.delete', name: 'Eliminar Promoções e Pacotes' },
+            { code: 'marketing.reports', name: 'Relatórios de Marketing e Campanhas' }
+        ]
     }
 ];
 
@@ -91,7 +102,8 @@ export const DEFAULT_ROLE_PERMISSIONS = {
         'relatorios.view', 'relatorios.export',
         'utilizadores.view', 'utilizadores.create', 'utilizadores.edit', 'utilizadores.block',
         'roles.view', 'roles.manage',
-        'auditoria.view', 'configuracoes.view', 'configuracoes.edit'
+        'auditoria.view', 'configuracoes.view', 'configuracoes.edit',
+        'marketing.view', 'marketing.create', 'marketing.edit', 'marketing.delete', 'marketing.reports'
     ],
     admin: [
         'clientes.view', 'clientes.create', 'clientes.edit', 'clientes.history',
@@ -100,14 +112,16 @@ export const DEFAULT_ROLE_PERMISSIONS = {
         'cobrancas.view', 'cobrancas.contact', 'cobrancas.negotiate',
         'relatorios.view', 'relatorios.export',
         'utilizadores.view', 'utilizadores.create', 'utilizadores.edit',
-        'roles.view', 'auditoria.view'
+        'roles.view', 'auditoria.view',
+        'marketing.view', 'marketing.create', 'marketing.edit', 'marketing.reports'
     ],
     manager: [
         'clientes.view', 'clientes.create', 'clientes.edit', 'clientes.history',
         'creditos.view', 'creditos.create', 'creditos.analyze', 'creditos.recommend', 'creditos.approve', 'creditos.reject',
         'pagamentos.view', 'pagamentos.create',
         'cobrancas.view', 'cobrancas.contact', 'cobrancas.negotiate',
-        'relatorios.view', 'relatorios.export'
+        'relatorios.view', 'relatorios.export',
+        'marketing.view', 'marketing.create', 'marketing.edit', 'marketing.reports'
     ],
     agent: [
         'clientes.view', 'clientes.create', 'clientes.edit', 'clientes.history',

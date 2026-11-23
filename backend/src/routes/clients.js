@@ -1,8 +1,11 @@
 import express from 'express';
+import fs from 'fs';
 import User from '../models/User.js';
+import Institution from '../models/Institution.js';
 import Document from '../models/Document.js';
 import Credit from '../models/Credit.js';
 import Notification from '../models/Notification.js';
+import emailService from '../services/emailService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -16,7 +19,11 @@ router.use(protect, requireFeature('clients'));
 // Configurar multer para upload de documentos
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        cb(null, process.env.UPLOAD_PATH || './uploads/documents');
+        const uploadDir = process.env.UPLOAD_PATH || './uploads/documents';
+        if (!fs.existsSync(uploadDir)) {
+            fs.mkdirSync(uploadDir, { recursive: true });
+        }
+        cb(null, uploadDir);
     },
     filename: function (req, file, cb) {
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
@@ -102,6 +109,19 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
         });
 
         await client.save();
+
+        // Disparar alerta por email de novo cliente para a microcrédito
+        try {
+            const inst = await Institution.findById(req.institutionId);
+            if (inst) {
+                await emailService.sendClientRegistrationAlert({
+                    institution: inst,
+                    client: client
+                });
+            }
+        } catch (alertErr) {
+            console.error('[Clients] Falha ao enviar alerta de novo cliente:', alertErr.message);
+        }
 
         console.log(`Client registered: ${client._id} by user ${req.user._id} in institution ${req.institutionId}`); // Added logging
 
@@ -251,10 +271,10 @@ router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req,
             });
         }
 
-        const { 
-            name, phone, address, email, identityDocument, nuit, 
-            dateOfBirth, professionalInfo, businessInfo, references,
-            guarantor
+        const {
+            name, phone, address, email, identityDocument, nuit,
+            dateOfBirth, demographics, professionalInfo, businessInfo, references,
+            guarantor, collateralType, paymentNotificationEmail, receivePaymentEmails
         } = req.body;
 
         const client = await User.findById(req.params.id);
@@ -277,19 +297,113 @@ router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req,
             });
         }
 
-        if (name !== undefined) client.name = name;
-        if (phone !== undefined) client.phone = phone;
-        if (address !== undefined) client.address = address;
-        if (email !== undefined) client.email = email;
-        if (identityDocument !== undefined) client.identityDocument = identityDocument;
-        if (nuit !== undefined) client.nuit = nuit;
-        if (dateOfBirth !== undefined) client.dateOfBirth = dateOfBirth;
-        if (professionalInfo !== undefined) client.professionalInfo = professionalInfo;
-        if (businessInfo !== undefined) client.businessInfo = businessInfo;
-        if (references !== undefined) client.references = references;
-        if (guarantor !== undefined) client.guarantor = guarantor;
+        const cleanEnum = (val) => (val === '' || val === null ? undefined : val);
+        const cleanNum = (val, current) => {
+            if (val === undefined) return current;
+            if (val === '' || val === null) return undefined;
+            const num = Number(val);
+            return isNaN(num) ? current : num;
+        };
+
+        if (name !== undefined && String(name).trim() !== '') client.name = String(name).trim();
+        if (phone !== undefined && String(phone).trim() !== '') client.phone = String(phone).trim();
+        if (identityDocument !== undefined && String(identityDocument).trim() !== '') client.identityDocument = String(identityDocument).trim();
+        if (nuit !== undefined) client.nuit = String(nuit).trim();
+        if (email !== undefined) {
+            const trimmedEmail = String(email).trim();
+            client.email = trimmedEmail === '' ? undefined : trimmedEmail.toLowerCase();
+        }
+        if (dateOfBirth !== undefined && String(dateOfBirth).trim() !== '') {
+            client.dateOfBirth = dateOfBirth;
+        }
+
+        if (address !== undefined && typeof address === 'object') {
+            const curAddr = client.address?.toObject?.() || client.address || {};
+            client.address = {
+                ...curAddr,
+                street: address.street !== undefined ? address.street : curAddr.street,
+                city: address.city !== undefined ? address.city : curAddr.city,
+                province: address.province !== undefined ? address.province : curAddr.province,
+                country: address.country !== undefined ? (address.country || 'Moçambique') : (curAddr.country || 'Moçambique'),
+                coordinates: curAddr.coordinates
+            };
+        }
+
+        if (demographics !== undefined && typeof demographics === 'object') {
+            const curDemo = client.demographics?.toObject?.() || client.demographics || {};
+            client.demographics = {
+                ...curDemo,
+                gender: demographics.gender !== undefined ? cleanEnum(demographics.gender) : curDemo.gender,
+                maritalStatus: demographics.maritalStatus !== undefined ? cleanEnum(demographics.maritalStatus) : curDemo.maritalStatus,
+                educationLevel: demographics.educationLevel !== undefined ? cleanEnum(demographics.educationLevel) : curDemo.educationLevel,
+                residenceType: demographics.residenceType !== undefined ? cleanEnum(demographics.residenceType) : curDemo.residenceType,
+                dependents: cleanNum(demographics.dependents, curDemo.dependents),
+                yearsInResidence: cleanNum(demographics.yearsInResidence, curDemo.yearsInResidence)
+            };
+        }
+
+        if (professionalInfo !== undefined && typeof professionalInfo === 'object') {
+            const curProf = client.professionalInfo?.toObject?.() || client.professionalInfo || {};
+            client.professionalInfo = {
+                ...curProf,
+                employmentStatus: professionalInfo.employmentStatus !== undefined ? cleanEnum(professionalInfo.employmentStatus) : curProf.employmentStatus,
+                employerName: professionalInfo.employerName !== undefined ? professionalInfo.employerName : curProf.employerName,
+                sector: professionalInfo.sector !== undefined ? cleanEnum(professionalInfo.sector) : curProf.sector,
+                department: professionalInfo.department !== undefined ? professionalInfo.department : curProf.department,
+                contractType: professionalInfo.contractType !== undefined ? professionalInfo.contractType : curProf.contractType,
+                position: professionalInfo.position !== undefined ? professionalInfo.position : curProf.position,
+                incomeSource: professionalInfo.incomeSource !== undefined ? professionalInfo.incomeSource : curProf.incomeSource,
+                employmentDuration: professionalInfo.employmentDuration !== undefined ? professionalInfo.employmentDuration : curProf.employmentDuration,
+                workAddress: professionalInfo.workAddress !== undefined ? professionalInfo.workAddress : curProf.workAddress,
+                monthlyIncome: cleanNum(professionalInfo.monthlyIncome, curProf.monthlyIncome),
+                monthlyExpenses: cleanNum(professionalInfo.monthlyExpenses, curProf.monthlyExpenses)
+            };
+        }
+
+        if (businessInfo !== undefined && typeof businessInfo === 'object') {
+            const curBiz = client.businessInfo?.toObject?.() || client.businessInfo || {};
+            client.businessInfo = {
+                ...curBiz,
+                name: businessInfo.name !== undefined ? businessInfo.name : curBiz.name,
+                type: businessInfo.type !== undefined ? businessInfo.type : curBiz.type,
+                location: businessInfo.location !== undefined ? businessInfo.location : curBiz.location,
+                yearsInOperation: cleanNum(businessInfo.yearsInOperation, curBiz.yearsInOperation),
+                monthlyRevenue: cleanNum(businessInfo.monthlyRevenue, curBiz.monthlyRevenue),
+                monthlyExpenses: cleanNum(businessInfo.monthlyExpenses, curBiz.monthlyExpenses),
+                estimatedNetIncome: cleanNum(businessInfo.estimatedNetIncome, curBiz.estimatedNetIncome)
+            };
+        }
+
+        if (references !== undefined && Array.isArray(references)) {
+            client.references = references.filter(
+                (r) => r && (String(r.name || '').trim() || String(r.phone || '').trim())
+            );
+        }
+
+        if (guarantor !== undefined && typeof guarantor === 'object') {
+            const curGuar = client.guarantor?.toObject?.() || client.guarantor || {};
+            client.guarantor = {
+                ...curGuar,
+                name: guarantor.name !== undefined ? guarantor.name : curGuar.name,
+                relationship: guarantor.relationship !== undefined ? guarantor.relationship : curGuar.relationship,
+                phone: guarantor.phone !== undefined ? guarantor.phone : curGuar.phone,
+                nuit: guarantor.nuit !== undefined ? guarantor.nuit : curGuar.nuit,
+                documentType: guarantor.documentType !== undefined ? guarantor.documentType : curGuar.documentType,
+                documentNumber: guarantor.documentNumber !== undefined ? guarantor.documentNumber : curGuar.documentNumber,
+                address: guarantor.address !== undefined ? guarantor.address : curGuar.address,
+                profession: guarantor.profession !== undefined ? guarantor.profession : curGuar.profession,
+                monthlyIncome: cleanNum(guarantor.monthlyIncome, curGuar.monthlyIncome),
+                user: curGuar.user,
+                documents: curGuar.documents
+            };
+        }
+
+        if (collateralType !== undefined) client.collateralType = collateralType;
+        if (paymentNotificationEmail !== undefined) client.paymentNotificationEmail = String(paymentNotificationEmail).trim().toLowerCase();
+        if (receivePaymentEmails !== undefined) client.receivePaymentEmails = Boolean(receivePaymentEmails);
 
         await client.save();
+        await client.populate('documents');
 
         res.json({
             success: true,
@@ -368,8 +482,14 @@ router.post('/documents/me', protect, upload.single('document'), async (req, res
             });
         }
 
-        // Verificar se já existe um documento deste tipo pendente/rejeitado e remover se necessário
-        // (Opcional, mas bom para manter a base limpa)
+        // Limpar documentos anteriores do mesmo tipo que não foram aprovados
+        const oldDocs = await Document.find({ client: req.user._id, type: type || 'other' });
+        if (oldDocs.length > 0) {
+            const oldIds = oldDocs.map(d => d._id);
+            await User.findByIdAndUpdate(req.user._id, {
+                $pull: { documents: { $in: oldIds } }
+            });
+        }
 
         const document = await Document.create({
             client: req.user._id,
@@ -401,8 +521,8 @@ router.post('/documents/me', protect, upload.single('document'), async (req, res
 
 // @route   PUT /api/clients/:id/verify
 // @desc    Verificar cliente
-// @access  Private (Manager/Owner)
-router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin'), auditAction('User', 'verify_client', 'high'), async (req, res) => {
+// @access  Private (Manager/Owner/Admin)
+router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor'), auditAction('User', 'verify_client', 'high'), async (req, res) => {
     try {
         const client = await User.findById(req.params.id);
 
@@ -415,7 +535,26 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin'),
 
         const { isVerified = true } = req.body;
         client.isVerified = isVerified;
+        if (isVerified) {
+            client.onboardingStatus = 'verified';
+        }
         await client.save();
+
+        // Notificar cliente da validação da conta
+        try {
+            await Notification.create({
+                user: client._id,
+                institution: client.institution,
+                type: 'account_verified',
+                title: isVerified ? 'Conta Verificada' : 'Verificação Atualizada',
+                message: isVerified
+                    ? 'Parabéns! A sua documentação e conta foram validadas com sucesso pela instituição de crédito.'
+                    : 'O estado de verificação da sua conta foi atualizado pela instituição de crédito.',
+                isRead: false
+            });
+        } catch (notifErr) {
+            console.error('Erro ao criar notificação de verificação de conta:', notifErr);
+        }
 
         res.json({
             success: true,
@@ -487,6 +626,34 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
         document.verifiedAt = new Date();
 
         await document.save();
+
+        // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
+        const clientId = document.client?._id || document.client;
+        if (clientId && isVerified) {
+            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const verifiedDocs = await Document.find({
+                client: clientId,
+                type: { $in: REQUIRED_DOC_TYPES },
+                isVerified: true
+            });
+            const verifiedTypeSet = new Set(verifiedDocs.map(d => d.type));
+            const allVerified = REQUIRED_DOC_TYPES.every(t => verifiedTypeSet.has(t));
+            if (allVerified) {
+                await User.findByIdAndUpdate(clientId, { isVerified: true, onboardingStatus: 'verified' });
+                try {
+                    await Notification.create({
+                        user: clientId,
+                        institution: document.institution,
+                        type: 'account_verified',
+                        title: 'Conta Verificada',
+                        message: 'Todos os seus documentos foram aprovados! A sua conta foi verificada com sucesso pela instituição de crédito.',
+                        isRead: false
+                    });
+                } catch (e) {
+                    console.error('Erro ao notificar verificação automática:', e);
+                }
+            }
+        }
 
         res.json({
             success: true,

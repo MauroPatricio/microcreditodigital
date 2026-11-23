@@ -8,7 +8,7 @@ import {
     ScrollView,
     TouchableOpacity,
 } from 'react-native';
-import { Mail, Lock, AlertCircle } from 'lucide-react-native';
+import { Mail, Lock, AlertCircle, ShieldCheck } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import PremiumInput from '../../components/PremiumInput';
 import PremiumButton from '../../components/PremiumButton';
@@ -47,8 +47,23 @@ export default function LoginScreen({ navigation }) {
             <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
                 <View style={styles.header}>
                     <Text style={styles.logo}>💰</Text>
-                    <Text style={[styles.title, { color: colors.primary }]}>TaquiMola</Text>
-                    <Text style={[styles.subtitle, { color: colors.text.secondary }]}>O seu crédito inteligente</Text>
+                    <Text style={[styles.title, { color: colors.primary,  fontWeight: 'bold'  }]}>TaquiMola</Text>
+                    <Text style={[styles.subtitle, { color: colors.text.secondary }]}>O crédito que acompanha os seus planos.</Text>
+                    
+                    <View style={styles.featuresContainer}>
+                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de clientes</Text>
+                        </View>
+                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Simulação de créditos</Text>
+                        </View>
+                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de pagamentos e cobranças</Text>
+                        </View>
+                    </View>
                 </View>
 
                 <View style={[styles.form, { backgroundColor: colors.surface, shadowColor: colors.shadow }]}>
@@ -97,6 +112,13 @@ export default function LoginScreen({ navigation }) {
                             Não tem conta? <Text style={[styles.linkTextBold, { color: colors.primary }]}>Registre-se</Text>
                         </Text>
                     </TouchableOpacity>
+
+                    <View style={[styles.securityNoticeCard, { backgroundColor: colors.surfaceBlue || '#F8FAFC', borderColor: colors.border }]}>
+                        <ShieldCheck color={colors.primary} size={18} style={{ marginTop: 2, marginRight: 8 }} />
+                        <Text style={[styles.securityNoticeText, { color: colors.text.secondary }]}>
+                            <Text style={{ fontWeight: 'bold', color: colors.text.primary }}>Acesso oficial e seguro.</Text> Por segurança, evite iniciar sessão em dispositivos desconhecidos.
+                        </Text>
+                    </View>
                 </View>
             </ScrollView>
         </KeyboardAvoidingView>
@@ -114,11 +136,11 @@ const styles = StyleSheet.create({
     },
     header: {
         alignItems: 'center',
-        marginBottom: spacing.xxl,
+        marginBottom: spacing.xl,
     },
     logo: {
-        fontSize: 60,
-        marginBottom: spacing.sm,
+        fontSize: 54,
+        marginBottom: spacing.xs,
     },
     title: {
         fontFamily: typography.family.bold,
@@ -129,13 +151,43 @@ const styles = StyleSheet.create({
         fontFamily: typography.family.regular,
         fontSize: typography.size.md,
     },
+    featuresContainer: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
+        gap: 8,
+        marginTop: spacing.md,
+        paddingHorizontal: spacing.xs,
+    },
+    featurePill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: borderRadius.round,
+        borderWidth: 1,
+    },
+    featurePillDot: {
+        fontSize: 14,
+        marginRight: 6,
+        lineHeight: 14,
+        fontWeight: 'bold',
+    },
+    featurePillText: {
+        fontFamily: typography.family.medium,
+        fontSize: typography.size.xs,
+        fontWeight: '600',
+    },
     form: {
-        padding: spacing.lg,
-        borderRadius: borderRadius.lg,
-        elevation: 3,
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.1,
-        shadowRadius: 12,
+        padding: spacing.xl,
+        borderRadius: borderRadius.xl,
+        elevation: 6,
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 12 },
+        shadowOpacity: 0.08,
+        shadowRadius: 24,
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
     },
     buttonContainer: {
         marginTop: spacing.lg,
@@ -163,6 +215,20 @@ const styles = StyleSheet.create({
         fontFamily: typography.family.medium,
         fontSize: typography.size.sm,
         marginLeft: spacing.sm,
+        flex: 1,
+    },
+    securityNoticeCard: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        padding: spacing.md,
+        borderRadius: borderRadius.lg,
+        borderWidth: 1,
+        marginTop: spacing.xl,
+    },
+    securityNoticeText: {
+        fontFamily: typography.family.regular,
+        fontSize: typography.size.xs,
+        lineHeight: 18,
         flex: 1,
     },
 });

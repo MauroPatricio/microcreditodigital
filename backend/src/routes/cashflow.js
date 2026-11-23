@@ -8,6 +8,18 @@ import { requireFeature } from '../middleware/rbac.js';
 const router = express.Router();
 router.use(protect, requireFeature('cashflow'));
 
+// @route   GET /api/cashflow/balance
+// @desc    Obter saldo atual em caixa
+router.get('/balance', async (req, res) => {
+    try {
+        const institutionId = req.institutionId || req.user?.institution?._id || req.user.institution;
+        const balance = institutionId ? await cashflowService.getCurrentBalance(institutionId) : 0;
+        res.json({ success: true, data: { balance: Number(balance) || 0 } });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao obter saldo', error: error.message });
+    }
+});
+
 // @route   GET /api/cashflow/summary
 // @desc    Resumo financeiro do mês (saldo inicial, entradas, saídas, saldo final)
 router.get('/summary', async (req, res) => {

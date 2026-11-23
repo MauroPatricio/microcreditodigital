@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../components/Layout';
 import { FiTrendingUp, FiBriefcase, FiAlertCircle, FiCheckCircle, FiGlobe, FiActivity } from 'react-icons/fi';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, AreaChart, Area } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import api from '../api';
 
 const GlobalDashboard = () => {
@@ -24,7 +24,7 @@ const GlobalDashboard = () => {
 
     if (loading) return (
         <Layout>
-            <div style={{ height: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent)' }}>
+            <div style={{ height: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--blue-highlight)' }}>
                 <div className="loader">Carregando visão global...</div>
             </div>
         </Layout>
@@ -35,7 +35,20 @@ const GlobalDashboard = () => {
         value: inst.value || 0
     })) || [];
 
-    const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+    const COLORS = ['#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#a78bfa'];
+
+    const defaultDistribution = [
+        { level: 5, label: 'Nível 5 — Muito Confiável', percentage: 0, count: 0, color: '#16A34A' },
+        { level: 4, label: 'Nível 4 — Confiável', percentage: 0, count: 0, color: '#2563EB' },
+        { level: 3, label: 'Nível 3 — Moderado', percentage: 0, count: 0, color: '#EAB308' },
+        { level: 2, label: 'Nível 2 — Arriscado', percentage: 0, count: 0, color: '#F97316' },
+        { level: 1, label: 'Nível 1 — Muito Arriscado', percentage: 0, count: 0, color: '#DC2626' }
+    ];
+    const portfolioDistribution = stats?.portfolioDistribution?.length ? stats.portfolioDistribution : defaultDistribution;
+    const paymentMetrics = stats?.paymentMetrics || {};
+    const criticalAlerts = stats?.criticalAlerts || { total: 0, overdueCredits: 0, overdueInstallments: 0 };
+
+    const formatMT = (val) => `${new Intl.NumberFormat('pt-MZ', { maximumFractionDigits: 0 }).format(val || 0)} MT`;
 
     return (
         <Layout>
@@ -48,7 +61,7 @@ const GlobalDashboard = () => {
                 }}>
                     <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
-                            <div style={{ padding: '0.5rem', background: 'rgba(59, 130, 246, 0.15)', borderRadius: '12px', color: 'var(--accent)' }}>
+                            <div style={{ padding: '0.5rem', background: 'rgba(56, 189, 248, 0.15)', borderRadius: '12px', color: 'var(--blue-highlight)' }}>
                                 <FiGlobe size={24} />
                             </div>
                             <h1 style={{ fontSize: '2.4rem', fontWeight: 900, letterSpacing: '-1px' }}>Dashboard Global</h1>
@@ -61,7 +74,7 @@ const GlobalDashboard = () => {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '2rem', marginBottom: '3rem' }}>
                     <div className="card glass" style={{ padding: '2rem', position: 'relative', overflow: 'hidden' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
-                            <div style={{ width: '56px', height: '56px', background: 'rgba(59, 130, 246, 0.1)', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.5rem', color: 'var(--accent)' }}>
+                            <div style={{ width: '56px', height: '56px', background: 'rgba(56, 189, 248, 0.14)', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.5rem', color: 'var(--blue-highlight)' }}>
                                 <FiBriefcase />
                             </div>
                             <div style={{ textAlign: 'right' }}>
@@ -70,7 +83,7 @@ const GlobalDashboard = () => {
                             </div>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', color: 'var(--success)', fontWeight: 700 }}>
-                            <FiTrendingUp /> <span>+1 este mês</span>
+                            <FiTrendingUp /> <span>+{stats?.newInstitutionsThisMonth || 0} este mês</span>
                         </div>
                         {/* Subtle background decoration */}
                         <div style={{ position: 'absolute', bottom: '-20px', right: '-20px', opacity: 0.05, transform: 'rotate(-15deg)' }}>
@@ -104,10 +117,14 @@ const GlobalDashboard = () => {
                             </div>
                             <div style={{ textAlign: 'right' }}>
                                 <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 600 }}>Alertas Críticos</p>
-                                <h2 style={{ fontSize: '2.5rem', fontWeight: 900, letterSpacing: '-1px' }}>0</h2>
+                                <h2 style={{ fontSize: '2.5rem', fontWeight: 900, letterSpacing: '-1px', color: criticalAlerts.total > 0 ? 'var(--danger)' : 'inherit' }}>{criticalAlerts.total}</h2>
                             </div>
                         </div>
-                        <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 500 }}>Nenhuma anomalia detectada no sistema.</p>
+                        <p style={{ fontSize: '0.9rem', color: criticalAlerts.total > 0 ? 'var(--danger)' : 'var(--text-muted)', fontWeight: 500 }}>
+                            {criticalAlerts.total > 0
+                                ? `${criticalAlerts.overdueCredits} crédito(s) em atraso e ${criticalAlerts.overdueInstallments} prestação(ões) vencida(s)`
+                                : 'Nenhuma anomalia detectada no sistema.'}
+                        </p>
                         <div style={{ position: 'absolute', bottom: '-20px', right: '-20px', opacity: 0.05, transform: 'rotate(-15deg)' }}>
                             <FiAlertCircle size={120} />
                         </div>
@@ -125,34 +142,42 @@ const GlobalDashboard = () => {
 
                         <div style={{ height: '350px', width: '100%' }}>
                             <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                                <BarChart data={data} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
+                                <BarChart data={data} margin={{ top: 28, right: 30, left: 10, bottom: 20 }}>
                                     <defs>
                                         <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="5%" stopColor="var(--accent)" stopOpacity={0.8} />
-                                            <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.2} />
+                                            <stop offset="5%" stopColor="var(--blue-highlight)" stopOpacity={0.9} />
+                                            <stop offset="95%" stopColor="var(--blue-highlight)" stopOpacity={0.3} />
                                         </linearGradient>
                                     </defs>
-                                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
+                                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.16)" />
                                     <XAxis
                                         dataKey="name"
                                         axisLine={false}
                                         tickLine={false}
-                                        tick={{ fill: 'var(--text-muted)', fontSize: 13, fontWeight: 500 }}
+                                        tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
                                         dy={10}
                                     />
                                     <YAxis
+                                        width={72}
                                         axisLine={false}
                                         tickLine={false}
-                                        tick={{ fill: 'var(--text-muted)', fontSize: 13, fontWeight: 500 }}
+                                        tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
+                                        tickFormatter={(v) => Number(v).toLocaleString('pt-MZ')}
                                     />
                                     <Tooltip
-                                        cursor={{ fill: 'rgba(59, 130, 246, 0.05)' }}
+                                        cursor={{ fill: 'rgba(56, 189, 248, 0.08)' }}
                                         content={({ active, payload }) => {
                                             if (active && payload && payload.length) {
                                                 return (
-                                                    <div className="glass" style={{ padding: '1rem', borderRadius: '12px', border: '1px solid var(--border-light)', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.5)' }}>
-                                                        <p style={{ fontSize: '0.9rem', fontWeight: 800, marginBottom: '0.25rem' }}>{payload[0].payload.name}</p>
-                                                        <p style={{ fontSize: '1.1rem', fontWeight: 900, color: 'var(--accent)' }}>Volume: {new Intl.NumberFormat('pt-MZ', { style: 'currency', currency: 'MZN' }).format(payload[0].value)}</p>
+                                                    <div style={{
+                                                        background: 'var(--bg-card-solid)',
+                                                        border: '1px solid var(--blue-highlight)',
+                                                        padding: '0.9rem 1.1rem',
+                                                        borderRadius: '12px',
+                                                        boxShadow: '0 12px 24px rgba(0, 0, 0, 0.45)'
+                                                    }}>
+                                                        <p style={{ color: 'var(--text-heading)', fontSize: '0.92rem', fontWeight: 800, margin: '0 0 0.25rem' }}>{payload[0].payload.name}</p>
+                                                        <p style={{ color: 'var(--blue-highlight)', fontSize: '1.08rem', fontWeight: 900, margin: 0 }}>Volume: {formatMT(payload[0].value)}</p>
                                                     </div>
                                                 );
                                             }
@@ -161,8 +186,9 @@ const GlobalDashboard = () => {
                                     />
                                     <Bar dataKey="value" radius={[12, 12, 0, 0]} barSize={40}>
                                         {data.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} opacity={0.8} />
+                                            <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} opacity={0.95} />
                                         ))}
+                                        <LabelList dataKey="value" position="top" formatter={(v) => formatMT(v)} style={{ fill: 'var(--text-heading)', fontSize: '12px', fontWeight: 700 }} />
                                     </Bar>
                                 </BarChart>
                             </ResponsiveContainer>
@@ -172,29 +198,52 @@ const GlobalDashboard = () => {
                     <div className="card glass" style={{ padding: '2.5rem', borderRadius: '24px' }}>
                         <h3 style={{ fontSize: '1.2rem', fontWeight: 900, marginBottom: '2rem' }}>Distribuição de Carteira</h3>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                            {[
-                                { label: 'Nível 5 — Muito Confiável', val: 15, color: '#16A34A' },
-                                { label: 'Nível 4 — Confiável', val: 25, color: '#2563EB' },
-                                { label: 'Nível 3 — Moderado', val: 30, color: '#EAB308' },
-                                { label: 'Nível 2 — Arriscado', val: 18, color: '#F97316' },
-                                { label: 'Nível 1 — Muito Arriscado', val: 12, color: '#DC2626' }
-                            ].map((item, idx) => (
-                                <div key={idx}>
+                            {portfolioDistribution.map((item, idx) => (
+                                <div key={item.level || idx}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '0.5rem' }}>
                                         <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{item.label}</span>
-                                        <span style={{ fontWeight: 800, color: item.color }}>{item.val}%</span>
+                                        <span style={{ fontWeight: 800, color: item.color }}>
+                                            {item.count} {item.count === 1 ? 'cliente' : 'clientes'} • {item.percentage}%
+                                        </span>
                                     </div>
                                     <div style={{ height: '8px', background: 'var(--bg-card-hover)', borderRadius: '4px', overflow: 'hidden' }}>
-                                        <div style={{ width: `${item.val}%`, height: '100%', background: item.color, borderRadius: '4px' }}></div>
+                                        <div style={{ width: `${item.percentage}%`, height: '100%', background: item.color, borderRadius: '4px', transition: 'width 0.4s ease' }}></div>
                                     </div>
                                 </div>
                             ))}
+                        </div>
+
+                        <div style={{
+                            marginTop: '1.75rem',
+                            paddingTop: '1.25rem',
+                            borderTop: '1px solid var(--border-light)',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(3, 1fr)',
+                            gap: '0.75rem'
+                        }}>
+                            <div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.25rem' }}>Clientes Avaliados</p>
+                                <p style={{ fontSize: '1rem', fontWeight: 800, margin: 0 }}>{paymentMetrics.totalClients || 0}</p>
+                            </div>
+                            <div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.25rem' }}>Total Pago ({paymentMetrics.collectionRate || 0}%)</p>
+                                <p style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--success)', margin: 0 }}>{formatMT(paymentMetrics.totalPaidAmount)}</p>
+                            </div>
+                            <div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.25rem' }}>Pontualidade</p>
+                                <p style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--blue-highlight, #38bdf8)', margin: 0 }}>
+                                    {paymentMetrics.onTimePaymentRate !== null && paymentMetrics.onTimePaymentRate !== undefined
+                                        ? `${paymentMetrics.onTimePaymentRate}%`
+                                        : 'Sem vencimentos'}
+                                </p>
+                            </div>
                         </div>
                     </div>
                 </div>
             </div>
 
             <style>{`
+                .recharts-wrapper:focus, .recharts-surface:focus { outline: none; }
                 @keyframes fadeIn {
                     from { opacity: 0; transform: translateY(10px); }
                     to { opacity: 1; transform: translateY(0); }

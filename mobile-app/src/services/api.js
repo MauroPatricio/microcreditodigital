@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 // Configure base URL dynamically
-let API_URL = 'http://192.168.0.2:4000/api';
+let API_URL = 'http://192.168.0.6:4000/api';
 
 const debuggerHost = Constants.expoConfig?.hostUri;
 if (debuggerHost) {

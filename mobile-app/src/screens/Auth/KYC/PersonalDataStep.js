@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, Text, Platform } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
 import { User, Calendar, Phone, Mail, FileText } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 import { Picker } from '@react-native-picker/picker'; // Need to ensure @react-native-picker/picker is installed, or build a custom select. I'll use a simple styled view for now.
 
 export default function PersonalDataStep({ formData, updateData }) {

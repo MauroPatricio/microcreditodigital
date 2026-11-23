@@ -252,20 +252,67 @@ class EmailService {
         return this.sendEmail(client.email, 'Confirmação de Solicitação de Crédito', html);
     }
 
-    async sendCreditRequestOwner(ownerEmail, client, credit) {
-        if (!ownerEmail) return;
+    async sendCreditRequestOwner(ownerEmail, client, credit, institution = null) {
+        const instEmailCfg = institution?.settings?.notificationSettings?.emailConfig || {};
+        if (institution?.settings?.notificationSettings?.channels?.email === false) return { skipped: true };
+        if (instEmailCfg.notifyOnCreditRequest === false) return { skipped: true };
+
+        const targetList = normalizeEmailList([
+            ...(ownerEmail ? [ownerEmail] : []),
+            ...(Array.isArray(instEmailCfg.alertRecipients) ? instEmailCfg.alertRecipients : []),
+        ]);
+        if (targetList.length === 0 && institution?.email) {
+            targetList.push(...normalizeEmailList(institution.email));
+        }
+        if (targetList.length === 0) return { skipped: true };
+
         const html = `
             <h2>Nova Solicitação de Crédito</h2>
-            <p>O cliente <strong>${client.name}</strong> solicitou um crédito de <strong>${credit.amount} MT</strong>.</p>
+            <p>O cliente <strong>${client.name}</strong> solicitou um crédito de <strong>${credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount} MT</strong> na instituição <strong>${institution?.name || 'Microcrédito'}</strong>.</p>
             <p><strong>Detalhes:</strong></p>
             <ul>
-                <li>Prazo: ${credit.term} meses</li>
-                <li>Telefone: ${client.phone}</li>
-                <li>Email: ${client.email || 'Não informado'}</li>
+                <li><strong>Montante:</strong> ${credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount} MT</li>
+                <li><strong>Prazo:</strong> ${credit.term} meses</li>
+                <li><strong>Finalidade:</strong> ${credit.purpose || 'Geral'}</li>
+                <li><strong>Telefone do Cliente:</strong> ${client.phone}</li>
+                <li><strong>Email do Cliente:</strong> ${client.email || 'Não informado'}</li>
             </ul>
-            <p>Aceda ao portal de administração para analisar esta solicitação.</p>
+            <p>Aceda ao portal de administração para analisar e aprovar esta solicitação.</p>
         `;
-        return this.sendEmail(ownerEmail, 'Nova Solicitação de Crédito - ' + client.name, html);
+        return this.sendEmail(targetList, 'Nova Solicitação de Crédito - ' + client.name, html, {
+            institutionId: institution?._id,
+        });
+    }
+
+    async sendClientRegistrationAlert({ institution, client, recipients = [] }) {
+        const instEmailCfg = institution?.settings?.notificationSettings?.emailConfig || {};
+        if (institution?.settings?.notificationSettings?.channels?.email === false) return { skipped: true };
+        if (instEmailCfg.notifyOnClientRegistration === false) return { skipped: true };
+
+        const targetList = normalizeEmailList([
+            ...(Array.isArray(recipients) ? recipients : []),
+            ...(Array.isArray(instEmailCfg.alertRecipients) ? instEmailCfg.alertRecipients : []),
+        ]);
+        if (targetList.length === 0 && institution?.email) {
+            targetList.push(...normalizeEmailList(institution.email));
+        }
+        if (targetList.length === 0) return { skipped: true };
+
+        const html = `
+            <h2>Novo Registo de Cliente</h2>
+            <p>Um novo cliente realizou o seu registo na instituição <strong>${institution?.name || 'Microcrédito'}</strong>.</p>
+            <ul>
+                <li><strong>Nome do Cliente:</strong> ${client?.name || 'Cliente'}</li>
+                <li><strong>Telefone:</strong> ${client?.phone || 'N/A'}</li>
+                <li><strong>Email:</strong> ${client?.email || 'N/A'}</li>
+                <li><strong>BI / NUIT:</strong> ${client?.identityDocument || client?.nuit || 'Pendente'}</li>
+                <li><strong>Data de Registo:</strong> ${new Date().toLocaleDateString('pt-MZ')}</li>
+            </ul>
+            <p>Aceda ao painel de administração da sua microcrédito para validar a documentação e autorizar o cliente.</p>
+        `;
+        return this.sendEmail(targetList, `Novo Registo de Cliente - ${client?.name || 'Cliente'}`, html, {
+            institutionId: institution?._id,
+        });
     }
 }
 

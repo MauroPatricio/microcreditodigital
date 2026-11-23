@@ -130,10 +130,12 @@ export const AuthProvider = ({ children }) => {
     const updateUser = async () => {
         try {
             const response = await authService.getMe();
-            const userData = response.data.user;
+            const userData = response.data?.user || response.data?.data?.user || response.user;
 
-            await AsyncStorage.setItem('user', JSON.stringify(userData));
-            setUser(userData);
+            if (userData && (userData._id || userData.id)) {
+                await AsyncStorage.setItem('user', JSON.stringify(userData));
+                setUser(userData);
+            }
         } catch (error) {
             console.error('Update user error:', error);
         }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
     View,
     Text,
@@ -9,14 +9,23 @@ import {
     Modal
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
 import { useAlert } from '../../context/AlertContext';
-import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, Building2 } from 'lucide-react-native';
+import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2 } from 'lucide-react-native';
 
 export default function ProfileScreen({ navigation }) {
-    const { user, logout, deleteAccount } = useAuth();
+    const { user, logout, deleteAccount, updateUser } = useAuth();
     const { showAlert } = useAlert();
     const [isDeleteModalVisible, setDeleteModalVisible] = useState(false);
+
+    useFocusEffect(
+        useCallback(() => {
+            if (updateUser) {
+                updateUser();
+            }
+        }, [])
+    );
 
     const handleLogout = () => {
         showAlert(
@@ -76,10 +85,30 @@ export default function ProfileScreen({ navigation }) {
                     <Text style={styles.userContact}>{user?.email || 'Sem email'}</Text>
                     <Text style={styles.userContact}>{user?.phone || 'Sem telefone'}</Text>
                     
-                    <View style={styles.badgeContainer}>
-                        <ShieldAlert size={14} color="#10b981" />
-                        <Text style={styles.badgeText}>Conta Verificada</Text>
-                    </View>
+                    {user?.isVerified ? (
+                        <View style={[styles.badgeContainer, { backgroundColor: '#d1fae5', borderColor: '#a7f3d0', borderWidth: 1 }]}>
+                            <ShieldCheck size={14} color="#059669" />
+                            <Text style={[styles.badgeText, { color: '#059669' }]}>Conta Verificada</Text>
+                        </View>
+                    ) : (user?.documents && user.documents.length > 0) ? (
+                        <TouchableOpacity
+                            style={[styles.badgeContainer, { backgroundColor: '#fef3c7', borderColor: '#fde68a', borderWidth: 1 }]}
+                            onPress={() => navigation.navigate('DocumentCenter')}
+                            activeOpacity={0.8}
+                        >
+                            <Clock size={14} color="#d97706" />
+                            <Text style={[styles.badgeText, { color: '#d97706' }]}>Documentação em Análise</Text>
+                        </TouchableOpacity>
+                    ) : (
+                        <TouchableOpacity
+                            style={[styles.badgeContainer, { backgroundColor: '#fee2e2', borderColor: '#fecaca', borderWidth: 1 }]}
+                            onPress={() => navigation.navigate('DocumentCenter')}
+                            activeOpacity={0.8}
+                        >
+                            <AlertCircle size={14} color="#dc2626" />
+                            <Text style={[styles.badgeText, { color: '#dc2626' }]}>Não Verificada • Submeter Documentação</Text>
+                        </TouchableOpacity>
+                    )}
                 </View>
 
                 <View style={styles.section}>

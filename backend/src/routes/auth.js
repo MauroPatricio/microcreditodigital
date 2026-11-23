@@ -4,15 +4,42 @@ import Institution from '../models/Institution.js';
 import { protect, authorize, generateToken, generateRefreshToken, verifyRefreshToken } from '../middleware/auth.js';
 import { registerValidation, loginValidation, validate } from '../middleware/validation.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
+import multer from 'multer';
 import upload from '../middleware/uploadMiddleware.js';
 import emailService from '../services/emailService.js';
 
 const router = express.Router();
 
+// Middleware com tratamento explicativo de erros de upload de logo (tamanho, formato)
+const handleLogoUpload = (req, res, next) => {
+    upload.single('logo')(req, res, (err) => {
+        if (err) {
+            if (err instanceof multer.MulterError) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'O arquivo da logomarca excede o limite máximo permitido de 5 MB. Por favor, comprima ou envie uma imagem menor.'
+                    });
+                }
+                return res.status(400).json({
+                    success: false,
+                    message: `Erro no upload da logomarca: ${err.message}`
+                });
+            }
+            return res.status(400).json({
+                success: false,
+                message: err.message || 'Erro ao processar o upload da imagem.'
+            });
+        }
+        next();
+    });
+};
+
+
 // @route   POST /api/auth/register
 // @desc    Registrar novo usuário (Cliente ou Owner)
 // @access  Public
-router.post('/register', upload.single('logo'), auditAction('User', 'register', 'high'), registerValidation, validate, async (req, res) => {
+router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high'), registerValidation, validate, async (req, res) => {
     try {
         const {
             name, email, phone, password, identityDocument,
@@ -123,6 +150,21 @@ router.post('/register', upload.single('logo'), auditAction('User', 'register', 
         }
 
         await user.save();
+
+        // Se for novo cliente de uma instituição, disparar alerta por email para a microcrédito
+        if (userRole === 'client' && user.institution) {
+            try {
+                const inst = await Institution.findById(user.institution);
+                if (inst) {
+                    await emailService.sendClientRegistrationAlert({
+                        institution: inst,
+                        client: user
+                    });
+                }
+            } catch (err) {
+                console.error('[Register] Falha ao enviar alerta de novo cliente:', err.message);
+            }
+        }
 
         // Popular as instituições para retornar no payload
         await user.populate('institution');
@@ -250,6 +292,7 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
             userData.effectivePermissions = DEFAULT_ROLE_PERMISSIONS[user.role] || [];
         }
         userData.effectiveFeatures = effectiveFeatures;
+        userData.mustChangePassword = Boolean(user.mustChangePassword);
 
         res.json({
             success: true,
@@ -257,7 +300,8 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
             data: {
                 user: userData,
                 token,
-                refreshToken
+                refreshToken,
+                mustChangePassword: Boolean(user.mustChangePassword)
             }
         });
     } catch (error) {
@@ -516,6 +560,97 @@ router.post('/reset-password/:token', async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Erro ao redefinir senha',
+            error: error.message
+        });
+    }
+});
+
+// @route   POST /api/auth/first-access-change-password
+// @desc    Definir nova senha no primeiro acesso após reset
+// @access  Private (usuário autenticado via Bearer token ou temp token)
+router.post('/first-access-change-password', protect, async (req, res) => {
+    try {
+        const { newPassword, confirmPassword } = req.body;
+
+        if (!newPassword || !confirmPassword) {
+            return res.status(400).json({
+                success: false,
+                message: 'Por favor, informe a nova senha e a confirmação.'
+            });
+        }
+
+        if (newPassword.length < 6) {
+            return res.status(400).json({
+                success: false,
+                message: 'A nova senha deve ter no mínimo 6 caracteres.'
+            });
+        }
+
+        if (newPassword === 'Password123') {
+            return res.status(400).json({
+                success: false,
+                message: 'Por motivos de segurança, a nova senha não pode ser a senha padrão "Password123". Escolha uma senha pessoal diferente.'
+            });
+        }
+
+        if (newPassword !== confirmPassword) {
+            return res.status(400).json({
+                success: false,
+                message: 'A confirmação de senha não coincide com a nova senha digitada.'
+            });
+        }
+
+        const user = await User.findById(req.user._id).select('+password').populate('institution').populate('activeInstitution').populate('customRole');
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'Utilizador não encontrado.'
+            });
+        }
+
+        // Atualizar senha e remover obrigatoriedade de troca
+        user.password = newPassword;
+        user.mustChangePassword = false;
+        await user.save();
+
+        // Gerar novos tokens
+        const token = generateToken(user._id);
+        const refreshToken = generateRefreshToken(user._id);
+
+        const userData = user.toJSON();
+        userData.mustChangePassword = false;
+
+        const { DEFAULT_ROLE_PERMISSIONS, resolveInstitutionFeatures } = await import('../middleware/rbac.js');
+        const { ALL_FEATURE_CODES } = await import('../config/packageFeatures.js');
+
+        const currentInstitution = user.activeInstitution || user.institution;
+        const effectiveFeatures = user.role === 'super_admin'
+            ? ALL_FEATURE_CODES
+            : await resolveInstitutionFeatures(currentInstitution);
+
+        if (user.role === 'super_admin') {
+            userData.effectivePermissions = ['*'];
+        } else if (user.customRole && user.customRole.permissions) {
+            userData.effectivePermissions = user.customRole.permissions;
+        } else {
+            userData.effectivePermissions = DEFAULT_ROLE_PERMISSIONS[user.role] || [];
+        }
+        userData.effectiveFeatures = effectiveFeatures;
+
+        res.json({
+            success: true,
+            message: 'Palavra-passe alterada com sucesso! Bem-vindo ao sistema.',
+            data: {
+                user: userData,
+                token,
+                refreshToken,
+                mustChangePassword: false
+            }
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao redefinir a palavra-passe',
             error: error.message
         });
     }

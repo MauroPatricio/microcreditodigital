@@ -1,9 +1,13 @@
 import express from 'express';
+import Promotion from '../models/Promotion.js';
+import CreditPackage from '../models/CreditPackage.js';
+import promotionService from '../services/promotionService.js';
 import Credit from '../models/Credit.js';
 import Installment from '../models/Installment.js';
 import User from '../models/User.js';
 import Commission from '../models/Commission.js';
 import Contract from '../models/Contract.js';
+import Payment from '../models/Payment.js';
 import contractService from '../services/contractService.js';
 import smsService from '../services/sms.js';
 import { mpesaService } from '../services/mpesaService.js';
@@ -17,11 +21,95 @@ import simulationService from '../services/simulationService.js';
 import cashflowService from '../services/cashflowService.js';
 import CashTransaction from '../models/CashTransaction.js';
 import uploadCollateral from '../middleware/uploadCollateralMiddleware.js';
+import uploadCorrectionEvidence from '../middleware/uploadCorrectionEvidenceMiddleware.js';
 import emailService from '../services/emailService.js';
 import notificationService from '../services/notificationService.js';
+import Document from '../models/Document.js';
+import Institution from '../models/Institution.js';
+import { getClientEffectiveLimit, evaluateClientLimit } from '../services/creditLimitService.js';
+import { addDays } from 'date-fns';
 
 const router = express.Router();
 router.use(protect, requireFeature('loans'));
+
+// @route   GET /api/credits/simulator-options
+// @desc    Obter limites personalizados e opções de prazos do simulador
+// @access  Private (Client, Agent, Manager, Owner)
+router.get('/simulator-options', protect, async (req, res) => {
+    try {
+        let instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        if (instId && typeof instId === 'object' && instId._id) {
+            instId = instId._id;
+        }
+
+        let institution = null;
+        if (instId) {
+            try {
+                institution = await Institution.findById(instId);
+            } catch (err) {
+                console.warn('Erro ao buscar instituição por id:', err.message);
+            }
+        }
+        if (!institution) {
+            institution = await Institution.findOne({ isActive: true }) || await Institution.findOne();
+        }
+
+        if (!institution) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada' });
+        }
+
+        const simConfig = institution.settings?.creditSimulator || {
+            minAmount: 500,
+            initialAmount: 2000,
+            maxAmount: 50000,
+            stepAmount: 100,
+            newClientLimit: 2000,
+            recurringClientMaxLimit: 20000,
+            terms: [
+                { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0, description: 'Microcrédito de curto prazo (15 dias)' },
+                { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0, description: 'Microcrédito de médio prazo (21 dias)' },
+                { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0, description: 'Microcrédito regular (30 dias)' }
+            ],
+            calculationMethod: 'flat',
+            taxRate: 0
+        };
+
+        // Obter apenas os prazos activos configurados pela instituição
+        const allTerms = simConfig.terms || [];
+        const activeTerms = allTerms.filter(t => t.active);
+        const effectiveTerms = activeTerms.length > 0 ? activeTerms : [
+            { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0 },
+            { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0 },
+            { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0 }
+        ];
+
+        // Limite pessoal autorizado do cliente
+        const clientLimit = await getClientEffectiveLimit(req.user, institution);
+        const tier = req.user.creditLimit?.tier || 'level_1';
+        const tierLabel = req.user.creditLimit?.tierLabel || 'Nível 1 — Novo Cliente';
+
+        res.json({
+            success: true,
+            data: {
+                clientLimit,
+                tier,
+                tierLabel,
+                minAmount: simConfig.minAmount || 500,
+                initialAmount: Math.min(simConfig.initialAmount || 2000, clientLimit),
+                maxAmount: simConfig.maxAmount || 50000,
+                stepAmount: simConfig.stepAmount || 100,
+                terms: effectiveTerms,
+                calculationMethod: simConfig.calculationMethod || 'flat',
+                taxRate: simConfig.taxRate || 0,
+                dailyLateFee: simConfig.dailyLateFee || 100,
+                institutionName: institution.name,
+                currency: institution.settings?.currency || 'MT'
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
 
 // @route   POST /api/credits/simulate
 // @desc    Simular crédito
@@ -37,13 +125,182 @@ router.post('/simulate', protect, async (req, res) => {
             });
         }
 
-        const rate = interestRate || req.institution?.settings?.interestRates?.default || 10;
+        const numAmount = parseFloat(amount);
+        const numTerm = parseInt(term);
+        let instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        if (instId && typeof instId === 'object' && instId._id) {
+            instId = instId._id;
+        }
+
+        let institution = null;
+        if (instId) {
+            try {
+                institution = await Institution.findById(instId);
+            } catch (err) {}
+        }
+        if (!institution) {
+            institution = await Institution.findOne({ isActive: true }) || await Institution.findOne();
+        }
+
+        // Se for cliente, validar se todos os documentos obrigatórios foram submetidos para análise
+        if (req.user && req.user.role === 'client') {
+            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const userDocs = await Document.find({
+                client: req.user._id,
+                type: { $in: REQUIRED_DOC_TYPES },
+                $or: [
+                    { isVerified: true },
+                    { rejectionReason: { $exists: false } },
+                    { rejectionReason: null },
+                    { rejectionReason: '' }
+                ]
+            });
+
+            const submittedTypes = new Set(userDocs.map(d => d.type));
+            const missing = REQUIRED_DOC_TYPES.filter(t => !submittedTypes.has(t));
+            if (missing.length > 0) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Para simular crédito, é necessário submeter todos os documentos obrigatórios para análise.',
+                    missingDocuments: missing
+                });
+            }
+
+            // Validar se o valor solicitado respeita o limite progressivo do cliente
+            const clientLimit = await getClientEffectiveLimit(req.user, institution);
+            if (numAmount > clientLimit) {
+                return res.status(400).json({
+                    success: false,
+                    message: `O valor simulado (${numAmount.toLocaleString('pt-MZ')} MT) excede o seu limite autorizado atual (${clientLimit.toLocaleString('pt-MZ')} MT).`,
+                    clientLimit
+                });
+            }
+        }
+
+        const simConfig = institution?.settings?.creditSimulator;
+
+        // Se for um dos prazos do microcrédito (15, 21 ou 30 dias)
+        if ([15, 21, 30].includes(numTerm)) {
+            const configuredTerms = simConfig?.terms || [
+                { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0 },
+                { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0 },
+                { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0 }
+            ];
+
+            const termConfig = configuredTerms.find(t => Number(t.days) === numTerm);
+            if (termConfig && !termConfig.active && req.user.role === 'client') {
+                return res.status(400).json({
+                    success: false,
+                    message: `O prazo de ${numTerm} dias não se encontra ativo no momento para esta instituição.`
+                });
+            }
+
+            const effectiveRate = interestRate !== undefined 
+                ? parseFloat(interestRate) 
+                : (termConfig?.interestRate !== undefined ? termConfig.interestRate : 10);
+            const feeRate = termConfig?.feeRate || 0;
+            const fixedFee = termConfig?.fixedFee || 0;
+            const taxRate = simConfig?.taxRate || 0;
+
+            const totalInterest = Math.round((numAmount * (effectiveRate / 100)) * 100) / 100;
+            const fees = Math.round(((numAmount * (feeRate / 100)) + fixedFee) * 100) / 100;
+            const taxes = Math.round(((totalInterest + fees) * (taxRate / 100)) * 100) / 100;
+            const totalPayable = Math.round((numAmount + totalInterest + fees + taxes) * 100) / 100;
+
+            const start = startDate ? new Date(startDate) : new Date();
+            const dueDate = addDays(start, numTerm);
+
+            const summary = {
+                amount: numAmount,
+                term: numTerm,
+                termDays: numTerm,
+                periodicity: 'daily',
+                interestRate: effectiveRate,
+                totalInterest,
+                fees,
+                taxes,
+                totalPayable,
+                monthlyPayment: totalPayable, // No microcrédito de curto prazo (15, 21, 30 dias), é prestação única/reembolso no vencimento
+                startDate: start,
+                dueDate,
+                dailyLateFee: simConfig?.dailyLateFee || 100,
+                amortizationType: simConfig?.calculationMethod || 'flat'
+            };
+
+            return res.json({
+                success: true,
+                data: summary,
+                schedule: [{
+                    installmentNumber: 1,
+                    dueDate,
+                    principalPart: numAmount,
+                    interestPart: totalInterest,
+                    feePart: fees,
+                    taxPart: taxes,
+                    totalPayment: totalPayable,
+                    remainingBalance: 0
+                }]
+            });
+        }
+
+        let rate = interestRate || req.institution?.settings?.interestRates?.default || 10;
+        let appliedPromotion = null;
+        let appliedPackage = null;
+
+        // Pacote de crédito comercial
+        if (req.body.packageId) {
+            const pkg = await CreditPackage.findById(req.body.packageId);
+            if (pkg && pkg.status === 'active') {
+                appliedPackage = {
+                    _id: pkg._id,
+                    name: pkg.name,
+                    badge: pkg.badge,
+                    interestRate: pkg.interestRate,
+                    benefits: pkg.benefits
+                };
+                rate = pkg.interestRate;
+            }
+        }
+
+        // Promoção ou cupom promocional
+        const targetInstId = req.institutionId || req.institution?._id || req.institution || instId;
+        if (req.body.promotionId || req.body.couponCode) {
+            const promo = req.body.promotionId 
+                ? await Promotion.findOne({ _id: req.body.promotionId, institution: targetInstId })
+                : await Promotion.findOne({ institution: targetInstId, code: req.body.couponCode.trim().toUpperCase() });
+
+            if (promo) {
+                const eligibility = await promotionService.checkEligibility(promo, req.user, amount, req.body.packageId);
+                if (eligibility.eligible) {
+                    const benefit = promotionService.calculateBenefit(promo, amount, rate);
+                    rate = benefit.effectiveRate;
+                    appliedPromotion = {
+                        _id: promo._id,
+                        name: promo.name,
+                        type: promo.type,
+                        code: promo.code,
+                        benefit
+                    };
+                }
+            }
+        }
+
         // Default to monthly if not specified, for backward compatibility
         const period = periodicity || 'monthly';
         const start = startDate || new Date();
         const amortType = amortizationType || 'price';
 
         const simulation = simulationService.calculateSimulation(amount, term, rate, period, start, amortType);
+
+        if (appliedPromotion) {
+            simulation.summary.promotion = appliedPromotion;
+            simulation.summary.promotionalBonus = appliedPromotion.benefit.estimatedBonus;
+            simulation.summary.interestSavings = appliedPromotion.benefit.discountRateAmount;
+        }
+
+        if (appliedPackage) {
+            simulation.summary.package = appliedPackage;
+        }
 
         res.json({
             success: true,
@@ -126,12 +383,73 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
 
-        // Verificar se cliente está verificado
-        if (!client.isVerified && req.user.role === 'client') {
-            return res.status(403).json({
-                success: false,
-                message: 'Você precisa verificar sua conta antes de solicitar crédito'
+        // Verificar se cliente tem todos os documentos obrigatórios submetidos
+        if (req.user.role === 'client') {
+            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const userDocs = await Document.find({
+                client: client._id,
+                type: { $in: REQUIRED_DOC_TYPES },
+                $or: [
+                    { isVerified: true },
+                    { rejectionReason: { $exists: false } },
+                    { rejectionReason: null },
+                    { rejectionReason: '' }
+                ]
             });
+
+            const submittedTypes = new Set(userDocs.map(d => d.type));
+            const missing = REQUIRED_DOC_TYPES.filter(t => !submittedTypes.has(t));
+            if (missing.length > 0) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'É necessário submeter todos os documentos obrigatórios antes de solicitar crédito.',
+                    missingDocuments: missing
+                });
+            }
+
+            // Validar se o cliente ou seus documentos já foram validados pela instituição
+            const allVerified = userDocs.filter(d => d.isVerified).length >= REQUIRED_DOC_TYPES.length;
+            if (!client.isVerified && !allVerified) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'A sua documentação e perfil encontram-se em análise. Aguarde a validação pela instituição antes de submeter o pedido de crédito.'
+                });
+            }
+
+            // Validar limite de crédito autorizado do cliente
+            let targetInstId = req.institutionId || req.institution?._id || req.institution || client.institution;
+            if (targetInstId && typeof targetInstId === 'object' && targetInstId._id) {
+                targetInstId = targetInstId._id;
+            }
+            let instObj = null;
+            if (targetInstId) {
+                try {
+                    instObj = await Institution.findById(targetInstId);
+                } catch (err) {}
+            }
+            if (!instObj) {
+                instObj = await Institution.findOne({ isActive: true }) || await Institution.findOne();
+            }
+            const clientEffectiveLimit = await getClientEffectiveLimit(client, instObj);
+            if (parseFloat(amount) > clientEffectiveLimit) {
+                return res.status(403).json({
+                    success: false,
+                    message: `O valor solicitado (${parseFloat(amount).toLocaleString('pt-MZ')} MT) excede o seu limite de crédito autorizado (${clientEffectiveLimit.toLocaleString('pt-MZ')} MT).`
+                });
+            }
+
+            // Se for prazo de microcrédito (15, 21, 30 dias), validar se está ativo
+            const numTerm = parseInt(term);
+            if ([15, 21, 30].includes(numTerm)) {
+                const simTerms = instObj?.settings?.creditSimulator?.terms || [];
+                const foundTerm = simTerms.find(t => Number(t.days) === numTerm);
+                if (foundTerm && !foundTerm.active) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `O prazo de ${numTerm} dias não está ativo para solicitação nesta instituição.`
+                    });
+                }
+            }
         }
 
         // Verificar se cliente tem créditos ativos não pagos
@@ -185,16 +503,50 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         const allClientCredits = await Credit.find({ client: effectiveClientId });
         const confidenceData = await calculateConfidence(client, allClientCredits);
 
+        const instId = req.institutionId || req.institution?._id || req.institution;
+        let effectiveRate = interestRate || req.institution?.settings?.interestRates?.default || 15;
+        let appliedPromo = null;
+        let appliedPackage = null;
+        const normalizedCoupon = req.body.couponCode ? req.body.couponCode.trim().toUpperCase() : null;
+
+        // Pacote comercial
+        if (req.body.packageId) {
+            const pkg = await CreditPackage.findOne({ _id: req.body.packageId, institution: instId, status: 'active' });
+            if (pkg) {
+                appliedPackage = pkg;
+                effectiveRate = pkg.interestRate;
+            }
+        }
+
+        // Promoção / Cupom
+        if (req.body.promotionId || normalizedCoupon) {
+            const promo = req.body.promotionId 
+                ? await Promotion.findOne({ _id: req.body.promotionId, institution: instId })
+                : await Promotion.findOne({ institution: instId, code: normalizedCoupon });
+
+            if (promo) {
+                const eligibility = await promotionService.checkEligibility(promo, client, amount, req.body.packageId);
+                if (eligibility.eligible) {
+                    appliedPromo = promo;
+                    const benefit = promotionService.calculateBenefit(promo, amount, effectiveRate);
+                    effectiveRate = benefit.effectiveRate;
+                }
+            }
+        }
+
         const credit = await Credit.create({
             client: effectiveClientId,
-            institution: req.institutionId || req.institution?._id || req.institution,
+            institution: instId,
             amount,
             term,
             periodicity: periodicity || 'monthly',
             amortizationType: amortizationType || 'price',
-            interestRate: interestRate || req.institution?.settings?.interestRates?.default || 15,
+            interestRate: effectiveRate,
             purpose,
             collateral,
+            promotion: appliedPromo?._id,
+            creditPackage: appliedPackage?._id,
+            couponCode: appliedPromo?.code || normalizedCoupon,
             status: 'pending',
             currentStage: 'submission',
             confidenceAnalysis: confidenceData,
@@ -202,9 +554,16 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
                 stage: 'submission',
                 action: 'submitted',
                 performedBy: req.user._id,
-                comment: 'Solicitação submetida via Onboarding Premium.'
+                comment: appliedPromo 
+                    ? `Solicitação submetida com promoção "${appliedPromo.name}" (Taxa: ${effectiveRate}%).` 
+                    : 'Solicitação submetida via Onboarding Premium.'
             }]
         });
+
+        // Aplicar benefício e bónus da campanha se aplicável
+        if (appliedPromo) {
+            await promotionService.applyPromotionToCredit(credit, client, appliedPromo._id, normalizedCoupon);
+        }
 
         // -----------------------------------------------------
         // Enviar Notificações e Emails
@@ -220,17 +579,24 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             // Email para o Cliente
             await emailService.sendCreditRequestClient(client, credit);
 
-            // Obter os proprietários/gestores da instituição
-            const managers = await User.find({
-                institution: req.institutionId || req.institution?._id || req.institution,
-                role: { $in: ['owner', 'manager'] }
-            });
+            // Obter os proprietários/gestores e a instituição
+            const targetInstId = req.institutionId || req.institution?._id || req.institution;
+            const [managers, currentInst] = await Promise.all([
+                User.find({ institution: targetInstId, role: { $in: ['owner', 'manager'] } }),
+                Institution.findById(targetInstId)
+            ]);
 
-            // Email e Notificação para cada proprietário/gestor
+            // Email e Notificação para cada proprietário/gestor e destinatários de alertas configurados
+            const sentEmails = new Set();
             for (const manager of managers) {
-                if (manager.email) {
-                    await emailService.sendCreditRequestOwner(manager.email, client, credit);
+                if (manager.email && !sentEmails.has(manager.email)) {
+                    sentEmails.add(manager.email);
+                    await emailService.sendCreditRequestOwner(manager.email, client, credit, currentInst);
                 }
+            }
+            // Se nenhum gestor tiver email, mas houver destinatários configurados na instituição
+            if (sentEmails.size === 0 && currentInst) {
+                await emailService.sendCreditRequestOwner(null, client, credit, currentInst);
             }
             console.log(`[Notification] Sent notifications for Credit Request ${credit._id}`);
         } catch (notifErr) {
@@ -288,12 +654,28 @@ router.get('/', protect, async (req, res) => {
             .limit(parseInt(limit))
             .skip(skip);
 
+        const creditIds = credits.map(c => c._id);
+        const contracts = creditIds.length > 0
+            ? await Contract.find({ credit: { $in: creditIds } })
+                .select('credit contractNumber status fileUrl signedAt')
+                .lean()
+            : [];
+        const contractMap = contracts.reduce((acc, ct) => {
+            acc[ct.credit.toString()] = ct;
+            return acc;
+        }, {});
+
+        const creditsWithContracts = credits.map(c => ({
+            ...c.toObject(),
+            contract: contractMap[c._id.toString()] || null
+        }));
+
         const total = await Credit.countDocuments(query);
 
         res.json({
             success: true,
             data: {
-                credits,
+                credits: creditsWithContracts,
                 pagination: {
                     total,
                     page: parseInt(page),
@@ -381,18 +763,109 @@ router.get('/overdue', protect, async (req, res) => {
     }
 });
 
+// @route   GET /api/credits/cash-balance
+// @desc    Obter saldo disponível em caixa da instituição para validação de crédito
+// @access  Private
+router.get('/cash-balance', protect, async (req, res) => {
+    try {
+        const institutionId = req.institutionId || req.user?.institution?._id || req.user.institution;
+        const balance = institutionId ? await cashflowService.getCurrentBalance(institutionId) : 0;
+        res.json({
+            success: true,
+            data: {
+                balance: Number(balance) || 0
+            }
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao obter saldo disponível em caixa',
+            error: error.message
+        });
+    }
+});
+
+// Helpers de formatação e população para detalhes e histórico de correcções
+const populateCredit = (creditId) => Credit.findById(creditId)
+    .populate('client', 'name email phone identityDocument address')
+    .populate('approvedBy', 'name')
+    .populate('workflowHistory.performedBy', 'name role')
+    .populate('correctionRequest.requestedBy', 'name')
+    .populate('correctionRequest.resolvedBy', 'name')
+    .populate({
+        path: 'installments',
+        options: { sort: { installmentNumber: 1 } }
+    });
+
+const formatCurrencyPT = (val) => {
+    if (val === null || val === undefined || isNaN(Number(val))) return '0,00 MT';
+    return `${Number(val).toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT`;
+};
+
+const formatDatePT = (dateVal) => {
+    if (!dateVal) return 'Não definida';
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return 'Não definida';
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    return `${day}/${month}/${d.getFullYear()}`;
+};
+
+const toDateKey = (dateVal) => {
+    if (!dateVal) return '';
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+};
+
+const PERIODICITY_PT = {
+    monthly: 'Mensal',
+    biweekly: 'Quinzenal',
+    weekly: 'Semanal',
+    daily: 'Diário'
+};
+
+const AMORTIZATION_PT = {
+    price: 'Price (Parcelas Fixas)',
+    sac: 'SAC (Amortização Constante)',
+    simples: 'Juros Simples',
+    composto: 'Juros Compostos',
+    flat: 'Taxa Plana (Flat)'
+};
+
+const COLLATERAL_PT = {
+    vehicle: 'Veículo',
+    real_estate: 'Imóvel',
+    guarantor: 'Fiador',
+    equipment: 'Equipamento',
+    other: 'Outro Bem'
+};
+
+const PRE_APPROVAL_STATUSES = [
+    'pending',
+    'submitted',
+    'under_analysis',
+    'under_review',
+    'waiting_documents',
+    'awaiting_correction',
+    'recommended'
+];
+
+const handleEvidenceUpload = (req, res, next) => {
+    uploadCorrectionEvidence.single('evidence')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, message: err.message || 'Erro ao carregar ficheiro de evidência.' });
+        }
+        next();
+    });
+};
+
 // @route   GET /api/credits/:id
 // @desc    Obter detalhes de crédito
 // @access  Private
 router.get('/:id', protect, async (req, res) => {
     try {
-        const credit = await Credit.findById(req.params.id)
-            .populate('client', 'name email phone identityDocument')
-            .populate('approvedBy', 'name')
-            .populate({
-                path: 'installments',
-                options: { sort: { installmentNumber: 1 } }
-            });
+        const credit = await populateCredit(req.params.id);
 
         if (!credit) {
             return res.status(404).json({
@@ -406,7 +879,6 @@ router.get('/:id', protect, async (req, res) => {
         const creditInstId = (credit.institution?._id || credit.institution || '').toString();
         const isSameInstitution = req.user.role === 'super_admin' || (creditInstId && currentInstId && creditInstId === currentInstId);
         const isOwnCredit = req.user.role === 'client' && credit.client._id.toString() === req.user._id.toString();
-        const isAdminOrStaff = ['owner', 'manager', 'agent'].includes(req.user.role);
 
         if (!isSameInstitution || (req.user.role === 'client' && !isOwnCredit)) {
             return res.status(403).json({
@@ -459,11 +931,410 @@ router.put('/:id/analyze', protect, requirePermission('creditos.analyze'), audit
         });
 
         await credit.save();
-        res.json({ success: true, message: 'Análise de crédito registada com sucesso', data: { credit } });
+        const populated = await populateCredit(credit._id);
+        res.json({ success: true, message: 'Análise de crédito registada com sucesso', data: { credit: populated } });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Erro ao registar análise', error: error.message });
     }
 });
+
+// @route   PUT /api/credits/:id/request-correction
+// @desc    Solicitar correcção e alterar estado para Aguarda Correcção
+// @access  Private
+router.put(
+    '/:id/request-correction',
+    protect,
+    authorize('owner', 'manager', 'admin', 'super_admin', 'supervisor', 'analyst', 'approver', 'agent'),
+    auditAction('Credit', 'request_correction', 'medium'),
+    async (req, res) => {
+        try {
+            const { reason, deadline } = req.body;
+            const credit = await Credit.findById(req.params.id);
+            if (!credit) {
+                return res.status(404).json({ success: false, message: 'Crédito não encontrado.' });
+            }
+
+            const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+            const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+            if (req.user.role !== 'super_admin' && (!creditInstId || creditInstId !== currentInstId)) {
+                return res.status(403).json({ success: false, message: 'Acesso negado.' });
+            }
+
+            const allowedBeforeCorrection = ['pending', 'submitted', 'under_analysis', 'under_review', 'waiting_documents', 'recommended'];
+            if (!allowedBeforeCorrection.includes(credit.status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Só é possível solicitar correcção em processos antes da aprovação/desembolso.'
+                });
+            }
+
+            if (!reason || !String(reason).trim()) {
+                return res.status(400).json({ success: false, message: 'O motivo do pedido de correcção é obrigatório.' });
+            }
+
+            const parsedDeadline = deadline ? new Date(deadline) : null;
+            if (!parsedDeadline || isNaN(parsedDeadline.getTime())) {
+                return res.status(400).json({ success: false, message: 'O prazo limite para correcção é obrigatório e deve ser uma data válida.' });
+            }
+
+            const previousStatus = credit.status;
+            const now = new Date();
+            credit.status = 'awaiting_correction';
+            credit.currentStage = 'awaiting_correction';
+            credit.correctionRequest = {
+                reason: String(reason).trim(),
+                deadline: parsedDeadline,
+                requestedBy: req.user._id,
+                requestedAt: now,
+                previousStatus
+            };
+
+            credit.workflowHistory.push({
+                stage: 'awaiting_correction',
+                action: 'correction_requested',
+                performedBy: req.user._id,
+                timestamp: now,
+                comment: String(reason).trim(),
+                reason: String(reason).trim(),
+                deadline: parsedDeadline
+            });
+
+            await credit.save();
+            const populated = await populateCredit(credit._id);
+            res.json({
+                success: true,
+                message: 'Pedido de correcção registado. O estado foi alterado para Aguarda Correcção.',
+                data: { credit: populated }
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, message: 'Erro ao solicitar correcção', error: error.message });
+        }
+    }
+);
+
+// @route   PUT /api/credits/:id/apply-correction
+// @desc    Registar correcção com trilha de auditoria (campo, antigo/novo, motivo, evidência, confirmação do cliente)
+// @access  Private
+router.put(
+    '/:id/apply-correction',
+    protect,
+    authorize('owner', 'manager', 'admin', 'super_admin', 'supervisor', 'analyst', 'approver', 'agent'),
+    handleEvidenceUpload,
+    auditAction('Credit', 'apply_correction', 'high'),
+    async (req, res) => {
+        try {
+            const credit = await Credit.findById(req.params.id);
+            if (!credit) {
+                return res.status(404).json({ success: false, message: 'Crédito não encontrado.' });
+            }
+
+            const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+            const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+            if (req.user.role !== 'super_admin' && (!creditInstId || creditInstId !== currentInstId)) {
+                return res.status(403).json({ success: false, message: 'Acesso negado.' });
+            }
+
+            if (!PRE_APPROVAL_STATUSES.includes(credit.status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Processos já aprovados ou desembolsados não podem ser alterados directamente; utilize adenda contratual ou reestruturação.'
+                });
+            }
+
+            const {
+                reason,
+                clientConfirmed,
+                clientConfirmationNote,
+                amount,
+                interestRate,
+                term,
+                periodicity,
+                amortizationType,
+                firstDueDate,
+                endDate,
+                purpose,
+                notes,
+                collateral
+            } = req.body;
+
+            if (!reason || !String(reason).trim()) {
+                return res.status(400).json({ success: false, message: 'O motivo da correcção é obrigatório.' });
+            }
+
+            const changes = [];
+            let financialConditionsChanged = false;
+
+            // 1. Montante
+            if (amount !== undefined && amount !== '') {
+                const parsedAmount = Number(amount);
+                if (isNaN(parsedAmount) || parsedAmount < 100) {
+                    return res.status(400).json({ success: false, message: 'O valor do crédito deve ser de pelo menos 100 MT.' });
+                }
+                if (parsedAmount !== Number(credit.amount)) {
+                    changes.push({
+                        field: 'amount',
+                        fieldLabel: 'Valor do Crédito',
+                        oldValue: formatCurrencyPT(credit.amount),
+                        newValue: formatCurrencyPT(parsedAmount)
+                    });
+                    credit.amount = parsedAmount;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 2. Taxa de Juros
+            if (interestRate !== undefined && interestRate !== '') {
+                const parsedRate = Number(interestRate);
+                if (isNaN(parsedRate) || parsedRate < 0) {
+                    return res.status(400).json({ success: false, message: 'A taxa de juros não pode ser negativa.' });
+                }
+                if (parsedRate !== Number(credit.interestRate)) {
+                    changes.push({
+                        field: 'interestRate',
+                        fieldLabel: 'Taxa de Juros',
+                        oldValue: `${credit.interestRate}%`,
+                        newValue: `${parsedRate}%`
+                    });
+                    credit.interestRate = parsedRate;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 3. Prazo
+            if (term !== undefined && term !== '') {
+                const parsedTerm = parseInt(term, 10);
+                if (isNaN(parsedTerm) || parsedTerm < 1 || parsedTerm > 365) {
+                    return res.status(400).json({ success: false, message: 'O prazo deve estar entre 1 e 365 períodos.' });
+                }
+                if (parsedTerm !== Number(credit.term)) {
+                    changes.push({
+                        field: 'term',
+                        fieldLabel: 'Prazo Total',
+                        oldValue: `${credit.term} períodos`,
+                        newValue: `${parsedTerm} períodos`
+                    });
+                    credit.term = parsedTerm;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 4. Periodicidade
+            if (periodicity !== undefined && periodicity !== '') {
+                if (!['daily', 'weekly', 'biweekly', 'monthly'].includes(periodicity)) {
+                    return res.status(400).json({ success: false, message: 'Periodicidade inválida.' });
+                }
+                if (periodicity !== credit.periodicity) {
+                    changes.push({
+                        field: 'periodicity',
+                        fieldLabel: 'Periodicidade de Pagamento',
+                        oldValue: PERIODICITY_PT[credit.periodicity] || credit.periodicity,
+                        newValue: PERIODICITY_PT[periodicity] || periodicity
+                    });
+                    credit.periodicity = periodicity;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 5. Tipo de Amortização
+            if (amortizationType !== undefined && amortizationType !== '') {
+                if (!['price', 'sac', 'simples', 'composto', 'flat'].includes(amortizationType)) {
+                    return res.status(400).json({ success: false, message: 'Tipo de amortização inválido.' });
+                }
+                if (amortizationType !== credit.amortizationType) {
+                    changes.push({
+                        field: 'amortizationType',
+                        fieldLabel: 'Tipo de Amortização',
+                        oldValue: AMORTIZATION_PT[credit.amortizationType] || credit.amortizationType,
+                        newValue: AMORTIZATION_PT[amortizationType] || amortizationType
+                    });
+                    credit.amortizationType = amortizationType;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 6. Data do Primeiro Vencimento
+            if (firstDueDate !== undefined && firstDueDate !== '') {
+                const parsedFirst = new Date(firstDueDate);
+                if (isNaN(parsedFirst.getTime())) {
+                    return res.status(400).json({ success: false, message: 'Data do primeiro vencimento inválida.' });
+                }
+                if (toDateKey(parsedFirst) !== toDateKey(credit.firstDueDate)) {
+                    changes.push({
+                        field: 'firstDueDate',
+                        fieldLabel: 'Data do Primeiro Vencimento',
+                        oldValue: formatDatePT(credit.firstDueDate),
+                        newValue: formatDatePT(parsedFirst)
+                    });
+                    credit.firstDueDate = parsedFirst;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 7. Data Prevista de Liquidação
+            if (endDate !== undefined && endDate !== '') {
+                const parsedEnd = new Date(endDate);
+                if (isNaN(parsedEnd.getTime())) {
+                    return res.status(400).json({ success: false, message: 'Data prevista de liquidação inválida.' });
+                }
+                if (toDateKey(parsedEnd) !== toDateKey(credit.endDate)) {
+                    changes.push({
+                        field: 'endDate',
+                        fieldLabel: 'Data Prevista de Liquidação',
+                        oldValue: formatDatePT(credit.endDate),
+                        newValue: formatDatePT(parsedEnd)
+                    });
+                    credit.endDate = parsedEnd;
+                    financialConditionsChanged = true;
+                }
+            }
+
+            // 8. Finalidade
+            if (purpose !== undefined && String(purpose).trim() !== '') {
+                const trimmedPurpose = String(purpose).trim();
+                if (trimmedPurpose !== (credit.purpose || '').trim()) {
+                    changes.push({
+                        field: 'purpose',
+                        fieldLabel: 'Finalidade do Crédito',
+                        oldValue: credit.purpose || 'Não especificada',
+                        newValue: trimmedPurpose
+                    });
+                    credit.purpose = trimmedPurpose;
+                }
+            }
+
+            // 9. Observações
+            if (notes !== undefined) {
+                const trimmedNotes = String(notes).trim();
+                const currentNotes = (credit.notes || '').trim();
+                if (trimmedNotes !== currentNotes) {
+                    changes.push({
+                        field: 'notes',
+                        fieldLabel: 'Observações do Processo',
+                        oldValue: currentNotes || 'Sem observações',
+                        newValue: trimmedNotes || 'Sem observações'
+                    });
+                    credit.notes = trimmedNotes;
+                }
+            }
+
+            // 10. Garantias (preservando photos e documents existentes)
+            if (collateral !== undefined && collateral !== '') {
+                let parsedCollateral = collateral;
+                if (typeof collateral === 'string') {
+                    try {
+                        parsedCollateral = JSON.parse(collateral);
+                    } catch {
+                        return res.status(400).json({ success: false, message: 'Formato inválido para as garantias.' });
+                    }
+                }
+                if (Array.isArray(parsedCollateral)) {
+                    const existingCollaterals = Array.isArray(credit.collateral) ? credit.collateral : [];
+                    const updatedCollaterals = parsedCollateral.map((item, idx) => {
+                        const existing = (item._id && existingCollaterals.find(c => String(c._id) === String(item._id)))
+                            || existingCollaterals[idx]
+                            || {};
+
+                        const nextType = item.type || existing.type || 'other';
+                        const nextDesc = (item.description !== undefined ? String(item.description) : (existing.description || '')).trim();
+                        const nextVal = (item.value !== undefined && item.value !== '') ? Number(item.value) : Number(existing.value || 0);
+
+                        const labelPrefix = `Garantia #${idx + 1}`;
+                        if ((existing.type || 'other') !== nextType) {
+                            changes.push({
+                                field: `collateral[${idx}].type`,
+                                fieldLabel: `${labelPrefix} (Tipo)`,
+                                oldValue: COLLATERAL_PT[existing.type] || existing.type || 'Não definido',
+                                newValue: COLLATERAL_PT[nextType] || nextType
+                            });
+                        }
+                        if ((existing.description || '').trim() !== nextDesc) {
+                            changes.push({
+                                field: `collateral[${idx}].description`,
+                                fieldLabel: `${labelPrefix} (Descrição)`,
+                                oldValue: (existing.description || '').trim() || 'Sem descrição detalhada',
+                                newValue: nextDesc || 'Sem descrição detalhada'
+                            });
+                        }
+                        if (Number(existing.value || 0) !== nextVal) {
+                            changes.push({
+                                field: `collateral[${idx}].value`,
+                                fieldLabel: `${labelPrefix} (Valor Estimado)`,
+                                oldValue: formatCurrencyPT(existing.value || 0),
+                                newValue: formatCurrencyPT(nextVal)
+                            });
+                        }
+
+                        return {
+                            ...(existing.toObject ? existing.toObject() : existing),
+                            type: nextType,
+                            customType: item.customType !== undefined ? item.customType : existing.customType,
+                            description: nextDesc,
+                            value: nextVal,
+                            photos: existing.photos || [],
+                            documents: existing.documents || []
+                        };
+                    });
+
+                    credit.collateral = updatedCollaterals;
+                }
+            }
+
+            if (changes.length === 0 && !req.file) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Nenhuma alteração ou documento de evidência foi fornecido.'
+                });
+            }
+
+            const isClientConfirmed = clientConfirmed === true || clientConfirmed === 'true';
+            if (financialConditionsChanged && !isClientConfirmed) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'As condições financeiras foram alteradas. É obrigatório confirmar que o cliente concordou com as novas condições.'
+                });
+            }
+
+            const now = new Date();
+            const trimmedReason = String(reason).trim();
+            credit.modifiedBy = req.user._id;
+            credit.modificationReason = trimmedReason;
+
+            if (credit.status === 'awaiting_correction') {
+                const restoredStatus = credit.correctionRequest?.previousStatus === 'under_analysis' ? 'under_analysis' : 'pending';
+                credit.status = restoredStatus;
+                credit.currentStage = restoredStatus === 'under_analysis' ? 'analysis' : 'submission';
+                if (!credit.correctionRequest) credit.correctionRequest = {};
+                credit.correctionRequest.resolvedAt = now;
+                credit.correctionRequest.resolvedBy = req.user._id;
+            }
+
+            credit.workflowHistory.push({
+                stage: credit.currentStage,
+                action: 'correction_applied',
+                performedBy: req.user._id,
+                timestamp: now,
+                comment: trimmedReason,
+                reason: trimmedReason,
+                changes,
+                evidenceUrl: req.file ? `/uploads/corrections/${req.file.filename}` : undefined,
+                evidenceName: req.file ? req.file.originalname : undefined,
+                financialConditionsChanged,
+                clientConfirmed: Boolean(isClientConfirmed),
+                clientConfirmationNote: clientConfirmationNote ? String(clientConfirmationNote).trim() : undefined
+            });
+
+            await credit.save();
+            const populated = await populateCredit(credit._id);
+            res.json({
+                success: true,
+                message: 'Correcção aplicada e registada no Histórico do Processo.',
+                data: { credit: populated }
+            });
+        } catch (error) {
+            res.status(500).json({ success: false, message: 'Erro ao registar correcção', error: error.message });
+        }
+    }
+);
 
 // @route   PUT /api/credits/:id/recommend
 // @desc    Recomendar aprovação ou rejeição
@@ -492,24 +1363,53 @@ router.put('/:id/recommend', protect, requirePermission('creditos.recommend'), a
 
 // @route   PUT /api/credits/:id/reject
 // @desc    Rejeitar crédito
-// @access  Private
-router.put('/:id/reject', protect, requirePermission('creditos.reject'), auditAction('Credit', 'reject', 'high'), async (req, res) => {
+// @access  Private (com RBAC + Fallback para Roles)
+router.put('/:id/reject', protect, requirePermission('creditos.reject', ['manager', 'owner', 'super_admin', 'approver', 'admin', 'supervisor']), auditAction('Credit', 'reject', 'high'), async (req, res) => {
     try {
         const { reason } = req.body;
         const credit = await Credit.findById(req.params.id);
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
 
+        if (!PRE_APPROVAL_STATUSES.includes(credit.status)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Apenas créditos pendentes, em análise ou aguardando correcção podem ser rejeitados'
+            });
+        }
+
         credit.status = 'rejected';
         credit.currentStage = 'completed';
+        credit.rejectedBy = req.user._id;
+        credit.rejectedAt = new Date();
+        credit.rejectionReason = reason || 'Não especificado';
+
         credit.workflowHistory.push({
             stage: 'approval',
             action: 'rejected',
             performedBy: req.user._id,
-            comment: reason || 'Solicitação de crédito rejeitada'
+            comment: `Solicitação rejeitada. Motivo: ${reason || 'Não especificado'}`
         });
 
         await credit.save();
-        res.json({ success: true, message: 'Crédito rejeitado com sucesso', data: { credit } });
+
+        // Enviar SMS de rejeição se disponível
+        try {
+            const client = await User.findById(credit.client);
+            if (client && client.phone) {
+                await smsService.sendCreditRejected(
+                    client.phone,
+                    reason,
+                    req.institution,
+                    req.user._id,
+                    credit._id
+                );
+            }
+        } catch (smsErr) {
+            console.error('[Credits] Erro ao enviar SMS de rejeição:', smsErr.message);
+        }
+
+        const populated = await populateCredit(credit._id);
+        res.json({ success: true, message: 'Crédito rejeitado com sucesso', data: { credit: populated } });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Erro ao rejeitar crédito', error: error.message });
     }
@@ -531,12 +1431,20 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
             });
         }
 
-        if (!['pending', 'under_analysis'].includes(credit.status)) {
+        if (credit.status === 'awaiting_correction') {
+            return res.status(400).json({
+                success: false,
+                message: 'Este processo aguarda correcção. Registe a correcção pendente antes de aprovar o crédito.'
+            });
+        }
+
+        if (!['pending', 'submitted', 'under_analysis', 'under_review', 'recommended'].includes(credit.status)) {
             if (credit.status === 'approved' || credit.status === 'active') {
+                const populatedExisting = await populateCredit(credit._id);
                 return res.json({
                     success: true,
                     message: 'Este crédito já se encontra aprovado',
-                    data: { credit }
+                    data: { credit: populatedExisting }
                 });
             }
             return res.status(400).json({
@@ -584,20 +1492,21 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         const simulation = simulationService.calculateSimulation(
             credit.approvedAmount,
             credit.term,
-            credit.interestRate || 15,
+            (credit.interestRate !== undefined && credit.interestRate !== null) ? credit.interestRate : 15,
             credit.periodicity || 'monthly',
-            new Date(),
+            credit.startDate || new Date(),
             credit.amortizationType || 'price'
         );
 
         const installments = [];
         for (let i = 0; i < simulation.schedule.length; i++) {
             const row = simulation.schedule[i];
+            const dueDate = (i === 0 && credit.firstDueDate) ? credit.firstDueDate : row.dueDate;
             const installment = await Installment.create({
                 credit: credit._id,
                 institution: credit.institution,
                 installmentNumber: row.number,
-                dueDate: row.dueDate,
+                dueDate,
                 amount: row.amount,
                 principal: row.principal,
                 interest: row.interest,
@@ -609,6 +1518,9 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         }
 
         credit.installments = installments;
+        if (!credit.firstDueDate && simulation.schedule[0]?.dueDate) {
+            credit.firstDueDate = simulation.schedule[0].dueDate;
+        }
         await credit.save();
 
         // Criar transação de saída no caixa automaticamente (Controlo Automático de Caixa)
@@ -659,19 +1571,26 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         });
 
         // Enviar SMS de aprovação
-        await smsService.sendCreditApproved(
-            credit.client.phone,
-            credit.approvedAmount,
-            req.institution,
-            req.user._id,
-            credit._id
-        );
+        try {
+            if (client?.phone) {
+                await smsService.sendCreditApproved(
+                    client.phone,
+                    credit.approvedAmount,
+                    req.institution,
+                    req.user._id,
+                    credit._id
+                );
+            }
+        } catch (smsErr) {
+            console.error('[Credits] Erro ao enviar SMS de aprovação:', smsErr.message);
+        }
 
+        const populated = await populateCredit(credit._id);
         res.json({
             success: true,
             message: 'Crédito aprovado e contrato gerado com sucesso',
             data: {
-                credit
+                credit: populated
             }
         });
     } catch (error) {
@@ -683,69 +1602,7 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
     }
 });
 
-// @route   PUT /api/credits/:id/reject
-// @desc    Rejeitar crédito
-// @access  Private (Manager/Owner)
-router.put('/:id/reject', protect, authorize('manager', 'owner', 'super_admin', 'approver', 'admin', 'supervisor'), async (req, res) => {
-    try {
-        const { reason } = req.body;
 
-        const credit = await Credit.findById(req.params.id);
-
-        if (!credit) {
-            return res.status(404).json({
-                success: false,
-                message: 'Crédito não encontrado'
-            });
-        }
-
-        if (!['pending', 'under_analysis'].includes(credit.status)) {
-            return res.status(400).json({
-                success: false,
-                message: 'Apenas créditos pendentes podem ser rejeitados'
-            });
-        }
-
-        credit.status = 'rejected';
-        credit.currentStage = 'analysis';
-        credit.rejectedBy = req.user._id;
-        credit.rejectedAt = new Date();
-        credit.rejectionReason = reason || 'Não especificado';
-
-        credit.workflowHistory.push({
-            stage: 'analysis',
-            action: 'rejected',
-            performedBy: req.user._id,
-            comment: `Solicitação rejeitada. Motivo: ${reason || 'Não especificado'}`
-        });
-
-        await credit.save();
-
-        // Enviar SMS de rejeição
-        const client = await User.findById(credit.client);
-        await smsService.sendCreditRejected(
-            client.phone,
-            reason,
-            req.institution,
-            req.user._id,
-            credit._id
-        );
-
-        res.json({
-            success: true,
-            message: 'Crédito rejeitado',
-            data: {
-                credit
-            }
-        });
-    } catch (error) {
-        res.status(500).json({
-            success: false,
-            message: 'Erro ao rejeitar crédito',
-            error: error.message
-        });
-    }
-});
 
 // @route   PUT /api/credits/:id/disburse
 // @desc    Desembolsar crédito
@@ -873,6 +1730,14 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
         }
 
         await credit.save();
+
+        // Ativar bónus pendentes de promoções associadas ao crédito
+        try {
+            await promotionService.activatePendingBonusesOnDisbursement(credit);
+        } catch (bonusErr) {
+            console.error('[Promotion] Erro ao ativar bónus no desembolso:', bonusErr.message);
+        }
+
         await smsService.sendDisbursementNotice(
             client.phone,
             credit.approvedAmount,
@@ -955,6 +1820,22 @@ router.post('/:id/generate-contract', protect, authorize('owner', 'manager', 'ad
         });
 
         await credit.save();
+
+        let contract = await Contract.findOne({ credit: credit._id });
+        if (contract) {
+            contract.fileUrl = fileUrl;
+            contract.status = 'pending_signature';
+            await contract.save();
+        } else {
+            await Contract.create({
+                credit: credit._id,
+                institution: credit.institution,
+                client: credit.client,
+                contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+                fileUrl,
+                status: 'pending_signature'
+            });
+        }
 
         res.json({
             success: true,
@@ -1311,5 +2192,83 @@ router.post('/upload-collateral-photo', protect, uploadCollateral.single('photo'
         res.status(500).json({ success: false, message: 'Erro ao carregar a foto.', error: error.message });
     }
 });
+
+// @route   DELETE /api/credits/:id
+// @desc    Remover empréstimo (apenas rascunhos/pendentes/rejeitados/em correcção/cancelados sem pagamentos confirmados)
+// @access  Private (Owner/Manager/Admin/SuperAdmin)
+router.delete(
+    '/:id',
+    protect,
+    authorize('owner', 'manager', 'admin', 'super_admin'),
+    auditAction('Credit', 'delete', 'high'),
+    async (req, res) => {
+        try {
+            const credit = await Credit.findById(req.params.id);
+            if (!credit) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Empréstimo não encontrado.'
+                });
+            }
+
+            const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+            const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+            const isSameInstitution = req.user.role === 'super_admin' || (creditInstId && currentInstId && creditInstId === currentInstId);
+
+            if (!isSameInstitution) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Acesso negado.'
+                });
+            }
+
+            const deletableStatuses = [
+                'draft',
+                'pending',
+                'submitted',
+                'under_analysis',
+                'under_review',
+                'waiting_documents',
+                'awaiting_correction',
+                'recommended',
+                'rejected',
+                'cancelled'
+            ];
+
+            const confirmedPaymentsCount = await Payment.countDocuments({
+                credit: credit._id,
+                status: { $in: ['confirmed', 'completed'] }
+            });
+
+            if (!deletableStatuses.includes(credit.status) || Number(credit.totalPaid || 0) > 0 || confirmedPaymentsCount > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Não é possível remover um empréstimo já aprovado, desembolsado ou com pagamentos registados.'
+                });
+            }
+
+            await Promise.all([
+                Installment.deleteMany({ credit: credit._id }),
+                Contract.deleteMany({ credit: credit._id }),
+                Commission.deleteMany({ credit: credit._id }),
+                Payment.deleteMany({ credit: credit._id, status: { $nin: ['confirmed', 'completed'] } })
+            ]);
+
+            await Credit.findByIdAndDelete(credit._id);
+
+            res.json({
+                success: true,
+                message: 'Empréstimo removido com sucesso.'
+            });
+        } catch (error) {
+            console.error('Delete Credit Error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Erro ao remover empréstimo.',
+                error: error.message
+            });
+        }
+    }
+);
 
 export default router;

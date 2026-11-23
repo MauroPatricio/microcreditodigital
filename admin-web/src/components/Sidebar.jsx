@@ -6,7 +6,7 @@ import {
     FiHome, FiUsers, FiDollarSign, FiBarChart2, FiActivity,
     FiSettings, FiLogOut, FiBriefcase, FiTrendingUp,
     FiSmartphone, FiFileText, FiMessageCircle, FiChevronLeft, FiMenu, FiServer, FiCreditCard,
-    FiSend, FiCalendar, FiMail, FiBarChart, FiShield, FiPackage, FiLock, FiX
+    FiSend, FiCalendar, FiMail, FiBarChart, FiShield, FiPackage, FiLock, FiX, FiSliders
 } from 'react-icons/fi';
 import InstitutionSwitcher from './InstitutionSwitcher';
 
@@ -82,23 +82,24 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
         {
             title: 'Principal',
             items: [
-                { name: 'Global View', icon: <FiBarChart2 />, path: '/global-dashboard', roles: ['owner', 'super_admin'], feature: 'multi_institution' },
-                { name: 'Dashboard', icon: <FiHome />, path: '/dashboard', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin'], feature: 'dashboard' },
-                { name: 'Caixa', icon: <FiCreditCard />, path: '/cashflow', roles: ['owner', 'manager', 'admin', 'financial'], feature: 'cashflow' },
+                { name: 'Visão Geral', icon: <FiBarChart2 />, path: '/global-dashboard', roles: ['owner', 'super_admin'], feature: 'multi_institution' },
+                { name: 'Painel de Controlo', icon: <FiHome />, path: '/dashboard', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin'], feature: 'dashboard' },
+                { name: 'Caixa e Movimentos', icon: <FiCreditCard />, path: '/cashflow', roles: ['owner', 'manager', 'admin', 'financial'], feature: 'cashflow' },
                 { name: 'Clientes', icon: <FiUsers />, path: '/clients', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'collector', 'auditor'], feature: 'clients' },
-                { name: 'Documentos', icon: <FiFileText />, path: '/pending-documents', roles: ['owner', 'manager', 'admin', 'supervisor'], feature: 'documents' },
+                { name: 'Documentos Pendentes', icon: <FiFileText />, path: '/pending-documents', roles: ['owner', 'manager', 'admin', 'supervisor', 'agent', 'analyst', 'representative'], feature: 'documents' },
                 { name: 'Empréstimos', icon: <FiBriefcase />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans' },
-                { name: 'Contratos', icon: <FiFileText />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
-                { name: 'Cobranças', icon: <FiDollarSign />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
+                { name: 'Modelos de Contratos', icon: <FiFileText />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
+                { name: 'Cobranças e Pagamentos', icon: <FiDollarSign />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
+                { name: 'Gestão de Risco', icon: <FiShield />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'] },
             ]
         },
         {
             title: 'Relatórios',
             items: [
-                { name: 'Relatórios', icon: <FiTrendingUp />, path: '/reports', roles: ['owner', 'manager', 'admin', 'supervisor', 'representative', 'auditor'], feature: 'reports' },
-                { name: 'Rel. Mensal', icon: <FiBarChart2 />, path: '/reports/monthly', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
-                { name: 'Rel. Trimestral', icon: <FiBarChart2 />, path: '/reports/quarterly', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
-                { name: 'Rel. BdM', icon: <FiFileText />, path: '/reports/bom', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
+                { name: 'Relatórios Gerais', icon: <FiTrendingUp />, path: '/reports', roles: ['owner', 'manager', 'admin', 'supervisor', 'representative', 'auditor'], feature: 'reports' },
+                { name: 'Relatório Mensal', icon: <FiBarChart2 />, path: '/reports/monthly', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
+                { name: 'Relatório Trimestral', icon: <FiBarChart2 />, path: '/reports/quarterly', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
+                { name: 'Relatórios para o Banco de Moçambique', icon: <FiFileText />, path: '/reports/bom', roles: ['owner', 'manager', 'admin'], feature: 'reports' },
                 { name: 'Comissões', icon: <FiDollarSign />, path: '/commissions', roles: ['owner', 'manager', 'admin', 'supervisor'], feature: 'commissions' },
                 { name: 'Meus Ganhos', icon: <FiTrendingUp />, path: '/my-commissions', roles: ['agent', 'representative'], feature: 'commissions' },
             ]
@@ -106,23 +107,24 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
         {
             title: 'Comunicação',
             items: [
-                { name: 'Painel Com.', icon: <FiBarChart />, path: '/communication', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
-                { name: 'Conexão WhatsApp', icon: <FiMessageCircle />, path: '/whatsapp-settings', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'whatsapp' },
-                { name: 'Enviar', icon: <FiSend />, path: '/communication/send', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
-                { name: 'Agendamentos', icon: <FiCalendar />, path: '/communication/schedules', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
-                { name: 'Templates', icon: <FiMail />, path: '/communication/templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'communication' },
-                { name: 'Histórico', icon: <FiActivity />, path: '/communication/history', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
+                { name: 'Painel de Comunicação', icon: <FiBarChart />, path: '/communication', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
+                { name: 'Ligação ao WhatsApp', icon: <FiMessageCircle />, path: '/whatsapp-settings', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'whatsapp' },
+                { name: 'Enviar Mensagens', icon: <FiSend />, path: '/communication/send', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
+                { name: 'Mensagens Agendadas', icon: <FiCalendar />, path: '/communication/schedules', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
+                { name: 'Modelos de Mensagens', icon: <FiMail />, path: '/communication/templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'communication' },
+                { name: 'Histórico de Comunicação', icon: <FiActivity />, path: '/communication/history', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'super_admin'], feature: 'communication' },
             ]
         },
         {
             title: 'Sistema',
             items: [
                 { name: 'Utilizadores', icon: <FiUsers />, path: '/users', permission: 'utilizadores.view', roles: ['owner', 'admin', 'supervisor', 'manager', 'super_admin'] },
-                { name: 'Perfis & Permissões', icon: <FiShield />, path: '/roles', permission: 'roles.view', roles: ['owner', 'admin', 'manager', 'super_admin'], feature: 'rbac' },
-                { name: 'SMS Logs', icon: <FiSmartphone />, path: '/sms-logs', roles: ['owner', 'manager', 'admin'], feature: 'sms' },
-                { name: 'Auditoria', icon: <FiActivity />, path: '/audit-logs', permission: 'auditoria.view', roles: ['owner', 'admin', 'auditor'], feature: 'audit' },
-                { name: 'Performance', icon: <FiTrendingUp />, path: '/agent-performance', roles: ['owner', 'manager', 'supervisor', 'admin'], feature: 'commissions' },
+                { name: 'Perfis e Permissões', icon: <FiShield />, path: '/roles', permission: 'roles.view', roles: ['owner', 'admin', 'manager', 'super_admin'], feature: 'rbac' },
+                { name: 'Registos de SMS', icon: <FiSmartphone />, path: '/sms-logs', roles: ['owner', 'manager', 'admin'], feature: 'sms' },
+                { name: 'Registos de Auditoria', icon: <FiActivity />, path: '/audit-logs', permission: 'auditoria.view', roles: ['owner', 'admin', 'auditor'], feature: 'audit' },
+                { name: 'Desempenho dos Operadores', icon: <FiTrendingUp />, path: '/agent-performance', roles: ['owner', 'manager', 'supervisor', 'admin'], feature: 'commissions' },
                 { name: 'Minha Subscrição', icon: <FiCreditCard />, path: '/my-subscription', roles: ['owner', 'admin'] },
+                { name: 'Simulador de Crédito', icon: <FiSliders />, path: '/settings/credit-simulator', roles: ['owner', 'admin', 'manager'] },
                 { name: 'Configurações', icon: <FiSettings />, path: '/settings', permission: 'configuracoes.view', roles: ['owner', 'admin'] },
             ]
         },
@@ -274,13 +276,15 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                     >
                         <div>
                             <div style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 600 }}>
-                                {subscription?.packageName || subscription?.plan || 'Plano'}
+                                {subscription?.plan === 'trial' || !subscription?.plan || (subscription?.packageName && subscription.packageName.toLowerCase().includes('trial'))
+                                    ? 'Período de Teste Gratuito'
+                                    : (subscription?.packageName || subscription?.plan || 'Subscrição Activa')}
                             </div>
                             <div style={{ fontSize: '0.8rem', fontWeight: 700, color: daysColor }}>
-                                {isExpired ? 'Subscrição Expirada' : `${remainingDays} dia(s) restante(s)`}
+                                {isExpired ? 'Subscrição Expirada' : `${remainingDays} ${remainingDays === 1 ? 'dia restante' : 'dias restantes'}`}
                             </div>
                         </div>
-                        <span style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: 600 }}>Gerir →</span>
+                        <span style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: 600 }}>Gerir Subscrição →</span>
                     </NavLink>
                 </div>
             )}

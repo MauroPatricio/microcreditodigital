@@ -14,14 +14,14 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.microcreditodigital.mobileapp",
+      "bundleIdentifier": "com.taquimola.app",
       "infoPlist": {
         "NSCameraUsageDescription": "TaquiMola precisa aceder à sua câmara para envio de documentos.",
         "NSPhotoLibraryUsageDescription": "TaquiMola precisa aceder às suas fotos para envio de documentos."
       }
     },
     "android": {
-      "package": "com.microcreditodigital.mobileapp",
+      "package": "com.taquimola.app",
       "googleServicesFile": "./google-services.json",
       "useNextNotificationsApi": true,
       "adaptiveIcon": {

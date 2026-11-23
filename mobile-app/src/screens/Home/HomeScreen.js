@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
 import { useAlert } from '../../context/AlertContext';
-import { Bell, UserPlus, Receipt, AlertCircle, FileSignature, Wallet, CheckCircle2, ShieldCheck, ChevronRight, Activity, Timer, X, Check, CreditCard, FileText } from 'lucide-react-native';
+import { Bell, UserPlus, Receipt, AlertCircle, FileSignature, Wallet, CheckCircle2, ShieldCheck, ChevronRight, Activity, Timer, X, Check, CreditCard, FileText, Users, Clock } from 'lucide-react-native';
 
 const CountdownTimer = ({ credit, onInsist }) => {
     const [timeLeft, setTimeLeft] = useState('');
@@ -82,6 +82,13 @@ const CountdownTimer = ({ credit, onInsist }) => {
 export default function HomeScreen({ navigation }) {
     const { user } = useAuth();
     const [data, setData] = useState({ credits: [], notifications: [], collections: [] });
+    const [agentSummary, setAgentSummary] = useState({
+        clientsCount: 0,
+        overdueCount: 0,
+        overdueAmount: 0,
+        collectedToday: 0,
+        activeCreditsCount: 0
+    });
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [modalVisible, setModalVisible] = useState(false);
@@ -133,15 +140,25 @@ export default function HomeScreen({ navigation }) {
     const loadData = async () => {
         try {
             if (user?.role === 'agent') {
-                const [creditsRes, notificationsRes] = await Promise.all([
-                    api.get('/credits'),
-                    api.get('/notifications'),
+                const [creditsRes, notificationsRes, summaryRes] = await Promise.all([
+                    api.get('/credits').catch(() => ({ data: { data: {} } })),
+                    api.get('/notifications').catch(() => ({ data: { data: {} } })),
+                    api.get('/analytics/agent-summary').catch(() => ({ data: { data: {} } }))
                 ]);
                 setData({
-                    credits: creditsRes.data.data.credits || [],
-                    notifications: notificationsRes.data.data.notifications || [],
+                    credits: creditsRes.data?.data?.credits || [],
+                    notifications: notificationsRes.data?.data?.notifications || [],
                     collections: []
                 });
+                if (summaryRes.data?.data) {
+                    setAgentSummary({
+                        clientsCount: summaryRes.data.data.clientsCount || (creditsRes.data?.data?.credits?.length || 0),
+                        overdueCount: summaryRes.data.data.overdueCount || 0,
+                        overdueAmount: summaryRes.data.data.overdueAmount || 0,
+                        collectedToday: summaryRes.data.data.collectedToday || 0,
+                        activeCreditsCount: summaryRes.data.data.activeCreditsCount || 0
+                    });
+                }
             } else {
                 const [creditsRes, notificationsRes] = await Promise.all([
                     api.get('/credits'),
@@ -225,24 +242,44 @@ export default function HomeScreen({ navigation }) {
                     </View>
                     <Text style={styles.actionTitle}>Novo Cliente</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.actionCard} activeOpacity={0.7}>
+                <TouchableOpacity style={styles.actionCard} onPress={() => navigation.navigate('AgentClients')} activeOpacity={0.7}>
+                    <View style={[styles.actionIconBox, { backgroundColor: '#e0f2fe' }]}>
+                        <Users size={24} color="#0284c7" />
+                    </View>
+                    <Text style={styles.actionTitle}>Minha Carteira</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.actionCard} onPress={() => navigation.navigate('Payments')} activeOpacity={0.7}>
                     <View style={[styles.actionIconBox, { backgroundColor: '#d1fae5' }]}>
                         <Receipt size={24} color="#10b981" />
                     </View>
-                    <Text style={styles.actionTitle}>Registrar Cobrança</Text>
+                    <Text style={styles.actionTitle}>Cobranças</Text>
                 </TouchableOpacity>
             </View>
 
             <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Métricas do Dia</Text>
+                <Text style={styles.sectionTitle}>Métricas da Minha Carteira</Text>
                 <View style={styles.metricsGrid}>
                     <View style={styles.metricItem}>
-                        <Text style={styles.metricLabel}>Visitas Feitas</Text>
-                        <Text style={styles.metricValue}>0</Text>
+                        <Text style={styles.metricLabel}>Clientes Activos</Text>
+                        <Text style={styles.metricValue}>{agentSummary.clientsCount || 0}</Text>
                     </View>
                     <View style={styles.metricItem}>
-                        <Text style={styles.metricLabel}>Valor Cobrado</Text>
-                        <Text style={[styles.metricValue, { color: '#10b981' }]}>0,00 MT</Text>
+                        <Text style={styles.metricLabel}>Cobranças Pendentes</Text>
+                        <Text style={[styles.metricValue, { color: '#d97706' }]}>
+                            {agentSummary.overdueCount || 0}
+                        </Text>
+                    </View>
+                    <View style={styles.metricItem}>
+                        <Text style={styles.metricLabel}>Valor Cobrado Hoje</Text>
+                        <Text style={[styles.metricValue, { color: '#10b981' }]}>
+                            {Number(agentSummary.collectedToday || 0).toLocaleString()} MT
+                        </Text>
+                    </View>
+                    <View style={styles.metricItem}>
+                        <Text style={styles.metricLabel}>Créditos em Curso</Text>
+                        <Text style={[styles.metricValue, { color: '#2563eb' }]}>
+                            {agentSummary.activeCreditsCount || 0}
+                        </Text>
                     </View>
                 </View>
             </View>
@@ -304,10 +341,30 @@ export default function HomeScreen({ navigation }) {
                             </View>
                             <View style={styles.cardTextBox}>
                                 <Text style={[styles.statusTitle, { color: '#b91c1c' }]}>Documentação Pendente</Text>
-                                <Text style={[styles.statusText, { color: '#dc2626' }]}>Complete seu perfil para liberar novos créditos.</Text>
+                                <Text style={[styles.statusText, { color: '#dc2626' }]}>Submeta os seus documentos para verificação da conta.</Text>
                                 <View style={styles.cardActionRow}>
-                                    <Text style={[styles.cardActionText, { color: '#ef4444' }]}>Resolver Agora</Text>
+                                    <Text style={[styles.cardActionText, { color: '#ef4444' }]}>Enviar Documentos</Text>
                                     <ChevronRight size={16} color="#ef4444" />
+                                </View>
+                            </View>
+                        </TouchableOpacity>
+                    )}
+
+                    {!user?.isVerified && user?.documents && user.documents.length > 0 && (
+                        <TouchableOpacity
+                            style={[styles.statusCard, { backgroundColor: '#fffbeb', borderColor: '#fde68a', borderWidth: 1 }]}
+                            onPress={() => navigation.navigate('DocumentCenter')}
+                            activeOpacity={0.8}
+                        >
+                            <View style={[styles.cardIconBox, { backgroundColor: '#fef3c7' }]}>
+                                <Clock size={24} color="#d97706" />
+                            </View>
+                            <View style={styles.cardTextBox}>
+                                <Text style={[styles.statusTitle, { color: '#b45309' }]}>Documentação em Análise</Text>
+                                <Text style={[styles.statusText, { color: '#92400e' }]}>A conta só fica verificada após a validação da instituição de crédito.</Text>
+                                <View style={styles.cardActionRow}>
+                                    <Text style={[styles.cardActionText, { color: '#d97706' }]}>Ver Estado dos Documentos</Text>
+                                    <ChevronRight size={16} color="#d97706" />
                                 </View>
                             </View>
                         </TouchableOpacity>

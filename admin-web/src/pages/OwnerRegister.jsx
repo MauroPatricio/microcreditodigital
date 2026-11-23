@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { FiUser, FiMail, FiPhone, FiLock, FiTrendingUp, FiFileText, FiCalendar, FiMapPin, FiBriefcase, FiArrowLeft, FiCheck, FiEye, FiEyeOff, FiImage } from 'react-icons/fi';
+import { FiUser, FiMail, FiPhone, FiLock, FiFileText, FiCalendar, FiMapPin, FiBriefcase, FiArrowLeft, FiCheck, FiEye, FiEyeOff, FiImage, FiInfo, FiAlertCircle, FiX } from 'react-icons/fi';
 import api from '../api';
 
 const formatDateDisplay = (dateString) => {
@@ -8,6 +8,62 @@ const formatDateDisplay = (dateString) => {
     const date = new Date(dateString);
     return date.toLocaleDateString('pt-MZ');
 };
+
+// Ícone customizado de Moedas em Crescimento (pilhas progressivas de moedas com seta ascendente)
+const GrowingCoinsIcon = ({ size = 34, color = 'currentColor' }) => (
+    <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        style={{ display: 'block' }}
+    >
+        {/* Pilha 1 (Inicial - 1 moeda) */}
+        <ellipse cx="5" cy="18" rx="3.2" ry="1.4" fill={color} fillOpacity="0.32" stroke={color} strokeWidth="1.3" />
+        <path d="M1.8 18v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4V18" stroke={color} strokeWidth="1.3" />
+
+        {/* Pilha 2 (Média - 2 moedas) */}
+        <ellipse cx="12" cy="14" rx="3.2" ry="1.4" fill={color} fillOpacity="0.32" stroke={color} strokeWidth="1.3" />
+        <path d="M8.8 14v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4V14" stroke={color} strokeWidth="1.3" />
+        <path d="M8.8 17.6v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4v-2.2" stroke={color} strokeWidth="1.3" />
+
+        {/* Pilha 3 (Alta - 3 moedas em crescimento) */}
+        <ellipse cx="19" cy="10" rx="3.2" ry="1.4" fill={color} fillOpacity="0.32" stroke={color} strokeWidth="1.3" />
+        <path d="M15.8 10v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4V10" stroke={color} strokeWidth="1.3" />
+        <path d="M15.8 13.6v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4v-2.2" stroke={color} strokeWidth="1.3" />
+        <path d="M15.8 17.2v2.2c0 .77 1.43 1.4 3.2 1.4s3.2-.63 3.2-1.4v-2.2" stroke={color} strokeWidth="1.3" />
+
+        {/* Seta de Crescimento Ascendente */}
+        <path
+            d="M2 13L8 7.5L13.5 10.5L21.5 2.5"
+            stroke={color}
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        />
+        <path
+            d="M16.5 2.5H21.5V7.5"
+            stroke={color}
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        />
+    </svg>
+);
+
+// Regras e limites para upload do logotipo da instituição
+const MAX_LOGO_SIZE_MB = 5;
+const MAX_LOGO_SIZE_BYTES = MAX_LOGO_SIZE_MB * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = [
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/webp',
+    'image/svg+xml',
+    'image/gif'
+];
+const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif'];
 
 const OwnerRegister = () => {
     const navigate = useNavigate();
@@ -18,6 +74,7 @@ const OwnerRegister = () => {
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [logoPreview, setLogoPreview] = useState(null);
+    const [logoError, setLogoError] = useState('');
 
     // Dados pessoais
     const [formData, setFormData] = useState({
@@ -40,10 +97,62 @@ const OwnerRegister = () => {
 
     const handleFileChange = (e) => {
         const file = e.target.files[0];
-        if (file) {
-            setFormData({ ...formData, [e.target.name]: file });
-            setLogoPreview(URL.createObjectURL(file));
+        setLogoError('');
+        setError('');
+
+        if (!file) return;
+
+        // 1. Validar formato de imagem (extensão e mimetype)
+        const fileExtension = '.' + file.name.split('.').pop().toLowerCase();
+        const isValidType = ALLOWED_IMAGE_TYPES.includes(file.type) || ALLOWED_EXTENSIONS.includes(fileExtension);
+
+        if (!isValidType) {
+            const currentExt = file.name.includes('.') ? fileExtension : 'desconhecido';
+            setLogoError(
+                `Formato "${currentExt}" não suportado. Por favor, envie uma imagem nos formatos válidos: PNG, JPG, JPEG, WEBP ou SVG.`
+            );
+            e.target.value = '';
+            return;
         }
+
+        // 2. Validar limite máximo aceitável (5 MB)
+        if (file.size > MAX_LOGO_SIZE_BYTES) {
+            const currentMB = (file.size / (1024 * 1024)).toFixed(2);
+            setLogoError(
+                `O arquivo tem ${currentMB} MB e excede o limite máximo permitido de ${MAX_LOGO_SIZE_MB} MB. Por favor, comprima a imagem ou selecione outro arquivo.`
+            );
+            e.target.value = '';
+            return;
+        }
+
+        // 3. Validar se o arquivo não está corrompido ou vazio (0 bytes)
+        if (file.size === 0) {
+            setLogoError('O arquivo selecionado está vazio (0 bytes). Por favor, escolha uma imagem válida.');
+            e.target.value = '';
+            return;
+        }
+
+        // Arquivo validado com sucesso
+        setFormData(prev => ({ ...prev, [e.target.name]: file }));
+        if (logoPreview) {
+            URL.revokeObjectURL(logoPreview);
+        }
+        setLogoPreview(URL.createObjectURL(file));
+    };
+
+    const handleRemoveLogo = (e) => {
+        if (e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+        if (logoPreview) {
+            URL.revokeObjectURL(logoPreview);
+        }
+        setFormData(prev => ({ ...prev, logo: null }));
+        setLogoPreview(null);
+        setLogoError('');
+        const fileInput = document.getElementById('logo-upload');
+        if (fileInput) fileInput.value = '';
     };
 
     const handleNextStep = (e) => {
@@ -81,9 +190,13 @@ const OwnerRegister = () => {
             data.append('role', 'owner');
             data.append('institutionName', formData.institutionName);
             data.append('institutionNuit', formData.institutionNuit);
-            if (formData.logo) {
-                data.append('logo', formData.logo);
+            if (!formData.logo) {
+                setLogoError('A logomarca da instituição é obrigatória. Por favor, faça o upload de uma imagem nos formatos aceites.');
+                setError('Por favor, adicione a logomarca da instituição no Passo 2 antes de concluir.');
+                setLoading(false);
+                return;
             }
+            data.append('logo', formData.logo);
 
             const res = await api.post('/auth/register', data, {
                 headers: {
@@ -114,7 +227,6 @@ const OwnerRegister = () => {
         width: '100%',
         padding: '1rem 1rem 1rem 3rem',
         background: 'var(--bg-main)',
-        border: '1px solid var(--border-light)',
         borderRadius: '12px',
         color: 'var(--text-main)',
         fontSize: '0.95rem'
@@ -136,7 +248,7 @@ const OwnerRegister = () => {
                 justifyContent: 'center',
                 alignItems: 'center',
                 minHeight: '100vh',
-                background: '#080F1E',
+            background: '#080F1E',
                 padding: '2rem 1rem'
             }}>
                 <div className="glass" style={{
@@ -219,16 +331,16 @@ const OwnerRegister = () => {
                     <div style={{
                         width: '60px',
                         height: '60px',
-                        background: 'var(--accent)',
+                        background: 'linear-gradient(135deg, #06b6d4 0%, #0284c7 100%)',
                         borderRadius: '16px',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        fontSize: '1.8rem',
-                        color: 'var(--text-main)',
-                        margin: '0 auto 1.5rem'
+                        color: '#ffffff',
+                        margin: '0 auto 1.5rem',
+                        boxShadow: '0 8px 22px rgba(6, 182, 212, 0.35)'
                     }}>
-                        <FiTrendingUp />
+                        <GrowingCoinsIcon size={34} />
                     </div>
                     <h1 style={{ fontSize: '1.8rem', fontWeight: 800, marginBottom: '0.5rem' }}>Criar conta da Instituição</h1>
                     <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem' }}>
@@ -307,19 +419,32 @@ const OwnerRegister = () => {
                             />
                         </div>
 
-                        <div style={{ position: 'relative' }}>
-                            <FiCalendar style={iconStyle} />
-                            <div className="date-input-wrapper" style={{ '--date-padding-left': '3rem' }} data-date={formatDateDisplay(formData.dateOfBirth)}>
-                                <input
-                                    type="date"
-                                    name="dateOfBirth"
-                                    className="premium-date-input"
-                                    placeholder="Data de nascimento"
-                                    value={formData.dateOfBirth}
-                                    onChange={handleChange}
-                                    required
-                                    style={{ ...inputStyle, background: 'transparent' }}
-                                />
+                        <div>
+                            <label style={{
+                                display: 'block',
+                                fontSize: '0.85rem',
+                                fontWeight: 600,
+                                color: 'var(--text-muted, #94a3b8)',
+                                marginBottom: '0.4rem',
+                                textAlign: 'left',
+                                letterSpacing: '0.01em'
+                            }}>
+                                Data de Aniversário
+                            </label>
+                            <div style={{ position: 'relative' }}>
+                                <FiCalendar style={iconStyle} />
+                                <div className="date-input-wrapper" style={{ '--date-padding-left': '3rem' }} data-date={formatDateDisplay(formData.dateOfBirth)}>
+                                    <input
+                                        type="date"
+                                        name="dateOfBirth"
+                                        className="premium-date-input"
+                                        placeholder="Data de aniversário"
+                                        value={formData.dateOfBirth}
+                                        onChange={handleChange}
+                                        required
+                                        style={{ ...inputStyle, background: 'transparent' }}
+                                    />
+                                </div>
                             </div>
                         </div>
 
@@ -423,12 +548,13 @@ const OwnerRegister = () => {
                 ) : (
                     <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                         
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        {/* Upload de Logotipo com Validação e Mensagens Explicativas */}
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.25rem', width: '100%' }}>
                             <input 
                                 type="file" 
                                 id="logo-upload"
                                 name="logo" 
-                                accept="image/*" 
+                                accept=".png,.jpg,.jpeg,.webp,.svg,.gif,image/png,image/jpeg,image/webp,image/svg+xml,image/gif" 
                                 onChange={handleFileChange}
                                 style={{ display: 'none' }}
                             />
@@ -439,7 +565,16 @@ const OwnerRegister = () => {
                                     height: '130px',
                                     borderRadius: '20px',
                                     background: 'var(--bg-main)',
-                                    border: '2px dashed var(--border-light, var(--border-light))',
+                                    border: logoError 
+                                        ? '2px dashed var(--danger, #f43f5e)' 
+                                        : logoPreview 
+                                            ? '2px solid var(--success, #10b981)' 
+                                            : '2px dashed var(--border-light, rgba(255,255,255,0.2))',
+                                    boxShadow: logoError 
+                                        ? '0 0 16px rgba(244, 63, 94, 0.25)' 
+                                        : logoPreview 
+                                            ? '0 0 16px rgba(16, 185, 129, 0.2)' 
+                                            : 'none',
                                     display: 'flex',
                                     flexDirection: 'column',
                                     alignItems: 'center',
@@ -448,29 +583,124 @@ const OwnerRegister = () => {
                                     overflow: 'hidden',
                                     position: 'relative',
                                     transition: 'all 0.3s ease',
-                                    color: 'var(--text-muted)'
+                                    color: logoError ? 'var(--danger)' : 'var(--text-muted)'
                                 }}
                                 onMouseEnter={(e) => {
-                                    e.currentTarget.style.borderColor = 'var(--accent)';
-                                    e.currentTarget.style.color = 'var(--accent)';
+                                    if (!logoError) {
+                                        e.currentTarget.style.borderColor = 'var(--accent)';
+                                        e.currentTarget.style.color = 'var(--accent)';
+                                    }
                                 }}
                                 onMouseLeave={(e) => {
-                                    e.currentTarget.style.borderColor = 'var(--border-light, rgba(255,255,255,0.2))';
-                                    e.currentTarget.style.color = 'var(--text-muted)';
+                                    if (!logoError) {
+                                        e.currentTarget.style.borderColor = logoPreview ? 'var(--success, #10b981)' : 'var(--border-light, rgba(255,255,255,0.2))';
+                                        e.currentTarget.style.color = 'var(--text-muted)';
+                                    }
                                 }}
                             >
                                 {logoPreview ? (
                                     <div style={{ position: 'relative', width: '100%', height: '100%', padding: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                        <img src={logoPreview} alt="Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                                        <img src={logoPreview} alt="Logo Preview" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                                     </div>
                                 ) : (
                                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '1rem' }}>
-                                        <FiImage size={32} style={{ marginBottom: '0.75rem' }} />
-                                        <span style={{ fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>Upload Logo</span>
+                                        <FiImage size={32} style={{ marginBottom: '0.75rem', color: logoError ? 'var(--danger)' : 'inherit' }} />
+                                        <span style={{ fontSize: '0.8rem', textAlign: 'center', fontWeight: 600 }}>Upload Logo</span>
                                         <span style={{ fontSize: '0.7rem', color: 'var(--danger)', marginTop: '0.25rem', fontWeight: 600 }}>* Obrigatório</span>
                                     </div>
                                 )}
                             </label>
+
+                            {/* Informações de Limite e Formatos Aceitos */}
+                            <div style={{ 
+                                marginTop: '0.65rem', 
+                                textAlign: 'center',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '0.2rem'
+                            }}>
+                                <span style={{ 
+                                    fontSize: '0.78rem', 
+                                    color: 'var(--text-muted)', 
+                                    display: 'flex', 
+                                    alignItems: 'center', 
+                                    gap: '0.35rem' 
+                                }}>
+                                    <FiInfo size={13} style={{ color: 'var(--accent)' }} />
+                                    Formatos válidos: <strong style={{ color: 'var(--text-main)' }}>PNG, JPG, WEBP, SVG</strong>
+                                </span>
+                                <span style={{ 
+                                    fontSize: '0.74rem', 
+                                    color: 'var(--text-muted)' 
+                                }}>
+                                    Limite máximo de tamanho: <strong style={{ color: 'var(--accent)' }}>{MAX_LOGO_SIZE_MB} MB</strong>
+                                </span>
+                            </div>
+
+                            {/* Detalhes do Ficheiro Carregado + Botão Remover */}
+                            {formData.logo && !logoError && (
+                                <div style={{
+                                    marginTop: '0.6rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.5rem',
+                                    background: 'rgba(16, 185, 129, 0.12)',
+                                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                                    padding: '0.4rem 0.75rem',
+                                    borderRadius: '8px',
+                                    fontSize: '0.78rem',
+                                    color: '#10b981'
+                                }}>
+                                    <FiCheck size={14} />
+                                    <span style={{ maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
+                                        {formData.logo.name} ({(formData.logo.size / (1024 * 1024)).toFixed(2)} MB)
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={handleRemoveLogo}
+                                        title="Remover logotipo"
+                                        style={{
+                                            background: 'none',
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            color: 'var(--danger)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            padding: '2px',
+                                            marginLeft: '0.25rem'
+                                        }}
+                                    >
+                                        <FiX size={15} />
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* Mensagem de Erro Explicativa para o Cliente */}
+                            {logoError && (
+                                <div style={{
+                                    marginTop: '0.75rem',
+                                    padding: '0.7rem 0.9rem',
+                                    background: 'rgba(239, 68, 68, 0.12)',
+                                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                                    borderRadius: '10px',
+                                    color: '#f87171',
+                                    fontSize: '0.82rem',
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: '0.5rem',
+                                    lineHeight: 1.45,
+                                    width: '100%',
+                                    maxWidth: '380px',
+                                    textAlign: 'left'
+                                }}>
+                                    <FiAlertCircle size={16} style={{ minWidth: '16px', marginTop: '2px', color: '#f87171' }} />
+                                    <div>
+                                        <strong style={{ color: '#ffffff' }}>Erro no upload da logomarca:</strong>
+                                        <div style={{ marginTop: '0.2rem' }}>{logoError}</div>
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         <div style={{ position: 'relative' }}>

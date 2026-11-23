@@ -140,11 +140,6 @@ export default function RegisterScreen({ navigation }) {
             return;
         }
 
-        if (!formData.guarantorName || !formData.guarantorDocument || !formData.guarantorPhone) {
-            setErrorMsg('Os dados do garante são obrigatórios');
-            return;
-        }
-
         if (formData.isPublicServant && !formData.company) {
             setErrorMsg('Por favor, informe a instituição pública onde trabalha');
             return;
@@ -165,12 +160,12 @@ export default function RegisterScreen({ navigation }) {
                 hasConsent: true
             }] : [];
             
-            const guarantor = {
+            const guarantor = formData.guarantorName ? {
                 name: formData.guarantorName,
                 documentNumber: formData.guarantorDocument,
                 phone: formData.guarantorPhone,
                 relationship: 'Outro'
-            };
+            } : undefined;
 
             let result;
             if (isAgent) {
@@ -232,7 +227,7 @@ export default function RegisterScreen({ navigation }) {
         >
             <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
                 <View style={styles.header}>
-                    <Text style={[styles.title, { color: colors.primary }]}>{isAgent ? 'Novo Cliente' : 'Criar Conta'}</Text>
+                    <Text style={[styles.title, { color: colors.primary, fontWeight:'bold' }]}>{isAgent ? 'Novo Cliente' : 'Criar Conta'}</Text>
                     <Text style={[styles.subtitle, { color: colors.text.secondary }]}>Preencha os dados para começar</Text>
                 </View>
 
@@ -373,52 +368,6 @@ export default function RegisterScreen({ navigation }) {
                         icon={Wallet}
                     />
 
-                    <Text style={[styles.sectionTitle, { color: colors.primary, marginTop: spacing.md, marginBottom: spacing.sm, fontFamily: typography.family.bold }]}>Pessoa de Referência (Opcional)</Text>
-                    
-                    <PremiumInput
-                        label="Nome da Referência"
-                        placeholder="Nome completo"
-                        value={formData.referenceName}
-                        onChangeText={(value) => handleChange('referenceName', value)}
-                        icon={User}
-                    />
-
-                    <PremiumInput
-                        label="Telefone da Referência"
-                        placeholder="Ex: 841112223"
-                        value={formData.referencePhone}
-                        onChangeText={(value) => handleChange('referencePhone', value)}
-                        keyboardType="phone-pad"
-                        icon={Phone}
-                    />
-
-                    <Text style={[styles.sectionTitle, { color: colors.primary, marginTop: spacing.md, marginBottom: spacing.sm, fontFamily: typography.family.bold }]}>Dados do Garante *</Text>
-                    
-                    <PremiumInput
-                        label="Nome do Garante *"
-                        placeholder="Nome completo do garante"
-                        value={formData.guarantorName}
-                        onChangeText={(value) => handleChange('guarantorName', value)}
-                        icon={User}
-                    />
-
-                    <PremiumInput
-                        label="Número de BI do Garante *"
-                        placeholder="Ex: 123456789BI"
-                        value={formData.guarantorDocument}
-                        onChangeText={(value) => handleChange('guarantorDocument', value)}
-                        icon={FileText}
-                    />
-                    
-                    <PremiumInput
-                        label="Telemóvel do Garante *"
-                        placeholder="Ex: 841234567"
-                        value={formData.guarantorPhone}
-                        onChangeText={(value) => handleChange('guarantorPhone', value)}
-                        keyboardType="phone-pad"
-                        icon={Phone}
-                    />
-
                     {!isAgent && (
                         <>
                             <PremiumInput
@@ -543,12 +492,15 @@ const styles = StyleSheet.create({
         fontSize: typography.size.md,
     },
     form: {
-        padding: spacing.lg,
-        borderRadius: borderRadius.lg,
-        elevation: 3,
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.1,
-        shadowRadius: 12,
+        padding: spacing.xl,
+        borderRadius: borderRadius.xl,
+        elevation: 6,
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 12 },
+        shadowOpacity: 0.08,
+        shadowRadius: 24,
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
     },
     datePickerContainer: {
         marginVertical: spacing.sm,

@@ -13,7 +13,7 @@ router.use(protect, requireFeature('documents'));
 
 // @route   GET /api/documents/pending
 // @desc    Listar documentos aguardando validação
-router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor'), async (req, res) => {
+router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'agent', 'analyst', 'representative'), async (req, res) => {
     try {
         const query = {
             isVerified: false,
@@ -40,7 +40,7 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
 
 // @route   PUT /api/documents/:id/verify
 // @desc    Aprovar ou rejeitar documento
-router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor'), auditAction('Document', 'verify', 'medium'), async (req, res) => {
+router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'agent', 'analyst', 'representative'), auditAction('Document', 'verify', 'medium'), async (req, res) => {
     try {
         const { status, reason, notes } = req.body; // status: 'approved' | 'rejected'
         const isApproved = status === 'approved';
@@ -57,6 +57,21 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
         document.notes = notes;
 
         await document.save();
+
+        // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
+        if (document.client?._id && isApproved) {
+            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const verifiedDocs = await Document.find({
+                client: document.client._id,
+                type: { $in: REQUIRED_DOC_TYPES },
+                isVerified: true
+            });
+            const verifiedTypeSet = new Set(verifiedDocs.map(d => d.type));
+            const allVerified = REQUIRED_DOC_TYPES.every(t => verifiedTypeSet.has(t));
+            if (allVerified) {
+                await User.findByIdAndUpdate(document.client._id, { isVerified: true, onboardingStatus: 'verified' });
+            }
+        }
 
         // Notificar o cliente se o cliente existir
         if (document.client?._id) {

@@ -1,9 +1,9 @@
 import React from 'react';
 import { View, StyleSheet, Text, TouchableOpacity, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useTheme } from '../../../../theme/ThemeContext';
+import { useTheme } from '../../../theme/ThemeContext';
 import { Camera, ShieldCheck } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 
 export default function LivenessStep({ formData, updateData }) {
   const { colors } = useTheme();

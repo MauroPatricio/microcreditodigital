@@ -25,7 +25,7 @@ const creditSchema = new mongoose.Schema({
     amount: {
         type: Number,
         required: [true, 'Valor do crédito é obrigatório'],
-        min: [1000, 'Valor mínimo de crédito é 1.000 MT']
+        min: [100, 'Valor mínimo de crédito é 100 MT']
     },
     approvedAmount: {
         type: Number,
@@ -108,17 +108,31 @@ const creditSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
+    promotion: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Promotion'
+    },
+    creditPackage: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'CreditPackage'
+    },
+    couponCode: {
+        type: String,
+        uppercase: true,
+        trim: true
+    },
+    promotionalBenefit: {
+        type: { type: String },
+        discountAmount: { type: Number, default: 0 },
+        promotionalRate: { type: Number },
+        bonusAwarded: { type: Number, default: 0 }
+    },
     lastPaymentDate: Date,
     nextDueDate: Date,
     status: {
         type: String,
-        enum: ['draft', 'submitted', 'pending', 'under_analysis', 'waiting_documents', 'recommended', 'approved', 'rejected', 'awaiting_disbursement', 'disbursed', 'active', 'paid', 'overdue', 'defaulted', 'restructured', 'cancelled', 'uncollectible'],
+        enum: ['draft', 'submitted', 'pending', 'under_analysis', 'waiting_documents', 'awaiting_correction', 'recommended', 'approved', 'rejected', 'awaiting_disbursement', 'disbursed', 'active', 'paid', 'overdue', 'defaulted', 'restructured', 'cancelled', 'uncollectible'],
         default: 'pending'
-    },
-    currentStage: {
-        type: String,
-        enum: ['submission', 'analysis', 'recommendation', 'approval', 'signature', 'awaiting_disbursement', 'disbursement', 'completed'],
-        default: 'submission'
     },
     makerChecker: {
         requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -131,13 +145,6 @@ const creditSchema = new mongoose.Schema({
         disbursedAt: Date,
         status: { type: String, enum: ['pending', 'analyzed', 'approved', 'rejected', 'disbursed'], default: 'pending' }
     },
-    workflowHistory: [{
-        stage: String,
-        action: String, // 'submitted', 'marked_waiting', 'approved_by_analyst', 'approved_by_supervisor', 'rejected', 'disbursed'
-        performedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-        timestamp: { type: Date, default: Date.now },
-        comment: String
-    }],
     riskProfile: {
         score: { type: Number, default: 500 },
         confidenceLevel: { type: Number, min: 1, max: 5 },
@@ -257,20 +264,42 @@ const creditSchema = new mongoose.Schema({
         timestamp: Date,
         ipAddress: String,
         userAgent: String,
-        method: { type: String, enum: ['otp', 'manuscript', 'digital_confirmation'] }
+        method: { type: String, enum: ['otp', 'manuscript', 'digital_confirmation', 'agent_canvas'] }
     },
     notes: {
         type: String
     },
     currentStage: {
         type: String,
-        default: 'pending'
+        default: 'submission'
+    },
+    correctionRequest: {
+        reason: String,
+        deadline: Date,
+        requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        requestedAt: Date,
+        resolvedAt: Date,
+        resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        previousStatus: String
     },
     workflowHistory: [{
         stage: String,
         action: String,
         performedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
         comment: String,
+        reason: String,
+        deadline: Date,
+        changes: [{
+            field: String,
+            fieldLabel: String,
+            oldValue: mongoose.Schema.Types.Mixed,
+            newValue: mongoose.Schema.Types.Mixed
+        }],
+        evidenceUrl: String,
+        evidenceName: String,
+        financialConditionsChanged: { type: Boolean, default: false },
+        clientConfirmed: { type: Boolean, default: false },
+        clientConfirmationNote: String,
         timestamp: { type: Date, default: Date.now }
     }]
 }, {
@@ -310,15 +339,20 @@ creditSchema.pre('save', function (next) {
             const simulation = calculateSimulation(
                 baseAmount,
                 this.term,
-                this.interestRate || 15,
+                (this.interestRate !== undefined && this.interestRate !== null) ? this.interestRate : 15,
                 this.periodicity || 'monthly',
-                new Date(),
+                this.startDate || new Date(),
                 this.amortizationType || 'price'
             );
 
             this.monthlyPayment = simulation.summary.paymentAmount; // Para referências simples (Primeira Parcela no SAC)
             this.totalPayable = simulation.summary.totalPayable;
-            this.endDate = simulation.summary.endDate;
+            if (simulation.summary.totalInterest !== undefined) {
+                this.totalInterest = simulation.summary.totalInterest;
+            }
+            if (!this.isModified('endDate')) {
+                this.endDate = simulation.summary.endDate;
+            }
         }
     }
     next();

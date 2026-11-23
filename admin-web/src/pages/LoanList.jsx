@@ -2,14 +2,32 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import api from '../api';
-import { FiSearch, FiFilter, FiCheckCircle, FiXCircle, FiClock, FiDollarSign, FiPlus, FiUser, FiArrowRight, FiX, FiActivity, FiDownload, FiFileText } from 'react-icons/fi';
+import { FiSearch, FiFilter, FiCheckCircle, FiXCircle, FiClock, FiDollarSign, FiPlus, FiUser, FiArrowRight, FiX, FiActivity, FiDownload, FiFileText, FiTrash2, FiAlertTriangle } from 'react-icons/fi';
 import { Link, useNavigate } from 'react-router-dom';
 import ConfidenceIndicator from '../components/ConfidenceIndicator';
+import Modal from '../components/Modal';
+import ContractViewer from '../components/ContractViewer';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import 'jspdf-autotable';
 
+const DELETABLE_STATUSES = [
+    'draft',
+    'pending',
+    'submitted',
+    'under_analysis',
+    'under_review',
+    'waiting_documents',
+    'awaiting_correction',
+    'recommended',
+    'rejected',
+    'cancelled'
+];
+
 const LoanList = () => {
+    const { user } = useAuth();
+    const canDeleteRole = ['owner', 'manager', 'admin', 'super_admin'].includes(user?.role);
+
     const [loans, setLoans] = useState([]);
     const [loading, setLoading] = useState(true);
     const [statusFilter, setStatusFilter] = useState('');
@@ -18,6 +36,10 @@ const LoanList = () => {
     const [clientSearch, setClientSearch] = useState('');
     const [clients, setClients] = useState([]);
     const [searchingClients, setSearchingClients] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState(null);
+    const [deleting, setDeleting] = useState(false);
+    const [contractModalLoan, setContractModalLoan] = useState(null);
+    const [feedbackModal, setFeedbackModal] = useState({ isOpen: false, title: '', message: '', type: 'success' });
     const navigate = useNavigate();
 
     useEffect(() => {
@@ -40,25 +62,25 @@ const LoanList = () => {
         return () => clearTimeout(timer);
     }, [clientSearch, isModalOpen]);
 
-    useEffect(() => {
-        const fetchLoans = async () => {
-            try {
-                const res = await api.get('/credits', {
-                    params: {
-                        status: statusFilter,
-                        riskCategory: riskFilter
-                    }
-                });
-                if (res.data.success) {
-                    setLoans(res.data.data.credits);
+    const fetchLoans = async () => {
+        try {
+            const res = await api.get('/credits', {
+                params: {
+                    status: statusFilter,
+                    riskCategory: riskFilter
                 }
-            } catch (error) {
-                console.error("Error fetching loans", error);
-            } finally {
-                setLoading(false);
+            });
+            if (res.data.success) {
+                setLoans(res.data.data.credits);
             }
-        };
+        } catch (error) {
+            console.error("Error fetching loans", error);
+        } finally {
+            setLoading(false);
+        }
+    };
 
+    useEffect(() => {
         fetchLoans();
     }, [statusFilter, riskFilter]);
 
@@ -67,10 +89,40 @@ const LoanList = () => {
             case 'active': return { bg: 'rgba(59, 130, 246, 1)', color: 'white', label: 'Ativo' };
             case 'paid': return { bg: 'rgba(16, 185, 129, 1)', color: 'white', label: 'Liquidado' };
             case 'pending': return { bg: 'rgba(245, 158, 11, 1)', color: 'white', label: 'Pendente' };
+            case 'under_analysis': return { bg: '#0284c7', color: 'white', label: 'Em Análise' };
+            case 'awaiting_correction': return { bg: '#ea580c', color: 'white', label: 'Aguarda Correcção' };
             case 'rejected': return { bg: 'rgba(239, 68, 68, 1)', color: 'white', label: 'Rejeitado' };
             case 'approved': return { bg: 'rgba(16, 185, 129, 1)', color: 'white', label: 'Aprovado' };
             case 'overdue': return { bg: '#ef4444', color: 'white', label: 'Em Atraso' };
             default: return { bg: 'rgba(255, 255, 255, 0.1)', color: 'var(--text-muted)', label: status };
+        }
+    };
+
+    const handleConfirmDelete = async () => {
+        if (!deleteTarget) return;
+        setDeleting(true);
+        try {
+            const res = await api.delete(`/credits/${deleteTarget._id}`);
+            if (res.data?.success) {
+                setLoans(prev => prev.filter(l => l._id !== deleteTarget._id));
+                setDeleteTarget(null);
+                setFeedbackModal({
+                    isOpen: true,
+                    title: 'Empréstimo Removido',
+                    message: res.data.message || 'O empréstimo foi removido com sucesso.',
+                    type: 'success'
+                });
+            }
+        } catch (error) {
+            setDeleteTarget(null);
+            setFeedbackModal({
+                isOpen: true,
+                title: 'Não Foi Possível Remover',
+                message: error.response?.data?.message || 'Erro ao remover o empréstimo.',
+                type: 'error'
+            });
+        } finally {
+            setDeleting(false);
         }
     };
 
@@ -80,7 +132,8 @@ const LoanList = () => {
             'Nº': l.loanNumber || 'N/A',
             'Cliente': l.client?.name,
             'Valor': l.amount,
-            'Saldo Devedor': l.remainingBalance || (l.totalPayable - l.totalPaid),
+            'Saldo Devedor': l.remainingBalance ?? ((l.totalPayable || 0) - (l.totalPaid || 0)),
+            'Valor Pago': l.totalPaid || 0,
             'Status': l.status,
             'Confiança': l.riskProfile?.label || 'N/A',
             'Data': new Date(l.createdAt).toLocaleDateString()
@@ -94,12 +147,13 @@ const LoanList = () => {
     const exportToPDF = () => {
         const doc = new jsPDF();
         doc.text("Relatório de Empréstimos - Fintech Digital", 14, 15);
-        const tableColumn = ["ID", "Cliente", "Valor", "Saldo", "Status", "Data"];
+        const tableColumn = ["ID", "Cliente", "Valor", "Saldo", "Valor Pago", "Status", "Data"];
         const tableRows = loans.map(l => [
             l.loanNumber || l._id.substring(0, 8),
             l.client?.name,
             `${l.amount.toLocaleString()} MT`,
-            `${(l.remainingBalance || (l.totalPayable - l.totalPaid)).toLocaleString()} MT`,
+            `${(l.remainingBalance ?? ((l.totalPayable || 0) - (l.totalPaid || 0))).toLocaleString()} MT`,
+            `${(l.totalPaid || 0).toLocaleString()} MT`,
             l.status.toUpperCase(),
             new Date(l.createdAt).toLocaleDateString()
         ]);
@@ -122,6 +176,7 @@ const LoanList = () => {
                             onChange={(e) => setStatusFilter(e.target.value)}
                             style={{
                                 padding: '0.75rem 0.75rem 0.75rem 2.2rem',
+                                minWidth: '175px',
                                 background: 'var(--bg-card)',
                                 border: '1px solid var(--border-light)',
                                 borderRadius: '8px',
@@ -131,10 +186,13 @@ const LoanList = () => {
                         >
                             <option value="">Status: Todos</option>
                             <option value="pending">Pendentes</option>
+                            <option value="under_analysis">Em Análise</option>
+                            <option value="awaiting_correction">Aguarda Correcção</option>
                             <option value="approved">Aprovados</option>
                             <option value="active">Ativos</option>
                             <option value="paid">Liquidados</option>
                             <option value="overdue">Em Atraso</option>
+                            <option value="rejected">Rejeitados</option>
                         </select>
                     </div>
                     <select
@@ -178,8 +236,9 @@ const LoanList = () => {
                         <thead>
                             <tr style={{ background: 'var(--bg-main)' }}>
                                 <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Protocolo / Cliente</th>
-                                <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Vl. Original</th>
+                                <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Valor Solicitado</th>
                                 <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Saldo Devedor</th>
+                                <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Valor Pago</th>
                                 <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Status / Risco</th>
                                 <th style={{ padding: '1rem 1.5rem', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase' }}>Atraso / Prox. Pv</th>
                                 <th style={{ padding: '1rem 1.5rem', textAlign: 'right' }}></th>
@@ -188,10 +247,12 @@ const LoanList = () => {
                         <tbody>
                             {loading ? (
                                 <tr>
-                                    <td colSpan="6" style={{ padding: '3rem', textAlign: 'center', color: 'var(--accent)' }}>Carregando empréstimos...</td>
+                                    <td colSpan="7" style={{ padding: '3rem', textAlign: 'center', color: 'var(--accent)' }}>Carregando empréstimos...</td>
                                 </tr>
                             ) : loans.length > 0 ? (
-                                loans.map(loan => (
+                                loans.map(loan => {
+                                    const isDeletable = DELETABLE_STATUSES.includes(loan.status) && !(Number(loan.totalPaid || 0) > 0);
+                                    return (
                                     <tr key={loan._id} style={{ borderBottom: '1px solid var(--border-light)', transition: 'var(--transition)' }}>
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -207,13 +268,17 @@ const LoanList = () => {
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <p style={{ fontWeight: 800, fontSize: '0.9rem' }}>{loan.amount.toLocaleString()} MT</p>
-                                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{loan.term} meses</p>
+                                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{loan.term} {loan.term === 1 ? 'mês' : 'meses'}</p>
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <p style={{ fontWeight: 900, fontSize: '0.95rem', color: loan.status === 'overdue' ? 'var(--danger)' : 'var(--text-main)' }}>
-                                                {(loan.remainingBalance || (loan.totalPayable - loan.totalPaid)).toLocaleString()} <span style={{ fontSize: '0.7rem' }}>MT</span>
+                                                {(loan.remainingBalance ?? ((loan.totalPayable || 0) - (loan.totalPaid || 0))).toLocaleString()} <span style={{ fontSize: '0.7rem' }}>MT</span>
                                             </p>
-                                            <p style={{ fontSize: '0.7rem', color: 'var(--success)', marginTop: '0.2rem', fontWeight: 600 }}>Pago: {loan.totalPaid?.toLocaleString() || 0} MT</p>
+                                        </td>
+                                        <td style={{ padding: '1rem 1.5rem' }}>
+                                            <p style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--success)' }}>
+                                                {(loan.totalPaid || 0).toLocaleString()} <span style={{ fontSize: '0.7rem' }}>MT</span>
+                                            </p>
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
@@ -237,19 +302,72 @@ const LoanList = () => {
                                             <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Agente: {loan.agent?.name || 'Sistema'}</p>
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
-                                            <button
-                                                onClick={() => navigate(`/credits/${loan._id}`)}
-                                                className="btn-secondary"
-                                                style={{ padding: '0.5rem', borderRadius: '8px' }}
-                                            >
-                                                <FiArrowRight />
-                                            </button>
+                                            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '0.5rem' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setContractModalLoan(loan)}
+                                                    title={loan.contract || loan.signedContractUrl ? 'Visualizar Contrato Associado' : 'Visualizar / Gerar Contrato'}
+                                                    style={{
+                                                        padding: '0.5rem 0.75rem',
+                                                        borderRadius: '8px',
+                                                        background: (loan.contract || loan.signedContractUrl) ? 'rgba(56, 189, 248, 0.14)' : 'var(--bg-main)',
+                                                        border: `1px solid ${(loan.contract || loan.signedContractUrl) ? 'rgba(56, 189, 248, 0.35)' : 'var(--border-light)'}`,
+                                                        color: (loan.contract || loan.signedContractUrl) ? 'var(--blue-highlight, #38bdf8)' : 'var(--text-main)',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.35rem',
+                                                        fontSize: '0.8rem',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                        whiteSpace: 'nowrap',
+                                                        transition: 'all 0.2s'
+                                                    }}
+                                                >
+                                                    <FiFileText size={15} />
+                                                    <span>Contrato</span>
+                                                </button>
+                                                <button
+                                                    onClick={() => navigate(`/credits/${loan._id}`)}
+                                                    className="btn-secondary"
+                                                    style={{ padding: '0.5rem', borderRadius: '8px', display: 'inline-flex', alignItems: 'center' }}
+                                                    title="Ver Detalhes"
+                                                >
+                                                    <FiArrowRight />
+                                                </button>
+                                                {canDeleteRole && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={!isDeletable}
+                                                        onClick={() => isDeletable && setDeleteTarget(loan)}
+                                                        title={isDeletable ? 'Remover Empréstimo' : 'Não é possível remover empréstimos já aprovados ou com pagamentos registados.'}
+                                                        style={{
+                                                            padding: '0.5rem 0.7rem',
+                                                            borderRadius: '8px',
+                                                            background: 'rgba(239, 68, 68, 0.12)',
+                                                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                                                            color: '#ef4444',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '0.35rem',
+                                                            fontSize: '0.8rem',
+                                                            fontWeight: 700,
+                                                            opacity: isDeletable ? 1 : 0.35,
+                                                            cursor: isDeletable ? 'pointer' : 'not-allowed',
+                                                            transition: 'all 0.2s'
+                                                        }}
+                                                    >
+                                                        <FiTrash2 size={15} />
+                                                        <span>Remover</span>
+                                                    </button>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
-                                ))
+                                    );
+                                })
                             ) : (
                                 <tr>
-                                    <td colSpan="6" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>Nenhum empréstimo encontrado.</td>
+                                    <td colSpan="7" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>Nenhum empréstimo encontrado.</td>
                                 </tr>
                             )}
                         </tbody>
@@ -358,6 +476,183 @@ const LoanList = () => {
                     </div>
                 </div>
             )}
+
+            {/* Modal de Confirmação de Remoção de Empréstimo */}
+            {deleteTarget && (
+                <div style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 2500,
+                    background: 'rgba(2, 6, 23, 0.85)',
+                    backdropFilter: 'blur(4px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '1.5rem',
+                    animation: 'fadeIn 0.2s ease-out'
+                }}>
+                    <div className="glass" style={{
+                        width: '100%',
+                        maxWidth: '460px',
+                        background: 'var(--bg-card)',
+                        borderRadius: '20px',
+                        border: '1px solid var(--border-light)',
+                        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
+                        padding: '1.75rem'
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                <FiAlertTriangle size={20} color="#ef4444" />
+                                <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#ef4444', margin: 0 }}>
+                                    Remover Empréstimo
+                                </h3>
+                            </div>
+                            <button
+                                onClick={() => !deleting && setDeleteTarget(null)}
+                                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+                            >
+                                <FiX size={20} />
+                            </button>
+                        </div>
+
+                        <div style={{
+                            background: 'var(--bg-main)',
+                            border: '1px solid var(--border-light)',
+                            borderRadius: '12px',
+                            padding: '1rem',
+                            marginBottom: '1rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.4rem',
+                            fontSize: '0.88rem'
+                        }}>
+                            <p style={{ margin: 0 }}>
+                                <strong>Cliente:</strong> {deleteTarget.client?.name || 'Cliente'}
+                            </p>
+                            <p style={{ margin: 0 }}>
+                                <strong>Protocolo:</strong> #{deleteTarget.loanNumber || deleteTarget._id?.substring(deleteTarget._id.length - 8).toUpperCase()}
+                            </p>
+                            <p style={{ margin: 0 }}>
+                                <strong>Valor:</strong> {(deleteTarget.amount || 0).toLocaleString('pt-MZ')} MT
+                            </p>
+                            <p style={{ margin: 0 }}>
+                                <strong>Estado:</strong> {getStatusStyle(deleteTarget.status).label}
+                            </p>
+                        </div>
+
+                        <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', lineHeight: 1.5, marginBottom: '1.5rem' }}>
+                            Esta acção é irreversível e irá eliminar permanentemente este registo de empréstimo.
+                        </p>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                            <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={() => setDeleteTarget(null)}
+                                className="btn-secondary"
+                                style={{ padding: '0.65rem 1.15rem', borderRadius: '10px', fontWeight: 700 }}
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={handleConfirmDelete}
+                                style={{
+                                    padding: '0.65rem 1.25rem',
+                                    borderRadius: '10px',
+                                    border: 'none',
+                                    background: '#dc2626',
+                                    color: '#ffffff',
+                                    fontWeight: 700,
+                                    cursor: deleting ? 'not-allowed' : 'pointer',
+                                    opacity: deleting ? 0.65 : 1,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.4rem'
+                                }}
+                            >
+                                <FiTrash2 size={15} />
+                                {deleting ? 'A remover...' : 'Confirmar Remoção'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal de Visualização de Contrato Associado */}
+            {contractModalLoan && (
+                <div style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 2100,
+                    background: 'rgba(2, 6, 23, 0.78)',
+                    backdropFilter: 'blur(4px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '1.5rem',
+                    animation: 'fadeIn 0.2s ease-out'
+                }}>
+                    <div className="glass" style={{
+                        width: '100%',
+                        maxWidth: '860px',
+                        maxHeight: '92vh',
+                        background: 'var(--bg-card-solid, var(--bg-card))',
+                        borderRadius: '20px',
+                        border: '1px solid var(--border-light)',
+                        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)',
+                        overflow: 'hidden',
+                        display: 'flex',
+                        flexDirection: 'column'
+                    }}>
+                        <div style={{
+                            padding: '1.25rem 1.5rem',
+                            borderBottom: '1px solid var(--border-light)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                                <FiFileText size={20} color="var(--blue-highlight, #38bdf8)" />
+                                <div>
+                                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>
+                                        Contrato do Empréstimo #{contractModalLoan.loanNumber || contractModalLoan._id?.substring(contractModalLoan._id.length - 8).toUpperCase()}
+                                    </h3>
+                                    <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                        Cliente: {contractModalLoan.client?.name || 'Cliente'}
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setContractModalLoan(null)}
+                                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}
+                                title="Fechar"
+                            >
+                                <FiX size={20} />
+                            </button>
+                        </div>
+                        <div style={{ overflowY: 'auto', flex: 1 }}>
+                            <ContractViewer
+                                creditId={contractModalLoan._id}
+                                loanNumber={contractModalLoan.loanNumber}
+                                clientName={contractModalLoan.client?.name}
+                                onUpdate={fetchLoans}
+                                embedded
+                            />
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <Modal
+                isOpen={feedbackModal.isOpen}
+                onClose={() => setFeedbackModal(prev => ({ ...prev, isOpen: false }))}
+                title={feedbackModal.title}
+                message={feedbackModal.message}
+                type={feedbackModal.type}
+            />
 
             <style>{`
                 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }

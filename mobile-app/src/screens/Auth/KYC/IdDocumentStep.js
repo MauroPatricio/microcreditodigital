@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, Text, TouchableOpacity, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
 import { FileText, Camera, MapPin, Calendar } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 export default function IdDocumentStep({ formData, updateData }) {

@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, Text, TouchableOpacity, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
 import { Briefcase, Building, DollarSign, FileText, Camera } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 
 export default function ProfessionalInfoStep({ formData, updateData }) {
   const { colors, isDarkMode } = useTheme();

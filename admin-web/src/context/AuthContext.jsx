@@ -37,15 +37,51 @@ export const AuthProvider = ({ children }) => {
             }
 
             if (res.data.success) {
+                if (res.data.data.mustChangePassword || res.data.data.user?.mustChangePassword) {
+                    return {
+                        success: true,
+                        mustChangePassword: true,
+                        tempToken: res.data.data.token,
+                        user: res.data.data.user
+                    };
+                }
+
                 localStorage.setItem('token', res.data.data.token);
-                setUser(res.data.data.user); // Assuming backend returns user object
-                return { success: true };
+                setUser(res.data.data.user);
+                return { success: true, user: res.data.data.user };
             }
         } catch (error) {
             console.error("Login failed", error.response?.data);
             return {
                 success: false,
                 message: error.response?.data?.message || 'Login failed'
+            };
+        }
+    };
+
+
+
+    const completeFirstAccessPassword = async (tempToken, newPassword, confirmPassword) => {
+        try {
+            const res = await api.post('/auth/first-access-change-password', {
+                newPassword,
+                confirmPassword
+            }, {
+                headers: {
+                    Authorization: `Bearer ${tempToken}`
+                }
+            });
+
+            if (res.data.success) {
+                localStorage.setItem('token', res.data.data.token);
+                setUser(res.data.data.user);
+                return { success: true, user: res.data.data.user, message: res.data.message };
+            }
+            return { success: false, message: res.data.message };
+        } catch (error) {
+            return {
+                success: false,
+                message: error.response?.data?.message || 'Erro ao alterar a palavra-passe.'
             };
         }
     };
@@ -100,7 +136,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, updateUser, loading, hasRole, hasPermission, hasFeature }}>
+        <AuthContext.Provider value={{ user, login, logout, updateUser, completeFirstAccessPassword, loading, hasRole, hasPermission, hasFeature }}>
             {children}
         </AuthContext.Provider>
     );

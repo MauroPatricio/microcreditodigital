@@ -29,6 +29,9 @@ import contractRoutes from './src/routes/contracts.js';
 import userRoutes from './src/routes/users.js';
 import roleRoutes from './src/routes/roles.js';
 import subscriptionRoutes from './src/routes/subscriptions.js';
+import promotionRoutes from './src/routes/promotions.js';
+import creditPackageRoutes from './src/routes/creditPackages.js';
+import riskRoutes from './src/routes/risk.js';
 
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -107,6 +110,9 @@ app.use('/api/contracts', contractRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/roles', roleRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
+app.use('/api/promotions', promotionRoutes);
+app.use('/api/credit-packages', creditPackageRoutes);
+app.use('/api/risk', riskRoutes);
 
 // Root
 app.get('/', (req, res) => {
@@ -149,9 +155,8 @@ try {
         .then(m => m.default.seedTemplates())
         .catch(err => console.warn('Aviso ao semear templates de comunicação:', err.message));
     whatsappService.initializeClient();
-    whatsappJobs.start();
-    // messageQueueJob removido daqui para evitar execução duplicada a cada minuto (gerenciado pelo cronService.queueJob)
-    automatedRemindersJob.start();
+    // Centralizado no cronService: evita envio triplicado de lembretes ao cliente
+    // (whatsappJobs e automatedRemindersJob foram consolidados na rotina matinal das 08:00 do cronService)
     console.log('   ✓ Serviços de Comunicação e WhatsApp iniciados');
 } catch (error) {
     console.error('Falha ao iniciar serviços de comunicação:', error);

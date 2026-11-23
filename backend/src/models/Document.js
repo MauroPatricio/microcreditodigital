@@ -12,7 +12,7 @@ const documentSchema = new mongoose.Schema({
     },
     type: {
         type: String,
-        enum: ['identity_card', 'proof_of_address', 'contract', 'income_proof', 'nuit', 'residence_proof', 'selfie', 'other'],
+        enum: ['identity_card', 'proof_of_address', 'contract', 'income_proof', 'nuit', 'residence_proof', 'selfie', 'bank_statement', 'other'],
         required: true
     },
     credit: {
@@ -50,6 +50,37 @@ const documentSchema = new mongoose.Schema({
     },
     notes: {
         type: String
+    },
+    // Análise automática do extrato bancário / mapa de movimentos (3 Meses)
+    statementAnalysis: {
+        analyzed: { type: Boolean, default: false },
+        analyzedAt: { type: Date },
+        monthsAnalyzed: { type: Number, default: 3 },
+        totalInflows: { type: Number, default: 0 },
+        totalOutflows: { type: Number, default: 0 },
+        netCashFlow: { type: Number, default: 0 },
+        averageMonthlyIncome: { type: Number, default: 0 },
+        estimatedReceptionPeriod: { type: String },
+        typicalReceptionDays: [{ type: Number }],
+        suggestedPaymentDay: { type: Number },
+        requestedAmount: { type: Number },
+        requestedTerm: { type: Number },
+        termInMonths: { type: Number },
+        estimatedMonthlyInstallment: { type: Number },
+        debtToIncomeRatio: { type: Number },
+        prudentialLimit: { type: Number, default: 30 },
+        isEligible: { type: Boolean },
+        riskLevel: { type: String, enum: ['LOW', 'MEDIUM', 'HIGH'] },
+        maxRecommendedInstallment: { type: Number },
+        maxRecommendedLoanAmount: { type: Number },
+        recommendationMessage: { type: String },
+        monthlyBreakdown: [{
+            month: String,
+            inflows: Number,
+            outflows: Number,
+            net: Number
+        }],
+        transactionCount: { type: Number }
     }
 }, {
     timestamps: true

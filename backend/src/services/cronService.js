@@ -54,13 +54,13 @@ class CronService {
             const dueDate = startOfDay(new Date(inst.dueDate));
             const diffDays = differenceInDays(dueDate, now);
 
-            // Cálculo de Multas Automáticas (Agravamento)
+            // Cálculo de Multas Automáticas (Agravamento diário de 100 MT)
             let updated = false;
             if (diffDays < 0) {
                 const daysPastDue = Math.abs(diffDays);
-                const penaltyRate = (inst.credit.institution.settings?.interestRates?.penaltyRate || 1) / 100;
-                // Multa: Valor Original * (Taxa de Mora / 100) * Dias de Atraso
-                const newLateFee = inst.amount * penaltyRate * daysPastDue;
+                // Cobrança diária por atraso: 100 MT diário até à data de liquidação
+                const dailyPenalty = inst.credit?.institution?.settings?.creditSimulator?.dailyLateFee || 100;
+                const newLateFee = dailyPenalty * daysPastDue;
                 
                 if (inst.lateFee !== newLateFee || inst.status !== 'overdue') {
                     inst.lateFee = newLateFee;

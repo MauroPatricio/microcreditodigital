@@ -7,25 +7,41 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Location from 'expo-location';
 import api from '../../services/api';
 import { useAlert } from '../../context/AlertContext';
+import { useAuth } from '../../context/AuthContext';
 
-const DocumentCenter = () => {
-    const [documents, setDocuments] = useState([
-        { type: 'identity_card', label: 'Bilhete de Identidade', status: 'pending', file: null, rejectionReason: null },
-        { type: 'nuit', label: 'NUIT', status: 'pending', file: null, rejectionReason: null },
-        { type: 'residence_proof', label: 'Comprovativo de Residência', status: 'pending', file: null, rejectionReason: null },
-        { type: 'income_proof', label: 'Extrato Bancário (3 Meses)', status: 'pending', file: null, rejectionReason: null, isPdfAllowed: true },
-        { type: 'selfie', label: 'Selfie de Verificação', status: 'pending', file: null, rejectionReason: null },
-    ]);
-    const [loading, setLoading] = useState(false);
+const REQUIRED_DOC_TYPES = [
+    { type: 'identity_card', label: 'Bilhete de Identidade', icon: 'file-text' },
+    { type: 'nuit', label: 'NUIT', icon: 'hash' },
+    { type: 'residence_proof', label: 'Comprovativo de Residência', icon: 'home' },
+    { type: 'income_proof', label: 'Extrato Bancário (3 Meses)', icon: 'file-text', isPdfAllowed: true },
+    { type: 'selfie', label: 'Selfie de Verificação', icon: 'camera' },
+];
+
+const DocumentCenter = ({ navigation }) => {
+    const [documents, setDocuments] = useState(
+        REQUIRED_DOC_TYPES.map(item => ({
+            ...item,
+            status: 'pending', // 'pending' | 'uploaded' | 'verified' | 'rejected'
+            file: null,
+            fileName: null,
+            mimeType: null,
+            remoteUrl: null,
+            rejectionReason: null,
+            id: null
+        }))
+    );
+    const [uploadingIndex, setUploadingIndex] = useState(null);
     const [fetching, setFetching] = useState(true);
     const [cameraVisible, setCameraVisible] = useState(false);
     const [permission, requestPermission] = useCameraPermissions();
     const cameraRef = useRef(null);
 
-    // Novo estado para o Modal de seleção premium
+    // Modal de seleção de tipo de arquivo
     const [pickerModalVisible, setPickerModalVisible] = useState(false);
     const [activeDocIndex, setActiveDocIndex] = useState(null);
+    const [isAccountVerified, setIsAccountVerified] = useState(false);
     const { showAlert } = useAlert();
+    const { updateUser } = useAuth();
 
     useEffect(() => {
         fetchDocs();
@@ -34,21 +50,33 @@ const DocumentCenter = () => {
     const fetchDocs = async () => {
         try {
             const res = await api.get('/auth/me'); 
-            const userDocs = res.data.data.documents || [];
+            const user = res.data?.data?.user || res.data?.data || {};
+            setIsAccountVerified(Boolean(user.isVerified));
+            const userDocs = user.documents || res.data?.documents || [];
 
-            const updatedDocs = documents.map(doc => {
-                const found = userDocs.find(d => d.type === doc.type);
+            setDocuments(prevDocs => prevDocs.map(doc => {
+                const matchingDocs = userDocs.filter(d => d && d.type === doc.type);
+                const found = matchingDocs.length > 0 ? matchingDocs[matchingDocs.length - 1] : null;
+
                 if (found) {
+                    const isVerified = Boolean(found.isVerified);
+                    const isRejected = Boolean(found.rejectionReason);
                     return {
                         ...doc,
-                        status: found.isVerified ? 'verified' : (found.rejectionReason ? 'rejected' : 'uploaded'),
+                        status: isVerified ? 'verified' : (isRejected ? 'rejected' : 'uploaded'),
                         rejectionReason: found.rejectionReason,
-                        id: found._id
+                        id: found._id,
+                        remoteUrl: found.fileUrl,
+                        fileName: found.fileName,
+                        file: null // Limpar ficheiro local já enviado
                     };
                 }
-                return doc;
-            });
-            setDocuments(updatedDocs);
+                return {
+                    ...doc,
+                    // Se não tiver ficheiro no servidor nem ficheiro local pendente
+                    status: doc.file ? 'pending' : 'pending'
+                };
+            }));
         } catch (error) {
             console.error('Erro ao buscar documentos:', error);
         } finally {
@@ -72,6 +100,7 @@ const DocumentCenter = () => {
             newDocs[selfieIndex].file = photo.uri;
             newDocs[selfieIndex].fileName = 'selfie.jpg';
             newDocs[selfieIndex].mimeType = 'image/jpeg';
+            newDocs[selfieIndex].status = 'pending';
             setDocuments(newDocs);
             setCameraVisible(false);
         }
@@ -130,10 +159,20 @@ const DocumentCenter = () => {
         }
     };
 
+    const cancelPickedFile = (index) => {
+        const newDocs = [...documents];
+        newDocs[index].file = null;
+        newDocs[index].fileName = null;
+        newDocs[index].mimeType = null;
+        // Restaurar status com base se já existia remoteUrl
+        newDocs[index].status = newDocs[index].remoteUrl ? 'uploaded' : 'pending';
+        setDocuments(newDocs);
+    };
+
     const uploadDoc = async (doc, index) => {
         if (!doc.file) return;
 
-        setLoading(true);
+        setUploadingIndex(index);
         try {
             // Capturar localização
             const { status } = await Location.requestForegroundPermissionsAsync();
@@ -162,91 +201,260 @@ const DocumentCenter = () => {
                 headers: { 'Content-Type': 'multipart/form-data' },
             });
 
-            showAlert('Sucesso', 'Documento enviado para análise!');
-            fetchDocs(); // Recarregar statuses
+            // Atualiza status localmente para 'uploaded' e limpa file local
+            const newDocs = [...documents];
+            newDocs[index].status = 'uploaded';
+            newDocs[index].file = null;
+            setDocuments(newDocs);
+
+            showAlert('Sucesso', 'Documento submetido para análise!');
+            
+            // Sincronizar contexto de autenticação e lista de docs
+            if (updateUser) {
+                await updateUser();
+            }
+            await fetchDocs();
         } catch (error) {
-            showAlert('Erro', 'Não foi possível enviar o documento.');
+            showAlert('Erro', error.response?.data?.message || 'Não foi possível enviar o documento.');
             console.error(error);
         } finally {
-            setLoading(false);
+            setUploadingIndex(null);
         }
     };
+
+    const submittedCount = documents.filter(d => d.status === 'uploaded' || d.status === 'verified').length;
+    const allSubmitted = submittedCount === documents.length;
 
     if (fetching) {
         return (
             <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-                <ActivityIndicator size="large" color="#3b82f6" />
+                <ActivityIndicator size="large" color="#2563eb" />
+                <Text style={{ marginTop: 12, color: '#64748b', fontWeight: '600' }}>A carregar documentos...</Text>
             </View>
         );
     }
 
     return (
-        <ScrollView style={styles.container}>
+        <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
             <View style={styles.header}>
                 <Text style={styles.title}>Centro de Documentação</Text>
-                <Text style={styles.subtitle}>Gerencie os documentos para a aprovação do seu crédito premium.</Text>
+                <Text style={styles.subtitle}>Gerencie os documentos para a aprovação e simulação do seu crédito.</Text>
+            </View>
+
+            {/* Banner de Progresso e Desbloqueio da Simulação */}
+            <View style={styles.progressContainer}>
+                {isAccountVerified ? (
+                    <View style={[styles.allSubmittedCard, { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' }]}>
+                        <View style={[styles.allSubmittedIconBox, { backgroundColor: '#d1fae5' }]}>
+                            <Feather name="shield" size={24} color="#059669" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                            <Text style={[styles.allSubmittedTitle, { color: '#065f46' }]}>Conta e Documentos Verificados!</Text>
+                            <Text style={[styles.allSubmittedSubtitle, { color: '#047857' }]}>
+                                A sua documentação foi analisada e validada com sucesso pela instituição de crédito. A sua conta está totalmente verificada e ativa.
+                            </Text>
+                            {navigation && (
+                                <TouchableOpacity 
+                                    style={[styles.goToSimBtn, { backgroundColor: '#059669' }]}
+                                    onPress={() => {
+                                        try {
+                                            navigation.navigate('MainTabs', { screen: 'CreditSimulator' });
+                                        } catch {
+                                            navigation.navigate('CreditSimulator');
+                                        }
+                                    }}
+                                    activeOpacity={0.8}
+                                >
+                                    <Text style={styles.goToSimBtnText}>Fazer Simulação de Crédito</Text>
+                                    <Feather name="arrow-right" size={16} color="#ffffff" />
+                                </TouchableOpacity>
+                            )}
+                        </View>
+                    </View>
+                ) : allSubmitted ? (
+                    <View style={[styles.allSubmittedCard, { backgroundColor: '#fffbeb', borderColor: '#fde68a' }]}>
+                        <View style={[styles.allSubmittedIconBox, { backgroundColor: '#fef3c7' }]}>
+                            <Feather name="clock" size={24} color="#d97706" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                            <Text style={[styles.allSubmittedTitle, { color: '#92400e' }]}>Documentação Submetida em Análise</Text>
+                            <Text style={[styles.allSubmittedSubtitle, { color: '#78350f' }]}>
+                                Todos os documentos foram submetidos. A sua conta só ficará verificada após a validação da instituição de crédito.
+                            </Text>
+                            {navigation && (
+                                <TouchableOpacity 
+                                    style={styles.goToSimBtn}
+                                    onPress={() => {
+                                        try {
+                                            navigation.navigate('MainTabs', { screen: 'CreditSimulator' });
+                                        } catch {
+                                            navigation.navigate('CreditSimulator');
+                                        }
+                                    }}
+                                    activeOpacity={0.8}
+                                >
+                                    <Text style={styles.goToSimBtnText}>Ir para Simulação de Crédito</Text>
+                                    <Feather name="arrow-right" size={16} color="#ffffff" />
+                                </TouchableOpacity>
+                            )}
+                        </View>
+                    </View>
+                ) : (
+                    <View style={styles.progressCard}>
+                        <View style={styles.progressHeaderRow}>
+                            <View style={styles.progressIconBox}>
+                                <Feather name="lock" size={20} color="#2563eb" />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.progressTitle}>Verificação de Conta</Text>
+                                <Text style={styles.progressSubtitle}>
+                                    Submeta todos os 5 documentos obrigatórios para que a instituição de crédito possa validar a sua conta.
+                                </Text>
+                            </View>
+                        </View>
+                        <View style={styles.progressBarWrapper}>
+                            <View style={styles.progressBarTrack}>
+                                <View style={[styles.progressBarFill, { width: `${(submittedCount / documents.length) * 100}%` }]} />
+                            </View>
+                            <Text style={styles.progressCounterText}>{submittedCount} de {documents.length} submetidos</Text>
+                        </View>
+                    </View>
+                )}
             </View>
 
             <View style={styles.docList}>
-                {documents.map((doc, index) => (
-                    <View key={doc.type} style={[styles.docCard, doc.status === 'rejected' && styles.rejectedCard]}>
-                        <View style={styles.docHeader}>
-                            <View style={[styles.iconBox, { backgroundColor: getStatusColor(doc.status, true) }]}>
-                                <Feather
-                                    name={doc.type === 'selfie' ? 'user' : 'file-text'}
-                                    size={20}
-                                    color={getStatusColor(doc.status)}
-                                />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={styles.docLabel}>{doc.label}</Text>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                    <View style={[styles.statusDot, { backgroundColor: getStatusColor(doc.status) }]} />
-                                    <Text style={[styles.statusText, { color: getStatusColor(doc.status) }]}>
-                                        {getStatusLabel(doc.status)}
-                                    </Text>
+                {documents.map((doc, index) => {
+                    const isUploading = uploadingIndex === index;
+                    const hasLocalFile = Boolean(doc.file);
+
+                    return (
+                        <View key={doc.type} style={[styles.docCard, doc.status === 'rejected' && styles.rejectedCard]}>
+                            <View style={styles.docHeader}>
+                                <View style={[styles.iconBox, { backgroundColor: getStatusColor(doc.status, true) }]}>
+                                    <Feather
+                                        name={doc.type === 'selfie' ? 'camera' : (doc.type === 'residence_proof' ? 'home' : 'file-text')}
+                                        size={20}
+                                        color={getStatusColor(doc.status)}
+                                    />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.docLabel}>{doc.label}</Text>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                                        <View style={[styles.statusDot, { backgroundColor: getStatusColor(doc.status) }]} />
+                                        <Text style={[styles.statusText, { color: getStatusColor(doc.status) }]}>
+                                            {getStatusLabel(doc.status)}
+                                        </Text>
+                                    </View>
                                 </View>
                             </View>
-                        </View>
 
-                        {doc.status === 'rejected' && (
-                            <View style={styles.rejectionBox}>
-                                <Feather name="alert-circle" size={14} color="#ef4444" />
-                                <Text style={styles.rejectionText}>{doc.rejectionReason || 'Documento ilegível ou inválido.'}</Text>
-                            </View>
-                        )}
+                            {/* Alerta de Rejeição */}
+                            {doc.status === 'rejected' && (
+                                <View style={styles.rejectionBox}>
+                                    <Feather name="alert-circle" size={15} color="#dc2626" />
+                                    <Text style={styles.rejectionText}>{doc.rejectionReason || 'Documento ilegível ou inválido. Por favor, submeta um novo.'}</Text>
+                                </View>
+                            )}
 
-                        {doc.file || doc.status === 'uploaded' || doc.status === 'verified' || doc.status === 'rejected' ? (
+                            {/* Área de Ação */}
                             <View style={styles.actionArea}>
-                                {doc.file && (
+                                {hasLocalFile ? (
+                                    /* Ficheiro Local Selecionado (Pronto para Submeter) */
                                     <View style={styles.previewBox}>
-                                        {doc.mimeType === 'application/pdf' ? (
-                                            <View style={[styles.preview, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#e2e8f0' }]}>
-                                                <Feather name="file-text" size={28} color="#64748b" />
+                                        <View style={styles.previewInfoRow}>
+                                            {doc.mimeType === 'application/pdf' ? (
+                                                <View style={[styles.preview, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#e2e8f0' }]}>
+                                                    <Feather name="file-text" size={26} color="#475569" />
+                                                </View>
+                                            ) : (
+                                                <Image source={{ uri: doc.file }} style={styles.preview} />
+                                            )}
+                                            <View style={{ flex: 1, marginLeft: 12 }}>
+                                                <Text style={styles.selectedFileText} numberOfLines={1}>{doc.fileName || 'Ficheiro selecionado'}</Text>
+                                                <Text style={styles.readyToSubmitHint}>Pronto para envio</Text>
                                             </View>
-                                        ) : (
-                                            <Image source={{ uri: doc.file }} style={styles.preview} />
-                                        )}
-                                        <TouchableOpacity onPress={() => uploadDoc(doc, index)} disabled={loading} style={styles.uploadBtn}>
-                                            {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Enviar Novo</Text>}
+                                            <TouchableOpacity 
+                                                onPress={() => cancelPickedFile(index)} 
+                                                style={styles.cancelFileBtn}
+                                                disabled={isUploading}
+                                            >
+                                                <Feather name="x" size={18} color="#94a3b8" />
+                                            </TouchableOpacity>
+                                        </View>
+
+                                        <TouchableOpacity 
+                                            onPress={() => uploadDoc(doc, index)} 
+                                            disabled={isUploading} 
+                                            style={styles.submitBtn}
+                                            activeOpacity={0.8}
+                                        >
+                                            {isUploading ? (
+                                                <ActivityIndicator color="#fff" size="small" />
+                                            ) : (
+                                                <>
+                                                    <Feather name="upload-cloud" size={16} color="#fff" />
+                                                    <Text style={styles.btnText}>Submeter Documento</Text>
+                                                </>
+                                            )}
                                         </TouchableOpacity>
                                     </View>
-                                )}
-                                {(doc.status === 'rejected' && !doc.file) && (
-                                    <TouchableOpacity onPress={() => pickImage(index)} style={styles.rePickBtn}>
+                                ) : doc.status === 'uploaded' ? (
+                                    /* DOCUMENTO SUBMETIDO / EM ANÁLISE: Botão passa de Enviar Novo para Em Análise */
+                                    <View style={styles.inReviewContainer}>
+                                        <View style={styles.inReviewRow}>
+                                            <View style={styles.inReviewBadge}>
+                                                <Feather name="clock" size={16} color="#d97706" />
+                                                <Text style={styles.inReviewBadgeText}>Em Análise</Text>
+                                            </View>
+                                            <TouchableOpacity 
+                                                onPress={() => pickImage(index)} 
+                                                style={styles.replaceBtn}
+                                                activeOpacity={0.7}
+                                            >
+                                                <Feather name="refresh-cw" size={13} color="#2563eb" />
+                                                <Text style={styles.replaceBtnText}>Substituir</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                        <Text style={styles.inReviewHintText}>
+                                            Documento enviado com sucesso. Encontra-se sob avaliação da equipa.
+                                        </Text>
+                                    </View>
+                                ) : doc.status === 'verified' ? (
+                                    /* DOCUMENTO APROVADO */
+                                    <View style={styles.verifiedContainer}>
+                                        <View style={styles.verifiedBadge}>
+                                            <Feather name="check-circle" size={16} color="#059669" />
+                                            <Text style={styles.verifiedBadgeText}>Aprovado</Text>
+                                        </View>
+                                        <Text style={styles.verifiedHintText}>Documento validado com sucesso.</Text>
+                                    </View>
+                                ) : doc.status === 'rejected' ? (
+                                    /* DOCUMENTO REJEITADO: Botão para corrigir */
+                                    <TouchableOpacity 
+                                        onPress={() => pickImage(index)} 
+                                        style={styles.rePickBtn}
+                                        activeOpacity={0.8}
+                                    >
                                         <Feather name="refresh-cw" size={16} color="#fff" />
                                         <Text style={styles.btnText}>Corrigir e Reenviar</Text>
                                     </TouchableOpacity>
+                                ) : (
+                                    /* DOCUMENTO PENDENTE: Botão inicial de upload */
+                                    <TouchableOpacity 
+                                        onPress={() => pickImage(index)} 
+                                        style={styles.pickBtn}
+                                        activeOpacity={0.8}
+                                    >
+                                        <Feather name={doc.type === 'selfie' ? 'camera' : 'upload-cloud'} size={18} color="#2563eb" />
+                                        <Text style={styles.pickText}>
+                                            {doc.type === 'selfie' ? 'Tirar Selfie' : 'Carregar Documento'}
+                                        </Text>
+                                    </TouchableOpacity>
                                 )}
                             </View>
-                        ) : (
-                            <TouchableOpacity onPress={() => pickImage(index)} style={styles.pickBtn}>
-                                <Feather name={doc.type === 'selfie' ? 'camera' : 'upload-cloud'} size={18} color="#3b82f6" />
-                                <Text style={styles.pickText}>{doc.type === 'selfie' ? 'Tirar Selfie' : 'Carregar Documento'}</Text>
-                            </TouchableOpacity>
-                        )}
-                    </View>
-                ))}
+                        </View>
+                    );
+                })}
             </View>
 
             {/* Selfie Camera Modal */}
@@ -280,18 +488,18 @@ const DocumentCenter = () => {
                         
                         <View style={styles.modalOptionsContainer}>
                             <TouchableOpacity 
-                                style={[styles.premiumOptionCard, { borderColor: '#3b82f6', backgroundColor: '#eff6ff' }]} 
+                                style={[styles.premiumOptionCard, { borderColor: '#2563eb', backgroundColor: '#eff6ff' }]} 
                                 onPress={() => openImagePicker(activeDocIndex)}
                                 activeOpacity={0.8}
                             >
                                 <View style={[styles.optionIconWrapper, { backgroundColor: '#dbeafe' }]}>
-                                    <Feather name="image" size={24} color="#3b82f6" />
+                                    <Feather name="image" size={24} color="#2563eb" />
                                 </View>
                                 <View style={styles.optionTextContainer}>
                                     <Text style={[styles.optionTitle, { color: '#1d4ed8' }]}>Fotografia</Text>
                                     <Text style={styles.optionDescription}>Escolha uma imagem da sua galeria.</Text>
                                 </View>
-                                <Feather name="chevron-right" size={20} color="#3b82f6" />
+                                <Feather name="chevron-right" size={20} color="#2563eb" />
                             </TouchableOpacity>
 
                             <TouchableOpacity 
@@ -318,10 +526,10 @@ const DocumentCenter = () => {
 
 const getStatusColor = (status, light = false) => {
     switch (status) {
-        case 'verified': return light ? '#d1fae5' : '#059669'; // Darker green
-        case 'rejected': return light ? '#fee2e2' : '#b91c1c'; // Darker red
-        case 'uploaded': return light ? '#dcfce7' : '#10b981'; // Green
-        default: return light ? '#fee2e2' : '#ef4444'; // Red for pending
+        case 'verified': return light ? '#d1fae5' : '#059669'; // Verde
+        case 'rejected': return light ? '#fee2e2' : '#dc2626'; // Vermelho
+        case 'uploaded': return light ? '#fef3c7' : '#d97706'; // Âmbar (Em Análise)
+        default: return light ? '#f1f5f9' : '#94a3b8'; // Cinza/Slate (Pendente)
     }
 };
 
@@ -335,30 +543,85 @@ const getStatusLabel = (status) => {
 };
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#fcfcfc' },
-    header: { padding: 28, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+    container: { flex: 1, backgroundColor: '#f8fafc' },
+    header: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
     title: { fontSize: 26, fontWeight: '900', color: '#0f172a', marginBottom: 6 },
     subtitle: { fontSize: 14, color: '#64748b', lineHeight: 20 },
+
+    progressContainer: { paddingHorizontal: 20, paddingTop: 16 },
+    progressCard: {
+        backgroundColor: '#ffffff',
+        padding: 18,
+        borderRadius: 20,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.04,
+        shadowRadius: 8,
+        elevation: 2
+    },
+    progressHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
+    progressIconBox: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#eff6ff', alignItems: 'center', justifyContent: 'center' },
+    progressTitle: { fontSize: 15, fontWeight: '800', color: '#1e293b' },
+    progressSubtitle: { fontSize: 13, color: '#64748b', marginTop: 2, lineHeight: 18 },
+    progressBarWrapper: { marginTop: 4 },
+    progressBarTrack: { height: 8, backgroundColor: '#e2e8f0', borderRadius: 4, overflow: 'hidden' },
+    progressBarFill: { height: '100%', backgroundColor: '#2563eb', borderRadius: 4 },
+    progressCounterText: { fontSize: 12, fontWeight: '700', color: '#2563eb', textAlign: 'right', marginTop: 6 },
+
+    allSubmittedCard: {
+        backgroundColor: '#ecfdf5',
+        borderColor: '#a7f3d0',
+        borderWidth: 1,
+        borderRadius: 20,
+        padding: 18,
+        flexDirection: 'row',
+        gap: 14,
+        shadowColor: '#10b981',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.08,
+        shadowRadius: 10,
+        elevation: 2
+    },
+    allSubmittedIconBox: { width: 44, height: 44, borderRadius: 14, backgroundColor: '#d1fae5', alignItems: 'center', justifyContent: 'center' },
+    allSubmittedTitle: { fontSize: 16, fontWeight: '800', color: '#065f46' },
+    allSubmittedSubtitle: { fontSize: 13, color: '#047857', marginTop: 4, lineHeight: 18 },
+    goToSimBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        backgroundColor: '#059669',
+        paddingVertical: 10,
+        paddingHorizontal: 16,
+        borderRadius: 12,
+        marginTop: 12,
+        alignSelf: 'flex-start'
+    },
+    goToSimBtnText: { color: '#ffffff', fontWeight: '800', fontSize: 13 },
+
     docList: { padding: 20 },
-    docHeader: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 16 },
     docCard: {
         backgroundColor: '#fff',
         padding: 20,
-        borderRadius: 24,
-        marginBottom: 20,
+        borderRadius: 22,
+        marginBottom: 18,
         borderWidth: 1,
-        borderColor: '#f1f5f9',
+        borderColor: '#e2e8f0',
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
+        shadowOffset: { width: 0, height: 3 },
         shadowOpacity: 0.04,
-        shadowRadius: 10,
-        elevation: 3
+        shadowRadius: 8,
+        elevation: 2
     },
     rejectedCard: { borderColor: '#fee2e2', backgroundColor: '#fffafb' },
+    docHeader: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 16 },
     iconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-    docLabel: { fontSize: 17, fontWeight: '700', color: '#1e293b' },
+    docLabel: { fontSize: 16, fontWeight: '800', color: '#1e293b' },
     statusDot: { width: 8, height: 8, borderRadius: 4 },
-    statusText: { fontSize: 13, fontWeight: '600' },
+    statusText: { fontSize: 13, fontWeight: '700' },
+    
     rejectionBox: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -371,6 +634,8 @@ const styles = StyleSheet.create({
         borderColor: '#fecdd3'
     },
     rejectionText: { color: '#be123c', fontSize: 13, fontWeight: '600', flex: 1 },
+
+    actionArea: { marginTop: 2 },
     pickBtn: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -380,46 +645,138 @@ const styles = StyleSheet.create({
         borderRadius: 16,
         borderStyle: 'dashed',
         borderWidth: 1.5,
-        borderColor: '#3b82f6',
+        borderColor: '#2563eb',
         backgroundColor: '#eff6ff'
     },
+    pickText: { color: '#2563eb', fontWeight: '800', fontSize: 14 },
+
+    previewBox: {
+        backgroundColor: '#f8fafc',
+        padding: 14,
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        gap: 12
+    },
+    previewInfoRow: {
+        flexDirection: 'row',
+        alignItems: 'center'
+    },
+    preview: { width: 56, height: 56, borderRadius: 12 },
+    selectedFileText: { fontSize: 14, fontWeight: '700', color: '#1e293b' },
+    readyToSubmitHint: { fontSize: 12, color: '#64748b', marginTop: 2 },
+    cancelFileBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' },
+    submitBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        backgroundColor: '#2563eb',
+        paddingVertical: 13,
+        borderRadius: 14,
+        shadowColor: '#2563eb',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.2,
+        shadowRadius: 8,
+        elevation: 3
+    },
+    btnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+
+    /* Bloco Em Análise */
+    inReviewContainer: {
+        backgroundColor: '#fefce8',
+        borderColor: '#fef08a',
+        borderWidth: 1,
+        borderRadius: 16,
+        padding: 14,
+    },
+    inReviewRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between'
+    },
+    inReviewBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: '#fef3c7',
+        borderColor: '#fde68a',
+        borderWidth: 1,
+        paddingVertical: 8,
+        paddingHorizontal: 16,
+        borderRadius: 12,
+    },
+    inReviewBadgeText: {
+        color: '#b45309',
+        fontWeight: '800',
+        fontSize: 14
+    },
+    replaceBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 10,
+        backgroundColor: '#ffffff',
+        borderWidth: 1,
+        borderColor: '#e2e8f0'
+    },
+    replaceBtnText: {
+        color: '#2563eb',
+        fontSize: 13,
+        fontWeight: '700'
+    },
+    inReviewHintText: {
+        fontSize: 12,
+        color: '#854d0e',
+        marginTop: 8,
+        lineHeight: 16
+    },
+
+    /* Bloco Aprovado */
+    verifiedContainer: {
+        backgroundColor: '#f0fdf4',
+        borderColor: '#bbf7d0',
+        borderWidth: 1,
+        borderRadius: 16,
+        padding: 14,
+    },
+    verifiedBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: '#dcfce7',
+        alignSelf: 'flex-start',
+        paddingVertical: 6,
+        paddingHorizontal: 14,
+        borderRadius: 10,
+    },
+    verifiedBadgeText: {
+        color: '#15803d',
+        fontWeight: '800',
+        fontSize: 13
+    },
+    verifiedHintText: {
+        fontSize: 12,
+        color: '#166534',
+        marginTop: 6
+    },
+
     rePickBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 10,
-        padding: 16,
+        padding: 15,
         borderRadius: 16,
-        backgroundColor: '#ef4444',
-        shadowColor: '#ef4444',
+        backgroundColor: '#dc2626',
+        shadowColor: '#dc2626',
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.2,
         shadowRadius: 8
     },
-    pickText: { color: '#3b82f6', fontWeight: '800', fontSize: 15 },
-    actionArea: { marginTop: 4 },
-    previewBox: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        backgroundColor: '#f8fafc',
-        padding: 12,
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: '#e2e8f0'
-    },
-    preview: { width: 68, height: 68, borderRadius: 14 },
-    uploadBtn: {
-        backgroundColor: '#3b82f6',
-        paddingVertical: 12,
-        paddingHorizontal: 22,
-        borderRadius: 14,
-        shadowColor: '#3b82f6',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8
-    },
-    btnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+
     cameraOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'space-between', alignItems: 'center', padding: 40 },
     faceGuide: {
         width: 280,

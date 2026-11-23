@@ -379,4 +379,92 @@ router.get('/global', protect, authorize('owner', 'super_admin'), async (req, re
     }
 });
 
+// @route   GET /api/analytics/agent-summary
+// @desc    Resumo operacional diário do agente/operador no terreno
+// @access  Private (Agent, Representative, Manager, Owner)
+router.get('/agent-summary', protect, async (req, res) => {
+    try {
+        const institutionId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const isAgent = ['agent', 'representative'].includes(req.user.role);
+
+        // Clientes vinculados ao agente (ou da instituição caso ainda não tenha próprios)
+        const myClientsCount = await User.countDocuments({
+            role: 'client',
+            institution: institutionId,
+            ...(isAgent ? { registeredBy: req.user._id } : {})
+        });
+        const totalInstClients = await User.countDocuments({ role: 'client', institution: institutionId });
+        const displayClientsCount = myClientsCount > 0 ? myClientsCount : totalInstClients;
+
+        // Cobranças pendentes para hoje ou em atraso
+        const endOfToday = new Date();
+        endOfToday.setHours(23, 59, 59, 999);
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+
+        const overdueInsts = await Installment.find({
+            institution: institutionId,
+            status: { $in: ['pending', 'overdue', 'partially_paid'] },
+            dueDate: { $lte: endOfToday }
+        }).populate({
+            path: 'credit',
+            select: 'agent status'
+        });
+
+        // Filtrar pelas atribuições do agente se aplicável
+        const relevantInsts = overdueInsts.filter(inst => {
+            if (!inst.credit) return false;
+            if (isAgent && inst.credit.agent && String(inst.credit.agent) !== String(req.user._id)) {
+                return false;
+            }
+            return true;
+        });
+
+        const overdueCount = relevantInsts.length;
+        const overdueAmount = relevantInsts.reduce((sum, inst) => sum + Math.max((inst.totalAmount || 0) - (inst.paidAmount || 0), 0), 0);
+
+        // Pagamentos recolhidos hoje
+        const todayPayments = await Payment.find({
+            institution: institutionId,
+            createdAt: { $gte: startOfToday },
+            status: { $in: ['confirmed', 'completed', 'pending'] }
+        });
+
+        const myTodayPayments = todayPayments.filter(p => {
+            if (isAgent) {
+                return String(p.metadata?.registeredBy) === String(req.user._id) || String(p.confirmedBy) === String(req.user._id);
+            }
+            return true;
+        });
+
+        const collectedToday = (myTodayPayments.length > 0 ? myTodayPayments : todayPayments)
+            .reduce((sum, p) => sum + (p.amount || 0), 0);
+
+        // Créditos ativos
+        const activeCreditsCount = await Credit.countDocuments({
+            institution: institutionId,
+            status: 'active',
+            ...(isAgent ? { agent: req.user._id } : {})
+        });
+
+        res.json({
+            success: true,
+            data: {
+                clientsCount: displayClientsCount,
+                overdueCount,
+                overdueAmount: Math.round(overdueAmount * 100) / 100,
+                collectedToday: Math.round(collectedToday * 100) / 100,
+                activeCreditsCount
+            }
+        });
+    } catch (error) {
+        console.error('Agent Summary Error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao carregar resumo do agente',
+            error: error.message
+        });
+    }
+});
+
 export default router;

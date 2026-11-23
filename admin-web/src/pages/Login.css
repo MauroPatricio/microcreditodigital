@@ -1,0 +1,570 @@
+/* Login.css - Modern Institutional Split Login (Centered Floating Card) */
+
+.institutional-login-wrapper {
+  height: 100vh;
+  max-height: 100vh;
+  width: 100vw;
+  margin: 0;
+  padding: 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #ffffff !important;
+  background-image: none !important;
+  font-family: 'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+[data-theme="dark"] .institutional-login-wrapper {
+  background-color: #ffffff !important;
+  background-image: none !important;
+}
+
+.institutional-login-card {
+  width: 100%;
+  max-width: 1040px;
+  min-height: 580px;
+  max-height: calc(100vh - 3rem);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background-color: #ffffff;
+  border-radius: 20px;
+  box-shadow: 
+    0 25px 60px -12px rgba(15, 23, 42, 0.16),
+    0 10px 25px -6px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+  margin: auto;
+  overflow: hidden;
+  position: relative;
+}
+
+[data-theme="dark"] .institutional-login-card {
+  box-shadow: 
+    0 25px 60px -12px rgba(15, 23, 42, 0.16),
+    0 10px 25px -6px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+/* =========================================================
+   LEFT PANEL - DEEP NAVY BLUEPRINT & INSTITUTIONAL BRANDING
+   (Similar palette to LandingPage with Ascending Growth Point)
+   ========================================================= */
+.login-left-panel {
+  background-color: #0b1120 !important;
+  background-image: 
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(160deg, #070e1c 0%, #0b1528 50%, #050a14 100%) !important;
+  background-size: 32px 32px, 32px 32px, 100% 100% !important;
+  padding: 2.5rem 3rem;
+  height: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #ffffff !important;
+  position: relative;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* Ambient glow orbs & ascending financial growth graphic */
+.login-bg-ambient {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+}
+
+.login-ambient-orb-blue {
+  position: absolute;
+  top: -80px;
+  left: -80px;
+  width: 380px;
+  height: 380px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.28) 0%, rgba(99, 102, 241, 0.12) 50%, transparent 75%);
+  filter: blur(80px);
+}
+
+.login-ambient-orb-green {
+  position: absolute;
+  bottom: 40px;
+  right: -40px;
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, rgba(5, 150, 105, 0.08) 50%, transparent 75%);
+  filter: blur(70px);
+}
+
+.growth-chart-svg {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 58%;
+  opacity: 0.9;
+  filter: drop-shadow(0 0 16px rgba(16, 185, 129, 0.25));
+}
+
+.growth-trend-line {
+  stroke-dasharray: 600;
+  stroke-dashoffset: 600;
+  animation: drawTrendLine 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes drawTrendLine {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.growth-pulse-wave-1 {
+  animation: pulseGreenWave 2.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  transform-origin: center;
+}
+
+.growth-pulse-wave-2 {
+  animation: pulseGreenWave 2.8s cubic-bezier(0.4, 0, 0.6, 1) infinite 0.75s;
+  transform-origin: center;
+}
+
+@keyframes pulseGreenWave {
+  0% {
+    r: 10;
+    opacity: 0.85;
+  }
+  100% {
+    r: 38;
+    opacity: 0;
+  }
+}
+
+.left-panel-content {
+  position: relative;
+  z-index: 2;
+  max-width: 480px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.portal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 30px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f1f5f9;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-bottom: 2rem;
+  letter-spacing: 0.2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.badge-shield-icon {
+  color: #38bdf8;
+  font-size: 0.95rem;
+}
+
+.left-panel-title {
+  font-size: 2.15rem;
+  font-weight: 800;
+  color: #ffffff !important;
+  margin: 0;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.gold-accent-line {
+  width: 44px;
+  height: 3.5px;
+  background: #d97706;
+  border-radius: 2px;
+  margin: 10px 0 18px 0;
+}
+
+.left-panel-description {
+  color: #cbd5e1;
+  font-size: 0.92rem;
+  line-height: 1.6;
+  margin: 0 0 1.75rem 0;
+}
+
+.left-features-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.feature-list-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #f8fafc !important;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.feature-check-icon {
+  color: #38bdf8;
+  font-size: 1.2rem;
+  flex-shrink: 0;
+}
+
+.left-panel-footer {
+  position: relative;
+  z-index: 2;
+  max-width: 480px;
+  margin: 0 auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #94a3b8;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.footer-shield-icon {
+  font-size: 1.15rem;
+  flex-shrink: 0;
+  color: #38bdf8;
+}
+
+/* =========================================================
+   RIGHT PANEL - ULTRA-SMOOTH, MODERN FINTECH FORM
+   ========================================================= */
+.login-right-panel {
+  padding: 2.5rem 3rem;
+  height: 100%;
+  max-height: 100%;
+  background-color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.form-inner-wrapper {
+  max-width: 440px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.form-header {
+  margin-bottom: 1.35rem;
+}
+
+.form-eyebrow {
+  display: block;
+  color: #b45309;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.form-title {
+  font-size: 2.1rem;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0 0 4px 0;
+  letter-spacing: -0.03em;
+}
+
+.form-subtitle {
+  color: #475569;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.login-error-banner {
+  background: #fef2f2;
+  border: 1px solid #fee2e2;
+  border-radius: 10px;
+  padding: 10px 14px;
+  color: #b91c1c;
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 1.1rem;
+}
+
+.error-alert-icon {
+  flex-shrink: 0;
+  font-size: 1rem;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #1e293b;
+  letter-spacing: -0.01em;
+}
+
+.field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.forgot-password-link {
+  color: #2563eb;
+  font-size: 0.82rem;
+  text-decoration: none;
+  font-weight: 600;
+  transition: color 0.15s ease;
+}
+
+.forgot-password-link:hover {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
+/* ===== ULTRA-SMOOTH MODERN INPUT BOX (NEUTRAL GRAY PALETTE) ===== */
+.field-input-box {
+  display: flex;
+  align-items: center;
+  background-color: #f1f5f9 !important; /* Fundo cinzento suave moderno */
+  border: 1.5px solid #cbd5e1 !important; /* Borda cinzenta suave */
+  border-radius: 12px;
+  height: 48px;
+  padding: 0 14px;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.field-input-box:hover {
+  background-color: #e2e8f0 !important; /* Cinzento no hover */
+  border-color: #94a3b8 !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+.field-input-box:focus-within {
+  background-color: #ffffff !important;
+  border-color: #64748b !important; /* Borda cinzenta no foco (sem azul) */
+  box-shadow: 0 0 0 3.5px rgba(100, 116, 139, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+.field-leading-icon {
+  color: #64748b !important; /* Ícone cinzento */
+  font-size: 1.15rem;
+  flex-shrink: 0;
+  margin-right: 4px;
+  transition: color 0.2s ease, transform 0.2s ease;
+}
+
+.field-input-box:focus-within .field-leading-icon {
+  color: #334155 !important; /* Ícone cinzento escuro no foco */
+  transform: scale(1.05);
+}
+
+/* Forçar remoção de qualquer fundo azul/escuro herdado do tema escuro global */
+.field-input-box input[type="text"].native-input,
+.field-input-box input[type="email"].native-input,
+.field-input-box input[type="password"].native-input,
+.native-input {
+  border: none !important;
+  outline: none !important;
+  width: 100% !important;
+  font-size: 0.95rem !important;
+  color: #0f172a !important;
+  padding: 0 8px !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  font-family: inherit !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+  height: 100% !important;
+}
+
+.native-input::placeholder {
+  color: #94a3b8 !important; /* Placeholder cinzento */
+  font-weight: 400;
+}
+
+/* Neutralizar preenchimento automático do Chrome/Safari para manter cinzento */
+.native-input:-webkit-autofill,
+.native-input:-webkit-autofill:hover,
+.native-input:-webkit-autofill:focus,
+.native-input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px #f1f5f9 inset !important;
+  -webkit-text-fill-color: #0f172a !important;
+  transition: background-color 5000s ease-in-out 0s !important;
+}
+
+.field-input-box:focus-within .native-input:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #ffffff inset !important;
+}
+
+.eye-toggle-btn {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.eye-toggle-btn:hover {
+  background-color: #e2e8f0;
+  color: #0f172a;
+}
+
+/* ===== SUBMIT BUTTON ===== */
+.btn-institutional-submit {
+  height: 48px;
+  background-color: #09172c;
+  color: #ffffff !important;
+  font-size: 0.98rem;
+  font-weight: 700;
+  border-radius: 12px;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 0.25rem;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 4px 14px rgba(9, 23, 44, 0.25);
+}
+
+.btn-institutional-submit:hover:not(:disabled) {
+  background-color: #122849;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(9, 23, 44, 0.35);
+}
+
+.btn-institutional-submit:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-institutional-submit:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.register-cta-text {
+  color: #334155;
+  font-size: 0.88rem;
+  margin-top: 1.15rem;
+  margin-bottom: 1.15rem;
+}
+
+.register-cta-link {
+  color: #0f172a;
+  font-weight: 700;
+  text-decoration: underline;
+  transition: color 0.15s ease;
+}
+
+.register-cta-link:hover {
+  color: #1d4ed8;
+}
+
+.security-notice-box {
+  background: #f8fafc;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 0.85rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.security-box-icon {
+  color: #1d4ed8;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.security-box-text {
+  font-size: 0.82rem;
+  color: #475569;
+  line-height: 1.45;
+}
+
+.security-box-text strong {
+  color: #0f172a;
+}
+
+.mobile-app-subnote {
+  display: flex;
+  align-items: center;
+  font-size: 0.8rem;
+  color: #475569;
+}
+
+/* =========================================================
+   RESPONSIVE DESIGN FOR TABLETS AND MOBILE SCREENS
+   ========================================================= */
+@media (max-width: 960px) {
+  .institutional-login-wrapper {
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+  .institutional-login-card {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+  .login-left-panel {
+    height: auto;
+    max-height: none;
+    padding: 2.5rem 1.75rem;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: visible;
+  }
+  .left-panel-content, 
+  .left-panel-footer, 
+  .form-inner-wrapper {
+    max-width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+  }
+  .login-right-panel {
+    height: auto;
+    max-height: none;
+    padding: 2.5rem 1.75rem;
+    overflow: visible;
+  }
+}

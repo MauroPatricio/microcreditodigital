@@ -5,7 +5,7 @@ import api from '../api';
 import {
     FiPackage, FiPlus, FiEdit2, FiTrash2, FiCheckCircle, FiXCircle,
     FiClock, FiCreditCard, FiShield, FiSave, FiExternalLink, FiRefreshCw,
-    FiCheck, FiLayers, FiUsers, FiSearch, FiPauseCircle, FiPlayCircle, FiMail
+    FiCheck, FiLayers, FiUsers, FiSearch, FiPauseCircle, FiPlayCircle, FiMail, FiKey
 } from 'react-icons/fi';
 
 const SuperAdminPackages = ({ initialTab = 'packages' }) => {
@@ -29,6 +29,16 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
         status: 'active',
     });
     const [savingSub, setSavingSub] = useState(false);
+
+    // Seleção Múltipla e Remoção em Lote de Instituições / Utilizadores
+    const [selectedInstIds, setSelectedInstIds] = useState([]);
+    const [batchDeleteModal, setBatchDeleteModal] = useState(false);
+    const [singleDeleteModal, setSingleDeleteModal] = useState({ open: false, inst: null });
+    const [deletingInst, setDeletingInst] = useState(false);
+
+    // Resetar Palavra-passe de Proprietário / Instituições
+    const [resetPasswordModal, setResetPasswordModal] = useState({ open: false, inst: null, isBatch: false });
+    const [resettingPassword, setResettingPassword] = useState(false);
 
     useEffect(() => {
         setActiveTab(initialTab);
@@ -413,6 +423,76 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
         }
     };
 
+    // Handlers para Seleção Múltipla e Eliminação
+    const handleToggleSelectInst = (id) => {
+        setSelectedInstIds(prev =>
+            prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+        );
+    };
+
+    const handleSelectAllFilteredInst = () => {
+        const visibleIds = filteredInstitutionsSubs.map(inst => inst._id);
+        const isAllSelected = visibleIds.length > 0 && visibleIds.every(id => selectedInstIds.includes(id));
+        if (isAllSelected) {
+            setSelectedInstIds(prev => prev.filter(id => !visibleIds.includes(id)));
+        } else {
+            setSelectedInstIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+        }
+    };
+
+    const handleConfirmSingleDeleteInst = async () => {
+        if (!singleDeleteModal.inst) return;
+        setDeletingInst(true);
+        try {
+            const res = await api.delete(`/institutions/${singleDeleteModal.inst._id}`);
+            setFeedback({ type: 'success', text: res.data?.message || 'Instituição removida com sucesso!' });
+            setSelectedInstIds(prev => prev.filter(id => id !== singleDeleteModal.inst._id));
+            setSingleDeleteModal({ open: false, inst: null });
+            await fetchAll();
+        } catch (err) {
+            setFeedback({ type: 'error', text: err.response?.data?.message || 'Erro ao remover instituição.' });
+        } finally {
+            setDeletingInst(false);
+        }
+    };
+
+    const handleConfirmBatchDeleteInst = async () => {
+        if (selectedInstIds.length === 0) return;
+        setDeletingInst(true);
+        try {
+            const res = await api.post('/institutions/batch-delete', { institutionIds: selectedInstIds });
+            setFeedback({ type: 'success', text: res.data?.message || 'Instituições removidas com sucesso!' });
+            setSelectedInstIds([]);
+            setBatchDeleteModal(false);
+            await fetchAll();
+        } catch (err) {
+            setFeedback({ type: 'error', text: err.response?.data?.message || 'Erro ao remover instituições em lote.' });
+        } finally {
+            setDeletingInst(false);
+        }
+    };
+
+    const handleConfirmResetPassword = async () => {
+        setResettingPassword(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            if (resetPasswordModal.isBatch) {
+                const res = await api.post('/institutions/batch-reset-password', { institutionIds: selectedInstIds });
+                setFeedback({ type: 'success', text: res.data?.message || 'Palavras-passe redefinidas para "Password123" com sucesso!' });
+                setSelectedInstIds([]);
+            } else {
+                const res = await api.post(`/institutions/${resetPasswordModal.inst._id}/reset-password`);
+                setFeedback({ type: 'success', text: res.data?.message || 'Palavra-passe redefinida para "Password123" com sucesso!' });
+            }
+            setResetPasswordModal({ open: false, inst: null, isBatch: false });
+            await fetchAll();
+        } catch (err) {
+            setFeedback({ type: 'error', text: err.response?.data?.message || 'Erro ao redefinir palavra-passe.' });
+        } finally {
+            setResettingPassword(false);
+        }
+    };
+
     const openSubModal = (inst) => {
         const sub = inst.subscription || {};
         const summary = inst.subscriptionSummary || {};
@@ -644,10 +724,84 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                                     </div>
                                 </div>
 
+                                {/* Barra de Ações em Lote */}
+                                {selectedInstIds.length > 0 && (
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        padding: '0.75rem 1rem',
+                                        background: 'rgba(239, 68, 68, 0.08)',
+                                        border: '1px solid rgba(239, 68, 68, 0.25)',
+                                        borderRadius: '10px',
+                                        marginBottom: '1rem',
+                                        flexWrap: 'wrap',
+                                        gap: '0.75rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                            <span style={{ fontWeight: 600, fontSize: '0.88rem', color: '#f87171' }}>
+                                                {selectedInstIds.length} {selectedInstIds.length === 1 ? 'instituição selecionada' : 'instituições selecionadas'}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                                                onClick={() => setSelectedInstIds([])}
+                                            >
+                                                Limpar Seleção
+                                            </button>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                style={{
+                                                    padding: '0.4rem 0.9rem',
+                                                    fontSize: '0.8rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.4rem',
+                                                    borderColor: '#f59e0b',
+                                                    color: '#f59e0b',
+                                                    background: 'rgba(245, 158, 11, 0.08)'
+                                                }}
+                                                onClick={() => setResetPasswordModal({ open: true, inst: null, isBatch: true })}
+                                                disabled={deletingInst || resettingPassword}
+                                                title="Resetar palavra-passe para Password123 nas instituições selecionadas"
+                                            >
+                                                <FiKey size={13} /> Resetar Senhas (Password123)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-danger"
+                                                style={{
+                                                    padding: '0.4rem 0.9rem',
+                                                    fontSize: '0.8rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.4rem'
+                                                }}
+                                                onClick={() => setBatchDeleteModal(true)}
+                                            >
+                                                <FiTrash2 size={13} /> Remover Selecionados ({selectedInstIds.length})
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div className="table-responsive">
                                     <table className="table">
                                         <thead>
                                             <tr>
+                                                <th style={{ width: '42px', textAlign: 'center' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={filteredInstitutionsSubs.length > 0 && filteredInstitutionsSubs.every(inst => selectedInstIds.includes(inst._id))}
+                                                        onChange={handleSelectAllFilteredInst}
+                                                        title="Selecionar todas as instituições visíveis"
+                                                        style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                                                    />
+                                                </th>
                                                 <th>Instituição</th>
                                                 <th>Pacote / Plano</th>
                                                 <th>Estado & Dias</th>
@@ -659,7 +813,7 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                                         <tbody>
                                             {filteredInstitutionsSubs.length === 0 ? (
                                                 <tr>
-                                                    <td colSpan="6" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+                                                    <td colSpan="7" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
                                                         Nenhuma instituição encontrada com os filtros seleccionados.
                                                     </td>
                                                 </tr>
@@ -667,7 +821,16 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                                                 const s = inst.subscriptionSummary || {};
                                                 const quotaFull = s.maxUsers > 0 && s.currentUsers >= s.maxUsers;
                                                 return (
-                                                    <tr key={inst._id}>
+                                                    <tr key={inst._id} style={selectedInstIds.includes(inst._id) ? { background: 'rgba(56, 189, 248, 0.08)' } : {}}>
+                                                        <td style={{ textAlign: 'center' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={selectedInstIds.includes(inst._id)}
+                                                                onChange={() => handleToggleSelectInst(inst._id)}
+                                                                title="Selecionar instituição para remover"
+                                                                style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                                                            />
+                                                        </td>
                                                         <td>
                                                             <strong>{inst.name}</strong>
                                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
@@ -730,6 +893,35 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                                                                 >
                                                                     {s.isExpired ? <FiPlayCircle size={12} /> : <FiPauseCircle size={12} />}
                                                                     {s.isExpired ? 'Reactivar' : 'Suspender'}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-secondary"
+                                                                    style={{
+                                                                        padding: '0.35rem 0.65rem',
+                                                                        fontSize: '0.75rem',
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: '0.35rem',
+                                                                        borderColor: 'rgba(245, 158, 11, 0.4)',
+                                                                        color: '#f59e0b',
+                                                                        background: 'rgba(245, 158, 11, 0.08)'
+                                                                    }}
+                                                                    onClick={() => setResetPasswordModal({ open: true, inst, isBatch: false })}
+                                                                    disabled={savingSub || deletingInst || resettingPassword}
+                                                                    title="Resetar palavra-passe para o padrão Password123 (obriga troca no 1º acesso)"
+                                                                >
+                                                                    <FiKey size={12} /> Resetar Senha
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-danger"
+                                                                    style={{ padding: '0.35rem 0.6rem', fontSize: '0.75rem' }}
+                                                                    onClick={() => setSingleDeleteModal({ open: true, inst })}
+                                                                    disabled={savingSub || deletingInst}
+                                                                    title="Remover instituição e contas associadas"
+                                                                >
+                                                                    <FiTrash2 size={12} />
                                                                 </button>
                                                             </div>
                                                         </td>
@@ -1769,6 +1961,149 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                         </div>
                     </form>
                 )}
+            </Modal>
+
+            {/* Modal Confirmar Eliminação Individual */}
+            <Modal
+                isOpen={singleDeleteModal.open}
+                onClose={() => !deletingInst && setSingleDeleteModal({ open: false, inst: null })}
+                title="Eliminar Instituição"
+                type="error"
+            >
+                <div style={{ color: 'var(--text-main)' }}>
+                    <p style={{ marginBottom: '1rem', lineHeight: '1.6' }}>
+                        Tem a certeza de que deseja eliminar permanentemente a instituição <strong>{singleDeleteModal.inst?.name}</strong>?
+                    </p>
+                    <p style={{ color: 'var(--danger)', fontSize: '0.85rem', marginBottom: '1.5rem', background: 'rgba(239, 68, 68, 0.1)', padding: '0.75rem', borderRadius: '8px' }}>
+                        ⚠️ <strong>Atenção:</strong> Esta ação removerá a instituição, as suas subscrições e todos os utilizadores vinculados a ela. Esta ação não pode ser desfeita.
+                    </p>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                        <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setSingleDeleteModal({ open: false, inst: null })}
+                            disabled={deletingInst}
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="btn-danger"
+                            onClick={handleConfirmSingleDeleteInst}
+                            disabled={deletingInst}
+                        >
+                            {deletingInst ? 'A eliminar...' : 'Confirmar Eliminação'}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Modal Confirmar Eliminação em Lote */}
+            <Modal
+                isOpen={batchDeleteModal}
+                onClose={() => !deletingInst && setBatchDeleteModal(false)}
+                title={`Eliminar ${selectedInstIds.length} Instituições em Lote`}
+                type="error"
+            >
+                <div style={{ color: 'var(--text-main)' }}>
+                    <p style={{ marginBottom: '0.75rem', lineHeight: '1.6' }}>
+                        Tem a certeza de que deseja eliminar permanentemente as <strong>{selectedInstIds.length} instituições</strong> selecionadas?
+                    </p>
+                    <div style={{ maxHeight: '180px', overflowY: 'auto', background: 'var(--bg-main)', border: '1px solid var(--border-light)', borderRadius: '8px', padding: '0.6rem 0.9rem', marginBottom: '1rem', fontSize: '0.85rem' }}>
+                        {institutionsSubs
+                            .filter(inst => selectedInstIds.includes(inst._id))
+                            .map(inst => (
+                                <div key={inst._id} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.35rem 0', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                                    <strong>{inst.name}</strong>
+                                    <span style={{ color: 'var(--text-muted)' }}>{inst.email || inst.nuit}</span>
+                                </div>
+                            ))
+                        }
+                    </div>
+                    <p style={{ color: 'var(--danger)', fontSize: '0.85rem', marginBottom: '1.5rem', background: 'rgba(239, 68, 68, 0.1)', padding: '0.75rem', borderRadius: '8px' }}>
+                        ⚠️ <strong>Aviso Irreversível:</strong> Todas as instituições marcadas e os seus respetivos utilizadores/operadores serão eliminados permanentemente da base de dados.
+                    </p>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                        <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setBatchDeleteModal(false)}
+                            disabled={deletingInst}
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="btn-danger"
+                            onClick={handleConfirmBatchDeleteInst}
+                            disabled={deletingInst}
+                        >
+                            {deletingInst ? 'A eliminar em lote...' : `Eliminar ${selectedInstIds.length} Selecionados`}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Modal Confirmar Reset de Palavra-passe (Individual ou em Lote) */}
+            <Modal
+                isOpen={resetPasswordModal.open}
+                onClose={() => !resettingPassword && setResetPasswordModal({ open: false, inst: null, isBatch: false })}
+                title={resetPasswordModal.isBatch ? `Resetar Senhas de ${selectedInstIds.length} Instituições` : 'Resetar Palavra-passe da Instituição'}
+                type="warning"
+            >
+                <div style={{ color: 'var(--text-main)' }}>
+                    {resetPasswordModal.isBatch ? (
+                        <>
+                            <p style={{ marginBottom: '0.75rem', lineHeight: '1.6' }}>
+                                Deseja redefinir a palavra-passe dos proprietários de <strong>{selectedInstIds.length} instituições selecionadas</strong> para a senha padrão <strong>"Password123"</strong>?
+                            </p>
+                            <div style={{ maxHeight: '180px', overflowY: 'auto', background: 'var(--bg-main)', border: '1px solid var(--border-light)', borderRadius: '8px', padding: '0.6rem 0.9rem', marginBottom: '1rem', fontSize: '0.85rem' }}>
+                                {institutionsSubs
+                                    .filter(inst => selectedInstIds.includes(inst._id))
+                                    .map(inst => (
+                                        <div key={inst._id} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.35rem 0', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                                            <strong>{inst.name}</strong>
+                                            <span style={{ color: 'var(--text-muted)' }}>{inst.email || inst.nuit}</span>
+                                        </div>
+                                    ))
+                                }
+                            </div>
+                        </>
+                    ) : (
+                        <p style={{ marginBottom: '1rem', lineHeight: '1.6' }}>
+                            Tem a certeza de que deseja redefinir a palavra-passe do proprietário da instituição <strong>{resetPasswordModal.inst?.name}</strong> ({resetPasswordModal.inst?.email}) para o padrão <strong>"Password123"</strong>?
+                        </p>
+                    )}
+
+                    <div style={{ background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', padding: '0.85rem', marginBottom: '1.5rem', fontSize: '0.86rem', color: 'var(--text-main)', lineHeight: '1.5' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, color: '#f59e0b', marginBottom: '0.35rem' }}>
+                            <FiKey size={15} /> Senha Provisória: <code style={{ background: 'rgba(0,0,0,0.25)', padding: '2px 6px', borderRadius: '4px', color: '#fbbf24' }}>Password123</code>
+                        </div>
+                        <span>
+                            Ao aceder pela primeira vez com esta senha, o utilizador será <strong>obrigatoriamente direcionado</strong> para definir uma nova senha pessoal e confirmá-la antes de poder aceder ao sistema.
+                        </span>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                        <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setResetPasswordModal({ open: false, inst: null, isBatch: false })}
+                            disabled={resettingPassword}
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            style={{ background: '#f59e0b', borderColor: '#f59e0b', color: '#000', fontWeight: 700 }}
+                            onClick={handleConfirmResetPassword}
+                            disabled={resettingPassword}
+                        >
+                            {resettingPassword ? 'A redefinir...' : (resetPasswordModal.isBatch ? `Confirmar Reset (${selectedInstIds.length})` : 'Confirmar Reset de Senha')}
+                        </button>
+                    </div>
+                </div>
             </Modal>
         </Layout>
     );

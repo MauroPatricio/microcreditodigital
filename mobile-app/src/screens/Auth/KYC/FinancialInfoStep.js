@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, Text, Switch, TouchableOpacity } from 'react-native';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
 import { DollarSign, Percent, TrendingDown } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 
 export default function FinancialInfoStep({ formData, updateData }) {
   const { colors, isDarkMode } = useTheme();

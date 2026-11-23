@@ -243,11 +243,18 @@ class ContractService {
 
         if (!credit) throw new Error('Crédito não encontrado');
 
-        const template = credit.institution ? await ContractTemplate.findOne({
+        let template = credit.institution ? await ContractTemplate.findOne({
             institution: credit.institution._id,
             name: templateName,
             isActive: true
         }) : null;
+
+        if (!template && credit.institution) {
+            template = await ContractTemplate.findOne({
+                institution: credit.institution._id,
+                isActive: true
+            });
+        }
 
         const doc = new PDFDocument({ margin: 50 });
         const buffers = [];
@@ -269,7 +276,7 @@ class ContractService {
 
             doc.fontSize(18).text(template?.title || 'CONTRATO DE MÚTUO', { align: 'center' });
             doc.moveDown();
-            doc.fontSize(10).text(`Contrato Nº: ${credit._id.toString().toUpperCase()}`, { align: 'right' });
+            doc.fontSize(10).text(`Contrato / Processo Nº: ${credit.loanNumber || credit._id.toString().toUpperCase()}`, { align: 'right' });
             doc.text(`Data: ${new Date().toLocaleDateString('pt-MZ')}`, { align: 'right' });
             doc.moveDown();
             doc.fontSize(10).text(content, { align: 'justify' });
@@ -302,21 +309,30 @@ class ContractService {
 
     parseTemplate(content, credit) {
         let parsed = content;
+        const principalAmount = credit.approvedAmount || credit.amount || 0;
+        const totalPayable = credit.totalPayable || ((credit.monthlyPayment || 0) * (credit.term || 0)) || principalAmount;
+        const installmentAmount = credit.monthlyPayment || (totalPayable && credit.term ? totalPayable / credit.term : 0);
+        const startDateStr = new Date(credit.startDate || credit.createdAt || Date.now()).toLocaleDateString('pt-MZ');
+        const endDateStr = credit.endDate
+            ? new Date(credit.endDate).toLocaleDateString('pt-MZ')
+            : new Date(new Date().setMonth(new Date().getMonth() + (credit.term || 1))).toLocaleDateString('pt-MZ');
+
         const tags = {
+            '{{loan_number}}': credit.loanNumber || credit._id.toString().toUpperCase(),
             '{{client_name}}': credit.client?.name || '',
             '{{client_id}}': credit.client?.identityDocument || '',
             '{{client_nuit}}': credit.client?.nuit || credit.client?.identityDocument || '',
             '{{client_email}}': credit.client?.email || '',
             '{{client_phone}}': credit.client?.phone || '',
             '{{client_address}}': this.formatAddress(credit.client?.address),
-            '{{amount}}': this.formatCurrency(credit.approvedAmount),
-            '{{total_amount}}': this.formatCurrency((credit.monthlyPayment || 0) * (credit.term || 0)),
-            '{{interest_rate}}': `${credit.interestRate}%`,
-            '{{term}}': `${credit.term} meses`,
-            '{{monthly_payment}}': this.formatCurrency(credit.monthlyPayment),
+            '{{amount}}': this.formatCurrency(principalAmount),
+            '{{total_amount}}': this.formatCurrency(totalPayable),
+            '{{interest_rate}}': `${credit.interestRate || 0}%`,
+            '{{term}}': `${credit.term || 0} meses`,
+            '{{monthly_payment}}': this.formatCurrency(installmentAmount),
             '{{loan_purpose}}': credit.purpose || 'Não especificado',
-            '{{start_date}}': new Date().toLocaleDateString('pt-MZ'),
-            '{{end_date}}': new Date(new Date().setMonth(new Date().getMonth() + (credit.term || 1))).toLocaleDateString('pt-MZ'),
+            '{{start_date}}': startDateStr,
+            '{{end_date}}': endDateStr,
             '{{institution_name}}': credit.institution?.name || '',
             '{{institution_nuit}}': credit.institution?.nuit || '',
             '{{institution_logo}}': credit.institution?.logo || ''
@@ -328,8 +344,40 @@ class ContractService {
     }
 
     getDefaultContent(credit) {
-        return `Pelo presente instrumento particular de Mútuo, a instituição ${credit.institution?.name || 'A Instituição'}, ` +
-            `com sede em ${credit.institution?.settings?.address || 'Moçambique'}, e de outro lado ${credit.client?.name || 'O Cliente'} (MUTUÁRIO)...`;
+        const periodicityLabels = {
+            daily: 'Diária',
+            weekly: 'Semanal',
+            biweekly: 'Quinzenal',
+            monthly: 'Mensal'
+        };
+        const principalAmount = credit.approvedAmount || credit.amount || 0;
+        const totalPayable = credit.totalPayable || ((credit.monthlyPayment || 0) * (credit.term || 0)) || principalAmount;
+        const installmentAmount = credit.monthlyPayment || (totalPayable && credit.term ? totalPayable / credit.term : 0);
+        const startDateStr = new Date(credit.startDate || credit.createdAt || Date.now()).toLocaleDateString('pt-MZ');
+        const endDateStr = credit.endDate
+            ? new Date(credit.endDate).toLocaleDateString('pt-MZ')
+            : new Date(new Date().setMonth(new Date().getMonth() + (credit.term || 1))).toLocaleDateString('pt-MZ');
+        const periodicityText = periodicityLabels[credit.periodicity] || 'Mensal';
+
+        return (
+            `CONTRATO PARTICULAR DE MÚTUO E MICROCRÉDITO\n\n` +
+            `1. IDENTIFICAÇÃO DAS PARTES\n` +
+            `MUTUANTE: ${credit.institution?.name || 'A Instituição'}, NUIT ${credit.institution?.nuit || 'N/D'}, com sede em ${this.formatAddress(credit.institution?.address)}.\n` +
+            `MUTUÁRIO: ${credit.client?.name || 'O Cliente'}, portador do BI/Documento n.º ${credit.client?.identityDocument || 'N/D'}, NUIT ${credit.client?.nuit || 'N/D'}, contacto telefónico ${credit.client?.phone || 'N/D'}, residente em ${this.formatAddress(credit.client?.address)}.\n\n` +
+            `2. OBJECTO E CONDIÇÕES FINANCEIRAS\n` +
+            `Referência do Processo: ${credit.loanNumber || credit._id.toString().toUpperCase()}\n` +
+            `Finalidade Declarada: ${credit.purpose || 'Não especificada'}\n` +
+            `Montante Principal do Crédito: ${this.formatCurrency(principalAmount)}\n` +
+            `Taxa de Juros Aplicável: ${credit.interestRate || 0}% (${periodicityText})\n` +
+            `Prazo e Prestações: ${credit.term || 1} prestações de periodicidade ${periodicityText.toLowerCase()}, no valor estimado de ${this.formatCurrency(installmentAmount)} cada\n` +
+            `Montante Total a Reembolsar: ${this.formatCurrency(totalPayable)}\n` +
+            `Data de Início / Referência: ${startDateStr} | Data Prevista de Liquidação: ${endDateStr}\n\n` +
+            `3. REEMBOLSO, MORA E DISPOSIÇÕES GERAIS\n` +
+            `a) O MUTUÁRIO compromete-se a reembolsar pontualmente o capital e os respectivos juros nas datas de vencimento acordadas no plano de amortização.\n` +
+            `b) Em caso de atraso no pagamento de qualquer prestação, incidirão encargos e juros de mora conforme as políticas vigentes da instituição mutuante e a legislação aplicável na República de Moçambique.\n` +
+            `c) O presente contrato constitui título executivo nos termos da lei, podendo o MUTUÁRIO solicitar esclarecimentos ou liquidação antecipada junto da instituição.\n\n` +
+            `Por estarem de pleno acordo com todas as cláusulas acima descritas, as partes assinam o presente instrumento.`
+        );
     }
 
     formatAddress(address) {

@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'fs';
+import path from 'path';
 import Contract from '../models/Contract.js';
 import Credit from '../models/Credit.js';
 import contractService from '../services/contractService.js';
@@ -11,7 +13,7 @@ router.use(protect, requireFeature('contracts'));
 // @route   POST /api/contracts/generate/:creditId
 // @desc    Gerar contrato PDF para um crédito
 // @access  Private (Manager/Owner/Admin)
-router.post('/generate/:creditId', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor'), async (req, res) => {
+router.post('/generate/:creditId', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'approver'), async (req, res) => {
     try {
         const credit = await Credit.findById(req.params.creditId);
 
@@ -19,6 +21,13 @@ router.post('/generate/:creditId', protect, authorize('manager', 'owner', 'super
             return res.status(404).json({
                 success: false,
                 message: 'Crédito não encontrado'
+            });
+        }
+
+        if (req.institutionId && req.user.role !== 'super_admin' && credit.institution?.toString() !== req.institutionId.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Acesso negado a este crédito'
             });
         }
 
@@ -46,6 +55,14 @@ router.post('/generate/:creditId', protect, authorize('manager', 'owner', 'super
                 status: 'draft'
             });
         }
+
+        credit.signedContractUrl = fileUrl;
+        if (credit.contractStatus !== 'signed') {
+            credit.contractStatus = 'draft';
+        }
+        await credit.save();
+
+        await contract.populate('client', 'name email phone identityDocument');
 
         res.status(201).json({
             success: true,
@@ -123,13 +140,64 @@ router.post('/:id/send-for-signature', protect, authorize('manager', 'owner', 's
 // @access  Private
 router.get('/credit/:creditId', protect, async (req, res) => {
     try {
-        const contract = await Contract.findOne({ credit: req.params.creditId });
+        const credit = await Credit.findById(req.params.creditId);
+
+        if (!credit) {
+            return res.status(404).json({
+                success: false,
+                message: 'Crédito não encontrado'
+            });
+        }
+
+        if (req.institutionId && req.user.role !== 'super_admin' && credit.institution?.toString() !== req.institutionId.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Acesso negado a este crédito'
+            });
+        }
+
+        let contract = await Contract.findOne({ credit: req.params.creditId })
+            .populate('client', 'name email phone identityDocument');
+
+        if (!contract && credit.signedContractUrl) {
+            const statusMap = {
+                draft: 'draft',
+                pending_signature: 'pending_signature',
+                signed: 'signed',
+                rejected: 'canceled'
+            };
+            contract = await Contract.create({
+                credit: credit._id,
+                institution: credit.institution,
+                client: credit.client,
+                contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+                fileUrl: credit.signedContractUrl,
+                status: statusMap[credit.contractStatus] || 'draft',
+                signedAt: credit.signatureData?.timestamp
+            });
+            await contract.populate('client', 'name email phone identityDocument');
+        }
 
         if (!contract) {
             return res.status(404).json({
                 success: false,
                 message: 'Contrato não encontrado para este crédito'
             });
+        }
+
+        // Verificar se ficheiro PDF local existe no disco; se não existir, regenerar automaticamente
+        if (contract.fileUrl && contract.fileUrl.startsWith('/uploads/contracts/')) {
+            const cleanRelative = contract.fileUrl.replace(/^\//, '');
+            const localPath = path.join(process.cwd(), cleanRelative);
+            if (!fs.existsSync(localPath)) {
+                const pdfBuffer = await contractService.generateContractPDF(credit._id);
+                const fileName = `contract-${credit._id}-${Date.now()}.pdf`;
+                const newFileUrl = await contractService.uploadToLocal(pdfBuffer, fileName);
+                contract.fileUrl = newFileUrl;
+                await contract.save();
+                credit.signedContractUrl = newFileUrl;
+                await credit.save();
+            }
         }
 
         res.json({
@@ -177,6 +245,7 @@ router.post('/:id/agent-sign', protect, authorize('manager', 'owner', 'super_adm
         // Update Credit status
         const credit = await Credit.findById(contract.credit);
         if (credit) {
+            credit.signedContractUrl = fileUrl;
             credit.contractStatus = 'signed';
             credit.signatureData = {
                 timestamp: new Date(),
@@ -185,6 +254,8 @@ router.post('/:id/agent-sign', protect, authorize('manager', 'owner', 'super_adm
             };
             await credit.save();
         }
+
+        await contract.populate('client', 'name email phone identityDocument');
 
         res.json({
             success: true,

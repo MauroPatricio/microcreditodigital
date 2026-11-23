@@ -128,6 +128,21 @@ const ClientOnboarding = () => {
     };
 
     const handleSubmit = async () => {
+        for (let s = 1; s <= 5; s++) {
+            const error = validateStep(s);
+            if (error) {
+                const stepTitle = steps.find(st => st.id === s)?.title || `Passo ${s}`;
+                setCurrentStep(s);
+                setModal({
+                    isOpen: true,
+                    title: `Campos Obrigatórios (${stepTitle})`,
+                    message: error,
+                    type: 'error'
+                });
+                return;
+            }
+        }
+
         setLoading(true);
         try {
             const res = await api.post('/clients', formData);
@@ -175,7 +190,7 @@ const ClientOnboarding = () => {
                                 <input type="text" name="nuit" value={formData.nuit} onChange={handleChange} placeholder="1XXXXXXXX" />
                             </div>
                             <div className="form-group">
-                                <label>Data de Nascimento</label>
+                                <label>Data de Aniversário</label>
                                 <div className="date-input-wrapper" data-date={formatDateDisplay(formData.dateOfBirth)}>
                                     <input
                                         type="date"
@@ -351,26 +366,66 @@ const ClientOnboarding = () => {
                     <p style={{ color: 'var(--text-muted)' }}>Siga os passos para cadastrar um novo cliente com validação inteligente.</p>
                 </header>
 
-                {/* Step Progress Bar */}
+                {/* Step Progress Bar (Abas Intercaláveis) */}
                 <div style={{ overflowX: 'auto', paddingBottom: '1rem', margin: '0 -1rem 3rem', padding: '0 1rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', position: 'relative', minWidth: '600px' }}>
                         <div style={{ position: 'absolute', top: '24px', left: '5%', right: '5%', height: '2px', background: 'var(--bg-main)', zIndex: 0 }}>
-                            <div style={{ width: `${((currentStep - 1) / 5) * 100}%`, height: '100%', background: 'var(--accent)', transition: '0.3s' }}></div>
+                            <div style={{ width: `${((currentStep - 1) / 5) * 100}%`, height: '100%', background: 'var(--blue-highlight)', transition: '0.3s' }}></div>
                         </div>
-                        {steps.map(step => (
-                            <div key={step.id} style={{ zIndex: 1, textAlign: 'center', width: '60px' }}>
-                                <div className={`step-circle ${currentStep >= step.id ? 'active' : ''}`} style={{
-                                    width: '48px', height: '48px', borderRadius: '50%', margin: '0 auto 0.75rem',
-                                    background: currentStep >= step.id ? 'var(--accent)' : 'var(--bg-card)',
-                                    border: currentStep >= step.id ? 'none' : '2px solid rgba(255,255,255,0.05)',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    transition: '0.3s', color: currentStep >= step.id ? 'var(--text-heading)' : 'var(--text-muted)'
-                                }}>
-                                    {currentStep > step.id ? <FiCheckCircle /> : step.icon}
-                                </div>
-                                <span style={{ fontSize: '0.75rem', fontWeight: 600, color: currentStep >= step.id ? 'var(--text-heading)' : 'var(--text-muted)' }}>{step.title}</span>
-                            </div>
-                        ))}
+                        {steps.map(step => {
+                            const isActive = currentStep === step.id;
+                            const isCompletedValid = !isActive && step.id < 6 && step.id !== 3 && validateStep(step.id) === null;
+                            return (
+                                <button
+                                    key={step.id}
+                                    type="button"
+                                    className="step-tab-btn"
+                                    onClick={() => setCurrentStep(step.id)}
+                                    title={`Ir para ${step.title}`}
+                                    style={{
+                                        zIndex: 1,
+                                        textAlign: 'center',
+                                        minWidth: '76px',
+                                        background: 'none',
+                                        border: 'none',
+                                        padding: 0,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    <div
+                                        className={`step-circle ${isActive ? 'active' : ''}`}
+                                        style={{
+                                            width: '48px',
+                                            height: '48px',
+                                            borderRadius: '50%',
+                                            margin: '0 auto 0.75rem',
+                                            background: isActive
+                                                ? '#0284c7'
+                                                : (isCompletedValid ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-card)'),
+                                            border: isActive
+                                                ? '2px solid var(--blue-highlight)'
+                                                : (isCompletedValid ? '1.5px solid #10b981' : '1.5px solid var(--border-light)'),
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            transition: '0.25s',
+                                            color: isActive ? '#ffffff' : (isCompletedValid ? '#10b981' : 'var(--text-muted)')
+                                        }}
+                                    >
+                                        {isCompletedValid ? <FiCheckCircle /> : step.icon}
+                                    </div>
+                                    <span
+                                        style={{
+                                            fontSize: '0.75rem',
+                                            fontWeight: isActive ? 800 : (isCompletedValid ? 700 : 600),
+                                            color: isActive ? 'var(--blue-highlight)' : (isCompletedValid ? 'var(--text-main)' : 'var(--text-muted)')
+                                        }}
+                                    >
+                                        {step.title}
+                                    </span>
+                                </button>
+                            );
+                        })}
                     </div>
                 </div>
 
@@ -440,11 +495,19 @@ const ClientOnboarding = () => {
                     margin-bottom: 2.5rem;
                     letter-spacing: -0.5px;
                 }
+                .step-tab-btn {
+                    outline: none;
+                    transition: opacity 0.2s;
+                }
+                .step-tab-btn:hover .step-circle {
+                    transform: translateY(-2px);
+                    border-color: var(--blue-highlight) !important;
+                }
                 .step-circle {
                     box-shadow: 0 4px 12px rgba(0,0,0,0.2);
                 }
                 .step-circle.active {
-                    box-shadow: 0 0 20px rgba(59, 130, 246, 0.4);
+                    box-shadow: 0 0 20px rgba(56, 189, 248, 0.35);
                 }
                 .fadeIn {
                     animation: fadeIn 0.5s cubic-bezier(0.4, 0, 0.2, 1);

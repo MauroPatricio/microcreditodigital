@@ -3,15 +3,15 @@ import React, { createContext, useState, useEffect, useContext } from 'react';
 const ThemeContext = createContext();
 
 export const ThemeProvider = ({ children }) => {
-    // Tema padrão 'light' inspirado no DDJ Law (canvas #f1f5f9, sidebar #0f172a, accent #0284c7)
+    // Tema padrão 'dark' (Azul Escuro / Midnight #0b1120) como solicitado pelo usuário
     const [theme, setTheme] = useState(() => {
-        const storedTheme = localStorage.getItem('theme_v2');
-        return storedTheme ? storedTheme : 'light';
+        const storedTheme = localStorage.getItem('microcredito_theme') || localStorage.getItem('credismart_theme');
+        return storedTheme ? storedTheme : 'dark';
     });
 
     useEffect(() => {
         document.documentElement.setAttribute('data-theme', theme);
-        localStorage.setItem('theme_v2', theme);
+        localStorage.setItem('microcredito_theme', theme);
     }, [theme]);
 
     const toggleTheme = () => {

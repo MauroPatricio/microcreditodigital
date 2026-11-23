@@ -163,6 +163,43 @@ const userSchema = new mongoose.Schema({
         }]
     },
 
+    creditLimit: {
+        current: { type: Number, default: 0 }, // 0 = default para newClientLimit da instituição
+        tier: {
+            type: String,
+            enum: ['level_1', 'level_2', 'level_3'],
+            default: 'level_1'
+        },
+        tierLabel: { type: String, default: 'Nível 1 — Novo Cliente' },
+        lastEvaluatedAt: { type: Date, default: Date.now },
+        nextEligibilityDate: { type: Date },
+        proposedLimit: { type: Number, default: null },
+        proposalStatus: {
+            type: String,
+            enum: ['none', 'proposed', 'approved', 'rejected'],
+            default: 'none'
+        },
+        proposalRationale: { type: String, default: null },
+        increaseSuspended: { type: Boolean, default: false },
+        suspensionReason: { type: String, default: null },
+        totalPaidCreditsCount: { type: Number, default: 0 },
+        onTimePaymentRate: { type: Number, default: 100 },
+        delinquencyHistoryCount: { type: Number, default: 0 },
+        history: [{
+            previousLimit: Number,
+            newLimit: Number,
+            tier: String,
+            action: {
+                type: String,
+                enum: ['initial', 'auto_increase', 'manual_adjustment', 'proposal_approved', 'proposal_rejected', 'suspended', 're_evaluated']
+            },
+            changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            changedByName: String,
+            rationale: String,
+            date: { type: Date, default: Date.now }
+        }]
+    },
+
     isVerified: {
         type: Boolean,
         default: false
@@ -210,6 +247,10 @@ const userSchema = new mongoose.Schema({
         default: null
     },
     isTwoFactorEnabled: {
+        type: Boolean,
+        default: false
+    },
+    mustChangePassword: {
         type: Boolean,
         default: false
     }

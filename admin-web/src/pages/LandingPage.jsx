@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import api from '../api';
 import { useTheme } from '../context/ThemeContext';
 import {
   FiArrowRight,
@@ -62,6 +63,74 @@ export default function LandingPage() {
     setOpenFaq(openFaq === index ? null : index);
   };
 
+  // Pacotes definidos pelo Superadmin
+  const [landingPackages, setLandingPackages] = useState([
+    {
+      name: 'Starter',
+      slug: 'starter',
+      description: 'Ideal para microcréditos em início de actividade com operação essencial.',
+      price: 1700,
+      currency: 'MT',
+      isFeatured: false,
+      limits: { maxUsers: 1, maxClients: 10, maxActiveLoans: 100 },
+      features: ['dashboard', 'clients', 'loans', 'payments', 'contracts', 'documents']
+    },
+    {
+      name: 'Standard',
+      slug: 'standard',
+      description: 'Gestão completa web com fluxos de caixa, contratos, relatórios BdM e RBAC.',
+      price: 3200,
+      currency: 'MT',
+      isFeatured: false,
+      limits: { maxUsers: 3, maxClients: 100, maxActiveLoans: 1000 },
+      features: ['dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents', 'reports', 'commissions', 'communication', 'audit', 'rbac']
+    },
+    {
+      name: 'Premium',
+      slug: 'premium',
+      description: 'Suite completa com App Mobile, WhatsApp automático, SMS e Multi-Instituição.',
+      price: 5000,
+      currency: 'MT',
+      isFeatured: true,
+      limits: { maxUsers: 0, maxClients: 0, maxActiveLoans: 0 },
+      features: ['dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents', 'reports', 'commissions', 'communication', 'whatsapp', 'sms', 'audit', 'rbac', 'mobile_app', 'multi_institution']
+    }
+  ]);
+
+  const featureNamesMap = {
+    dashboard: 'Painel Principal & Métricas',
+    clients: 'Gestão de Clientes & KYC',
+    loans: 'Empréstimos & Simulação',
+    payments: 'Cobranças & Recibos PDF',
+    cashflow: 'Fluxo de Caixa & Tesouraria',
+    contracts: 'Contratos com Assinatura Digital',
+    documents: 'Validação Documental',
+    reports: 'Relatórios BdM & Mensal',
+    commissions: 'Comissões de Agentes',
+    communication: 'Central de Notificações',
+    whatsapp: 'Lembretes WhatsApp Automáticos',
+    sms: 'Notificações SMS',
+    audit: 'Auditoria & Logs de Segurança',
+    rbac: 'Perfis & Permissões RBAC',
+    mobile_app: 'Aplicação Mobile Android',
+    multi_institution: 'Multi-Instituição & Filiais',
+    marketing: 'Gestão de Campanhas'
+  };
+
+  useEffect(() => {
+    const loadPackages = async () => {
+      try {
+        const res = await api.get('/subscriptions/public-packages');
+        if (res.data.success && res.data.data && res.data.data.length > 0) {
+          setLandingPackages(res.data.data);
+        }
+      } catch (err) {
+        console.warn('Usando pacotes locais de demonstração');
+      }
+    };
+    loadPackages();
+  }, []);
+
   // Modals
   const [showAppModal, setShowAppModal] = useState(false);
   const [showDemoModal, setShowDemoModal] = useState(false);
@@ -102,10 +171,10 @@ export default function LandingPage() {
         <div className="navbar-inner">
           <Link to="/" className="landing-brand">
             <div className="brand-icon-wrapper">
-              <FiZap />
+              <span className="brand-letter-icon">M</span>
             </div>
             <span className="brand-text">
-              CrediSmart<span style={{ color: '#3b82f6' }}>+</span>
+              Microcrédito<span style={{ color: 'var(--primary)', marginLeft: '4px' }}>Digital</span>
             </span>
             <span className="brand-badge">MOÇAMBIQUE</span>
           </Link>
@@ -113,7 +182,6 @@ export default function LandingPage() {
           <ul className={`nav-menu ${mobileMenuOpen ? 'active' : ''}`}>
             <li><a href="#simulador" className="nav-link">Simulador</a></li>
             <li><a href="#como-funciona" className="nav-link">Como Funciona</a></li>
-            <li><a href="#instituicoes" className="nav-link">Para Instituições</a></li>
             <li><a href="#planos" className="nav-link">Planos</a></li>
             <li><a href="#faq" className="nav-link">FAQ</a></li>
           </ul>
@@ -227,9 +295,9 @@ export default function LandingPage() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.03)', padding: '0.6rem 1rem', borderRadius: '10px' }}>
-                <span><FiCreditCard style={{ marginRight: '6px', color: '#38bdf8' }} /> Canal Desembolso:</span>
-                <span style={{ fontWeight: 700, color: 'var(--text-heading)' }}>M-Pesa Automático</span>
+              <div className="preview-disbursement-row">
+                <span><FiCreditCard className="preview-disbursement-icon" /> Canal Desembolso:</span>
+                <span className="preview-disbursement-val">M-Pesa Automático</span>
               </div>
             </div>
 
@@ -239,10 +307,10 @@ export default function LandingPage() {
                 <FiBell />
               </div>
               <div>
-                <div style={{ fontWeight: 700, fontSize: '0.85rem', color: 'var(--text-heading)' }}>
+                <div className="floating-notif-title">
                   Pagamento Recebido!
                 </div>
-                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                <div className="floating-notif-sub">
                   4.850 MT via e-Mola · Contrato #9812
                 </div>
               </div>
@@ -504,6 +572,94 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* PLANOS & PACOTES OFICIAIS */}
+      <section id="planos" className="section-wrapper">
+        <div className="section-header">
+          <span className="section-badge">Planos & Subscrições</span>
+          <h2 className="section-title">Escolha o Pacote Ideal para a Sua Instituição</h2>
+          <p className="section-subtitle">
+            Planos customizados e mantidos pelo Super Administrador da Microcrédito Digital. Selecione um pacote para abrir a página detalhada com todas as especificações e limites.
+          </p>
+        </div>
+
+        <div className="landing-plans-grid">
+          {landingPackages.map((pkg) => (
+            <div
+              key={pkg.slug}
+              className={`landing-plan-card ${pkg.isFeatured ? 'featured' : ''}`}
+            >
+              {pkg.isFeatured && (
+                <div className="landing-plan-badge-top">Recomendado</div>
+              )}
+              <div className="landing-plan-header">
+                <h3 className="landing-plan-name">{pkg.name}</h3>
+                <p className="landing-plan-desc">{pkg.description || 'Pacote parametrizado para microcrédito digital.'}</p>
+                <div className="landing-plan-price-wrap">
+                  <span className="landing-plan-price">
+                    {Number(pkg.price).toLocaleString()}
+                  </span>
+                  <span className="landing-plan-currency"> {pkg.currency || 'MT'} / mês</span>
+                </div>
+              </div>
+
+              <div className="landing-plan-limits">
+                <div className="landing-limit-row">
+                  <FiUsers className="limit-icon" />
+                  <span>
+                    <strong>Utilizadores:</strong> {pkg.limits?.maxUsers === 0 ? 'Ilimitados' : `Até ${pkg.limits?.maxUsers}`}
+                  </span>
+                </div>
+                <div className="landing-limit-row">
+                  <FiFileText className="limit-icon" />
+                  <span>
+                    <strong>Clientes na Carteira:</strong> {pkg.limits?.maxClients === 0 ? 'Ilimitados' : `Até ${pkg.limits?.maxClients}`}
+                  </span>
+                </div>
+                <div className="landing-limit-row">
+                  <FiCreditCard className="limit-icon" />
+                  <span>
+                    <strong>Contratos Ativos:</strong> {pkg.limits?.maxActiveLoans === 0 ? 'Ilimitados' : `Até ${pkg.limits?.maxActiveLoans}`}
+                  </span>
+                </div>
+              </div>
+
+              <ul className="landing-plan-features">
+                {pkg.features?.slice(0, 5).map((fCode) => (
+                  <li key={fCode}>
+                    <FiCheck className="feature-check" />
+                    <span>{featureNamesMap[fCode] || fCode}</span>
+                  </li>
+                ))}
+                {pkg.features?.length > 5 && (
+                  <li className="feature-more">
+                    + {pkg.features.length - 5} outras funcionalidades incluídas
+                  </li>
+                )}
+              </ul>
+
+              <div style={{ marginTop: 'auto', paddingTop: '1.5rem' }}>
+                <Link
+                  to={`/planos?pacote=${pkg.slug}`}
+                  className={`btn-plan-select ${pkg.isFeatured ? 'btn-primary-gradient' : 'btn-secondary-outline'}`}
+                >
+                  Ver Detalhes do Pacote <FiArrowRight />
+                </Link>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="landing-plans-callout">
+          <div>
+            <h4>Pretende ver a matriz comparativa completa com todas as permissões e parâmetros do Superadmin?</h4>
+            <p>Consulte todos os limites operacionais, ferramentas regulamentares e contas de liquidação na nova página de detalhes.</p>
+          </div>
+          <Link to="/planos" className="btn-primary-gradient" style={{ whiteSpace: 'nowrap' }}>
+            Explorar Todos os Pacotes <FiArrowRight />
+          </Link>
+        </div>
+      </section>
+
       {/* FAQ SECTION */}
       <section id="faq" className="section-wrapper">
         <div className="section-header">
@@ -517,7 +673,7 @@ export default function LandingPage() {
         <div className="faq-list">
           {[
             {
-              q: "Quanto tempo demora a ativação do CrediSmart+ para a minha instituição?",
+              q: "Quanto tempo demora a ativação do Microcrédito Digital para a minha instituição?",
               a: "A ativação do painel web pode ser feita no próprio dia. Para soluções personalizadas, o processo de homologação e configuração de marca demora entre 3 a 7 dias úteis."
             },
             {
@@ -578,10 +734,10 @@ export default function LandingPage() {
           <div>
             <Link to="/" className="landing-brand" style={{ marginBottom: '1rem', display: 'inline-flex' }}>
               <div className="brand-icon-wrapper">
-                <FiZap />
+                <span className="brand-letter-icon">M</span>
               </div>
               <span className="brand-text">
-                CrediSmart<span style={{ color: '#3b82f6' }}>+</span>
+                Microcrédito<span style={{ color: '#3b82f6', marginLeft: '4px' }}>Digital</span>
               </span>
             </Link>
             <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', lineHeight: '1.6', maxWidth: '320px' }}>
@@ -594,8 +750,8 @@ export default function LandingPage() {
             <ul className="footer-links">
               <li><a href="#simulador" className="footer-link">Simulador de Crédito</a></li>
               <li><a href="#como-funciona" className="footer-link">Como Funciona</a></li>
-              <li><a href="#instituicoes" className="footer-link">Para Instituições</a></li>
-              <li><a href="#planos" className="footer-link">Planos de Subscrição</a></li>
+              <li><Link to="/planos" className="footer-link">Planos de Subscrição</Link></li>
+              <li><a href="#faq" className="footer-link">Perguntas Frequentes</a></li>
             </ul>
           </div>
 
@@ -605,6 +761,7 @@ export default function LandingPage() {
               <li><Link to="/login" className="footer-link">Entrar no Painel</Link></li>
               <li><Link to="/register-owner" className="footer-link">Registar Instituição</Link></li>
               <li><Link to="/privacy" className="footer-link">Política de Privacidade</Link></li>
+              <li><Link to="/terms" className="footer-link">Termos e Condições</Link></li>
               <li><a href="#faq" className="footer-link">Perguntas Frequentes</a></li>
             </ul>
           </div>
@@ -626,11 +783,10 @@ export default function LandingPage() {
         </div>
 
         <div className="footer-bottom">
-          <div>© {new Date().getFullYear()} CrediSmart+ / Microcrédito Digital. Todos os direitos reservados.</div>
+          <div>© {new Date().getFullYear()} Microcrédito Digital Moçambique. Todos os direitos reservados.</div>
           <div style={{ display: 'flex', gap: '1.5rem' }}>
             <Link to="/privacy" className="footer-link">Privacidade</Link>
-            <a href="#" className="footer-link">Termos de Serviço</a>
-            <a href="#" className="footer-link">Segurança</a>
+            <Link to="/terms" className="footer-link">Termos e Condições</Link>
           </div>
         </div>
       </footer>
@@ -650,7 +806,7 @@ export default function LandingPage() {
             <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-light)', padding: '1.5rem', borderRadius: '16px', textCenter: 'center', marginBottom: '1.5rem' }}>
               <div style={{ fontSize: '3rem', color: '#3b82f6', marginBottom: '0.5rem' }}>📱</div>
               <div style={{ fontWeight: 700, color: 'var(--text-heading)', marginBottom: '0.25rem' }}>
-                CrediSmart+ Mobile APK
+                Microcrédito Digital Mobile APK
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                 Versão 2.4.0 · M-Pesa

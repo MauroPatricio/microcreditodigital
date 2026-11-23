@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
     View,
     Text,
@@ -13,7 +13,8 @@ import {
     Modal,
     Image
 } from 'react-native';
-import { CreditCard, Smartphone, CheckCircle, AlertCircle, Shield, Camera, Trash2, Plus, X, Image as ImageIcon } from 'lucide-react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { CreditCard, Smartphone, CheckCircle, AlertCircle, Shield, Camera, Trash2, Plus, X, Image as ImageIcon, Clock } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { creditService } from '../../services';
 import api from '../../services/api';
@@ -21,12 +22,77 @@ import { useAuth } from '../../context/AuthContext';
 
 export default function RequestCreditScreen({ route, navigation }) {
     const { user } = useAuth();
-    const { amount, term, periodicity } = route.params || {};
+    const { amount, term, periodicity, totalPayable, interestRate, dueDate } = route.params || {};
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [disbursementMethod, setDisbursementMethod] = useState('mpesa');
     const [accountNumber, setAccountNumber] = useState(user?.phone || '');
     const [showSuccessModal, setShowSuccessModal] = useState(false);
+
+    // Prazo máximo de 21 dias no mobile
+    const effectiveTerm = Math.min(Number(term) || 15, 21);
+    const [calculatedTotalPayable, setCalculatedTotalPayable] = useState(totalPayable || null);
+
+    useEffect(() => {
+        if (!totalPayable && amount && term) {
+            api.post('/credits/simulate', {
+                amount: parseFloat(amount),
+                term: effectiveTerm,
+                periodicity: 'daily'
+            }).then(res => {
+                if (res.data?.success && res.data?.data?.totalPayable) {
+                    setCalculatedTotalPayable(res.data.data.totalPayable);
+                }
+            }).catch(err => {
+                console.log('Erro ao calcular total a pagar:', err);
+            });
+        }
+    }, [amount, term, totalPayable, effectiveTerm]);
+
+    const finalTotalPayable = totalPayable || calculatedTotalPayable || (parseFloat(amount) ? Math.round(parseFloat(amount) * 1.15) : 0);
+
+    // Datas de Solicitação e Data Final de Pagamento
+    const today = new Date();
+    const todayFormatted = today.toLocaleDateString('pt-MZ');
+    const calculatedDueDate = new Date();
+    calculatedDueDate.setDate(today.getDate() + effectiveTerm);
+    const dueDateFormatted = dueDate 
+        ? new Date(dueDate).toLocaleDateString('pt-MZ') 
+        : calculatedDueDate.toLocaleDateString('pt-MZ');
+
+    // Estado de validação / análise do cliente
+    const [userData, setUserData] = useState(user);
+    const [checkingStatus, setCheckingStatus] = useState(true);
+
+    const checkVerificationStatus = useCallback(async () => {
+        try {
+            setCheckingStatus(true);
+            const res = await api.get('/auth/me');
+            const currentUser = res.data?.data?.user || res.data?.user || res.data?.data;
+            if (currentUser) {
+                setUserData(currentUser);
+            }
+        } catch (e) {
+            console.error('Erro ao verificar status do utilizador:', e);
+        } finally {
+            setCheckingStatus(false);
+        }
+    }, []);
+
+    useFocusEffect(
+        useCallback(() => {
+            checkVerificationStatus();
+        }, [checkVerificationStatus])
+    );
+
+    const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+    const userDocs = userData?.documents || [];
+    const verifiedDocsCount = userDocs.filter(d => d && d.isVerified && REQUIRED_DOC_TYPES.includes(d.type)).length;
+    const allDocsVerified = verifiedDocsCount >= REQUIRED_DOC_TYPES.length;
+
+    // Cliente está validado se tiver isVerified true OU todos os documentos verificados
+    const isValidated = Boolean(userData?.isVerified || allDocsVerified);
+    const isPendingAnalysis = !isValidated;
 
     // Collateral / Garantia States
     const [includeCollateral, setIncludeCollateral] = useState(false);
@@ -122,6 +188,16 @@ export default function RequestCreditScreen({ route, navigation }) {
     const handleSubmit = async () => {
         setError(null);
 
+        if (isPendingAnalysis) {
+            setError('A sua documentação e perfil ainda se encontram em análise pela instituição. Aguarde a validação para poder submeter o crédito.');
+            Alert.alert(
+                'Documentação em Análise',
+                'Os seus documentos foram submetidos com sucesso e encontram-se sob análise da instituição. O pedido de crédito poderá ser concluído assim que a validação for aprovada.',
+                [{ text: 'Compreendi' }]
+            );
+            return;
+        }
+
         const numStr = String(accountNumber).trim();
 
         if (!numStr) {
@@ -165,10 +241,11 @@ export default function RequestCreditScreen({ route, navigation }) {
                 photos: collateralPhotos
             }] : [];
 
+            const effectiveTerm = Math.min(Number(term) || 15, 21);
             const data = {
                 amount: amount,
-                term: term,
-                periodicity: periodicity || 'monthly',
+                term: effectiveTerm,
+                periodicity: periodicity || 'daily',
                 purpose: 'Empréstimo Pessoal',
                 disbursementMethod: disbursementMethod,
                 bankDetails: {
@@ -238,14 +315,60 @@ export default function RequestCreditScreen({ route, navigation }) {
                 </View>
 
                 <View style={styles.summaryCard}>
+                    {/* 1. Valor Solicitado */}
                     <View style={styles.summaryRow}>
                         <Text style={styles.summaryLabel}>Valor Solicitado</Text>
-                        <Text style={styles.summaryValueAmount}>{amount} MT</Text>
+                        <Text style={styles.summaryValueRequested}>{(parseFloat(amount) || 0).toLocaleString('pt-MZ')} MT</Text>
                     </View>
+
                     <View style={styles.summaryDivider} />
+
+                    {/* 2. Data da Solicitação */}
+                    <View style={styles.summaryRow}>
+                        <Text style={styles.summaryLabel}>Data da Solicitação</Text>
+                        <Text style={styles.summaryDateValue}>Hoje ({todayFormatted})</Text>
+                    </View>
+
+                    <View style={styles.summaryDivider} />
+
+                    {/* 3. Prazo de Pagamento */}
                     <View style={styles.summaryRow}>
                         <Text style={styles.summaryLabel}>Prazo de Pagamento</Text>
-                        <Text style={styles.summaryValue}>{term} Meses</Text>
+                        <View style={styles.termBadge}>
+                            <Clock size={15} color="#2563eb" style={{ marginRight: 6 }} />
+                            <Text style={styles.termBadgeText}>{effectiveTerm} Dias</Text>
+                        </View>
+                    </View>
+
+                    <View style={styles.summaryDivider} />
+
+                    {/* 4. Data Final de Pagamento */}
+                    <View style={styles.summaryRow}>
+                        <Text style={styles.summaryLabel}>Data Final de Pagamento</Text>
+                        <Text style={[styles.summaryDateValue, { color: '#2563eb', fontWeight: '800' }]}>
+                            {dueDateFormatted}
+                        </Text>
+                    </View>
+
+                    <View style={styles.summaryDivider} />
+
+                    {/* 5. Valor a Pagar */}
+                    <View style={styles.summaryRowHighlight}>
+                        <View>
+                            <Text style={styles.summaryPayableLabel}>Valor a Pagar</Text>
+                            <Text style={styles.summaryPayableSubtext}>Total com juros e encargos</Text>
+                        </View>
+                        <Text style={styles.summaryValuePayable}>
+                            {(finalTotalPayable || 0).toLocaleString('pt-MZ')} MT
+                        </Text>
+                    </View>
+
+                    {/* 6. Regra de Penalização por Atraso */}
+                    <View style={styles.overdueRuleCard}>
+                        <AlertCircle size={16} color="#b45309" style={{ marginRight: 8, marginTop: 1 }} />
+                        <Text style={styles.overdueRuleText}>
+                            <Text style={{ fontWeight: '800' }}>Regra de Atraso:</Text> Caso o pagamento não seja realizado até <Text style={{ fontWeight: '700' }}>{dueDateFormatted}</Text>, será cobrada uma taxa de <Text style={{ fontWeight: '800', color: '#b45309' }}>100 MT diários</Text> por cada dia de atraso até à data de liquidação.
+                        </Text>
                     </View>
                 </View>
 
@@ -422,13 +545,36 @@ export default function RequestCreditScreen({ route, navigation }) {
                     </View>
                 )}
 
+                {isPendingAnalysis && (
+                    <View style={styles.analysisNoticeCard}>
+                        <View style={styles.analysisNoticeHeader}>
+                            <Clock size={18} color="#d97706" />
+                            <Text style={styles.analysisNoticeTitle}>Documentação em Análise</Text>
+                        </View>
+                        <Text style={styles.analysisNoticeBody}>
+                            Os seus documentos e dados foram submetidos e encontram-se sob análise da instituição. O botão de confirmação será desbloqueado assim que a validação for concluída.
+                        </Text>
+                    </View>
+                )}
+
                 <TouchableOpacity
-                    style={[styles.submitButton, loading && { opacity: 0.7 }]}
+                    style={[
+                        styles.submitButton,
+                        isPendingAnalysis && styles.submitButtonDisabled,
+                        loading && { opacity: 0.7 }
+                    ]}
                     onPress={handleSubmit}
-                    disabled={loading}
-                    activeOpacity={0.8}
+                    disabled={loading || isPendingAnalysis}
+                    activeOpacity={isPendingAnalysis ? 1 : 0.8}
                 >
-                    {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnText}>Confirmar e Solicitar Dinheiro</Text>}
+                    {loading ? (
+                        <ActivityIndicator color="#fff" />
+                    ) : (
+                        <View style={styles.submitBtnContent}>
+                            {isPendingAnalysis && <Clock size={18} color="#ffffff" style={{ marginRight: 8 }} />}
+                            <Text style={styles.submitBtnText}>Confirmar e Solicitar Dinheiro</Text>
+                        </View>
+                    )}
                 </TouchableOpacity>
             </ScrollView>
 
@@ -481,8 +627,54 @@ const styles = StyleSheet.create({
     summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     summaryLabel: { fontSize: 15, color: '#64748b', fontWeight: '500' },
     summaryValueAmount: { fontSize: 24, fontWeight: '800', color: '#10b981' },
+    summaryValueRequested: { fontSize: 18, fontWeight: '700', color: '#1e293b' },
+    termBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#eff6ff',
+        paddingVertical: 6,
+        paddingHorizontal: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: '#dbeafe',
+    },
+    termBadgeText: { fontSize: 15, fontWeight: '700', color: '#2563eb' },
+    summaryRowHighlight: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        backgroundColor: '#f0fdf4',
+        marginHorizontal: -12,
+        marginBottom: -8,
+        marginTop: 4,
+        padding: 14,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: '#bbf7d0',
+    },
+    summaryPayableLabel: { fontSize: 15, fontWeight: '800', color: '#166534' },
+    summaryPayableSubtext: { fontSize: 12, color: '#15803d', marginTop: 2 },
+    summaryValuePayable: { fontSize: 22, fontWeight: '900', color: '#15803d' },
     summaryValue: { fontSize: 18, fontWeight: '700', color: '#334155' },
-    summaryDivider: { height: 1, backgroundColor: '#f1f5f9', marginVertical: 16 },
+    summaryDateValue: { fontSize: 15, fontWeight: '700', color: '#334155' },
+    summaryDivider: { height: 1, backgroundColor: '#f1f5f9', marginVertical: 14 },
+
+    overdueRuleCard: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        backgroundColor: '#fffbeb',
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#fde68a',
+        marginTop: 16,
+    },
+    overdueRuleText: {
+        flex: 1,
+        fontSize: 12,
+        color: '#92400e',
+        lineHeight: 18,
+    },
 
     section: { marginBottom: 32 },
     sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
@@ -599,7 +791,43 @@ const styles = StyleSheet.create({
         elevation: 6,
         marginTop: 8
     },
+    submitButtonDisabled: {
+        opacity: 0.5,
+        shadowOpacity: 0.05,
+        elevation: 1,
+    },
+    submitBtnContent: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     submitBtnText: { color: '#ffffff', fontSize: 17, fontWeight: 'bold', letterSpacing: 0.5 },
+
+    analysisNoticeCard: {
+        backgroundColor: '#fffbeb',
+        borderRadius: 14,
+        padding: 14,
+        borderWidth: 1,
+        borderColor: '#fde68a',
+        marginBottom: 14,
+        marginTop: 4,
+    },
+    analysisNoticeHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        marginBottom: 6,
+    },
+    analysisNoticeTitle: {
+        fontSize: 14,
+        fontWeight: '700',
+        color: '#b45309',
+        marginLeft: 8,
+    },
+    analysisNoticeBody: {
+        fontSize: 13,
+        color: '#92400e',
+        lineHeight: 19,
+    },
 
     errorContainer: {
         flexDirection: 'row',

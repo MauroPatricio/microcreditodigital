@@ -2,11 +2,11 @@ import React, { useRef, useState } from 'react';
 import { View, StyleSheet, Text, TouchableOpacity, Image, ScrollView, Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import SignatureScreen from 'react-native-signature-canvas';
-import { useTheme } from '../../../../theme/ThemeContext';
-import PremiumInput from '../../../../components/PremiumInput';
-import PremiumButton from '../../../../components/PremiumButton';
+import { useTheme } from '../../../theme/ThemeContext';
+import PremiumInput from '../../../components/PremiumInput';
+import PremiumButton from '../../../components/PremiumButton';
 import { FileText, Smartphone, Building, CheckSquare, Square, PenTool } from 'lucide-react-native';
-import { spacing, typography, borderRadius } from '../../../../theme/typography';
+import { spacing, typography, borderRadius } from '../../../theme/typography';
 
 export default function BankAndSignatureStep({ formData, updateData, setScrollEnabled }) {
   const { colors, isDarkMode } = useTheme();

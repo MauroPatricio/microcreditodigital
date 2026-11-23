@@ -42,6 +42,46 @@ const institutionSchema = new mongoose.Schema({
             default: { type: Number, default: 10 }, // 10%
             penaltyRate: { type: Number, default: 1 } // 1% ao dia de atraso
         },
+        creditSimulator: {
+            minAmount: { type: Number, default: 500 },
+            initialAmount: { type: Number, default: 2000 },
+            maxAmount: { type: Number, default: 50000 },
+            stepAmount: { type: Number, default: 100 },
+            newClientLimit: { type: Number, default: 2000 },
+            recurringClientMaxLimit: { type: Number, default: 20000 },
+            terms: {
+                type: [{
+                    days: { type: Number, enum: [15, 21, 30], required: true },
+                    label: { type: String, default: '' },
+                    active: { type: Boolean, default: true },
+                    interestRate: { type: Number, default: 10 },
+                    feeRate: { type: Number, default: 0 },
+                    fixedFee: { type: Number, default: 0 },
+                    description: { type: String, default: '' }
+                }],
+                default: [
+                    { days: 15, label: '15 Dias', active: true, interestRate: 10, feeRate: 0, fixedFee: 0, description: 'Microcrédito de curto prazo (15 dias)' },
+                    { days: 21, label: '21 Dias', active: true, interestRate: 15, feeRate: 0, fixedFee: 0, description: 'Microcrédito de médio prazo (21 dias)' },
+                    { days: 30, label: '30 Dias', active: true, interestRate: 20, feeRate: 0, fixedFee: 0, description: 'Microcrédito regular (30 dias)' }
+                ]
+            },
+            calculationMethod: { type: String, enum: ['flat', 'declining_balance'], default: 'flat' },
+            taxRate: { type: Number, default: 0 },
+            dailyLateFee: { type: Number, default: 100 }, // 100 MT diário pelo atraso
+            lateFeeDailyRate: { type: Number, default: 1 },
+            lateFeeFixed: { type: Number, default: 50 },
+            gracePeriodDays: { type: Number, default: 0 },
+            progressiveLimit: {
+                minPaidCreditsForLevel2: { type: Number, default: 3 },
+                minDaysObservationLevel2: { type: Number, default: 60 },
+                level2IncreasePercentage: { type: Number, default: 15 }, // 10% a 15%
+                minPaidCreditsForLevel3: { type: Number, default: 6 },
+                level3IncreasePercentage: { type: Number, default: 25 },
+                maxIncreases: { type: Number, default: 10 },
+                maxDebtToIncomeRatio: { type: Number, default: 40 },
+                autoApproveIncrease: { type: Boolean, default: false }
+            }
+        },
         appearance: {
             primaryColor: { type: String, default: '#0A2540' },
             logoUrl: String,
@@ -77,7 +117,8 @@ const institutionSchema = new mongoose.Schema({
             channels: {
                 push: { type: Boolean, default: true },
                 email: { type: Boolean, default: true },
-                sms: { type: Boolean, default: false }
+                sms: { type: Boolean, default: false },
+                whatsapp: { type: Boolean, default: false }
             },
             emailConfig: {
                 senderName: { type: String, trim: true, default: '' },
@@ -89,7 +130,10 @@ const institutionSchema = new mongoose.Schema({
                 smtpPassword: { type: String, default: '' },
                 alertRecipients: { type: [String], default: [] },
                 notifyOnPaymentReceived: { type: Boolean, default: true },
-                notifyOnPaymentConfirmed: { type: Boolean, default: true }
+                notifyOnPaymentConfirmed: { type: Boolean, default: true },
+                notifyOnClientRegistration: { type: Boolean, default: true },
+                notifyOnCreditRequest: { type: Boolean, default: true },
+                notifyOnDocumentUploaded: { type: Boolean, default: true }
             }
         },
         onboardingSettings: {

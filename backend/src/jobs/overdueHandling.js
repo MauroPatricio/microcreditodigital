@@ -34,9 +34,12 @@ const overdueHandlingJob = cron.schedule('0 0 * * *', async () => {
                 installment.status = 'overdue';
             }
 
-            // Aplicar multa por atraso (5% do valor da parcela)
-            if (installment.lateFee === 0) {
-                installment.lateFee = (installment.amount * lateFeePercentage) / 100;
+            // Aplicar multa por atraso (100 MT por cada dia de atraso até liquidação)
+            const dailyPenalty = installment.credit?.institution?.settings?.creditSimulator?.dailyLateFee || 100;
+            const newLateFee = dailyPenalty * daysPastDue;
+
+            if (installment.lateFee !== newLateFee) {
+                installment.lateFee = newLateFee;
 
                 const client = installment.credit.client;
 
@@ -45,7 +48,7 @@ const overdueHandlingJob = cron.schedule('0 0 * * *', async () => {
                     user: client._id,
                     type: 'late_fee_applied',
                     title: 'Multa por Atraso Aplicada',
-                    message: `Uma multa de ${installment.lateFee.toFixed(2)} MT foi aplicada à parcela ${installment.installmentNumber} por atraso de ${daysPastDue} dias.`,
+                    message: `Uma multa de ${installment.lateFee.toFixed(2)} MT (100 MT/dia) foi aplicada à parcela ${installment.installmentNumber} por atraso de ${daysPastDue} dias.`,
                     metadata: {
                         installmentId: installment._id,
                         creditId: installment.credit._id,

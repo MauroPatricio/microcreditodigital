@@ -96,6 +96,12 @@ export const PACKAGE_FEATURES_CATALOG = [
     category: 'Expansão',
     description: 'Alternância e visão global consolidada entre múltiplas instituições do proprietário',
   },
+  {
+    code: 'marketing',
+    name: 'Gestão de Pacotes & Promoções',
+    category: 'Marketing',
+    description: 'Criação de campanhas promocionais, pacotes comerciais de crédito, cupons e bónus',
+  },
 ];
 
 export const ALL_FEATURE_CODES = PACKAGE_FEATURES_CATALOG.map((f) => f.code);
@@ -117,6 +123,7 @@ export const DEFAULT_FEATURES_BY_LEGACY_PLAN = {
     'communication',
     'audit',
     'rbac',
+    'marketing',
   ],
   premium: ALL_FEATURE_CODES,
   business: ALL_FEATURE_CODES,

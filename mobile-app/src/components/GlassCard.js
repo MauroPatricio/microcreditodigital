@@ -11,8 +11,8 @@ const GlassCard = ({ children, style, ...props }) => {
       style={[
         styles.card,
         {
-          backgroundColor: isDarkMode ? 'rgba(30, 41, 59, 0.7)' : 'rgba(255, 255, 255, 0.8)',
-          borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(255, 255, 255, 0.5)',
+          backgroundColor: isDarkMode ? 'rgba(21, 33, 56, 0.75)' : 'rgba(255, 255, 255, 0.88)',
+          borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.15)' : 'rgba(219, 234, 254, 0.75)',
           shadowColor: colors.shadow,
         },
         style,

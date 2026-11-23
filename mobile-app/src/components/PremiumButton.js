@@ -18,8 +18,9 @@ const PremiumButton = ({
 
   const getBackgroundColor = () => {
     if (disabled) return [colors.border, colors.border];
-    if (variant === 'primary') return [colors.primary, colors.primaryLight];
-    if (variant === 'secondary') return [colors.secondary, colors.secondary];
+    if (variant === 'primary') return [colors.primaryDark || '#1E3A8A', colors.primaryLight || '#3B82F6'];
+    if (variant === 'secondary') return [colors.primaryLight || '#3B82F6', colors.accent || '#60A5FA'];
+    if (variant === 'emerald') return ['#059669', '#10B981'];
     return ['transparent', 'transparent'];
   };
 

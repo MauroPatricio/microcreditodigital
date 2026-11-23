@@ -6,6 +6,7 @@ import express from 'express';
 import { protect, authorize } from '../middleware/auth.js';
 import User from '../models/User.js';
 import Credit from '../models/Credit.js';
+import Installment from '../models/Installment.js';
 import { calculateConfidence, getRiskRecommendation } from '../services/confidenceService.js';
 
 const router = express.Router();
@@ -22,11 +23,14 @@ router.post('/calculate/:clientId', protect, authorize('manager', 'owner', 'agen
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
 
-        // Buscar histórico de créditos
-        const credits = await Credit.find({ client: clientId });
+        // Buscar histórico de créditos e parcelas
+        const [credits, installments] = await Promise.all([
+            Credit.find({ client: clientId }),
+            Installment.find({ client: clientId })
+        ]);
 
         // Calcular Confiança
-        const confidenceResult = await calculateConfidence(user, credits);
+        const confidenceResult = await calculateConfidence(user, credits, installments);
         const recommendation = getRiskRecommendation(confidenceResult);
 
         // Atualizar User
@@ -76,13 +80,26 @@ router.get('/:clientId', protect, authorize('manager', 'owner', 'agent'), async 
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
 
-        const confidenceData = {
-            score: user.riskProfile?.score || 500,
-            confidenceLevel: user.riskProfile?.confidenceLevel || 3,
-            label: user.riskProfile?.label || 'Moderado',
-            metrics: user.riskProfile?.metrics || {},
-            history: user.riskProfile?.history || []
-        };
+        let confidenceData;
+        if (!user.riskProfile?.lastCalculated) {
+            const [credits, installments] = await Promise.all([
+                Credit.find({ client: user._id }),
+                Installment.find({ client: user._id })
+            ]);
+            const liveConfidence = await calculateConfidence(user, credits, installments);
+            confidenceData = {
+                ...liveConfidence,
+                history: user.riskProfile?.history || []
+            };
+        } else {
+            confidenceData = {
+                score: user.riskProfile?.score ?? 500,
+                confidenceLevel: user.riskProfile?.confidenceLevel ?? 3,
+                label: user.riskProfile?.label || 'Moderado',
+                metrics: user.riskProfile?.metrics || {},
+                history: user.riskProfile?.history || []
+            };
+        }
 
         const recommendation = getRiskRecommendation(confidenceData);
 

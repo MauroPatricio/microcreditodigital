@@ -386,6 +386,23 @@ export const handleRejectSubscriptionRequest = async (req, res) => {
    ROTAS PÚBLICAS / CLIENTE (INSTITUIÇÕES)
    ========================================================================== */
 
+// Listar pacotes ativos publicamente para a aba/página de planos sem exigir login
+router.get('/public-packages', async (req, res) => {
+  try {
+    await seedDefaultPackages();
+    const packages = await SubscriptionPackage.find({ isActive: true }).sort({ displayOrder: 1, price: 1 });
+    const config = await getOrInitPlatformConfig();
+    res.json({
+      success: true,
+      data: packages,
+      featuresCatalog: PACKAGE_FEATURES_CATALOG,
+      paymentConfig: sanitizePublicConfig(config),
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Listar pacotes ativos disponíveis + catálogo de funcionalidades
 router.get('/packages', protect, async (req, res) => {
   try {

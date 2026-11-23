@@ -55,17 +55,25 @@ router.post('/', protect, uploadPaymentReceipt.single('receipt'), async (req, re
             await installment.save();
         }
 
-        // Criar pagamento como pendente
+        // Determinar o ID do cliente mutuário (se o staff/agente registrar, usa o credit.client)
+        const effectiveClientId = req.user.role === 'client' ? req.user._id : (credit.client || req.body.clientId || req.user._id);
+
+        // Criar pagamento como pendente (com rastreio do operador registrador nos metadados)
         const payment = await Payment.create({
             credit: creditId,
             institution: req.institution._id,
             installment: installmentId || null,
-            client: req.user._id,
+            client: effectiveClientId,
             amount: Number(amount),
             paymentMethod,
             transactionId: transactionId || `PAY-${Date.now()}`,
             status: 'pending',
-            receiptUrl
+            receiptUrl,
+            metadata: {
+                registeredBy: req.user._id,
+                collectorRole: req.user.role,
+                collectorName: req.user.name
+            }
         });
 
         // Notificar gestores, admins e equipa financeira da instituição (in-app + email configurado)
