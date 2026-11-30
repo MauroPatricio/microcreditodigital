@@ -231,12 +231,21 @@ const userSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    publicEmployee: {
+        isPublicEmployee: { type: Boolean, default: false },
+        nuit: { type: String, trim: true, default: '' },
+        organicCode: { type: String, trim: true, default: '' },
+        organicDescription: { type: String, trim: true, default: '' },
+        netSalary: { type: Number, default: 0 },
+        lastVerifiedAt: { type: Date, default: null }
+    },
     lastLogin: {
         type: Date
     },
     resetPasswordToken: {
         type: String,
-        default: null
+        default: null,
+        select: false
     },
     resetPasswordExpires: {
         type: Date,
@@ -244,7 +253,8 @@ const userSchema = new mongoose.Schema({
     },
     twoFactorSecret: {
         type: String,
-        default: null
+        default: null,
+        select: false
     },
     isTwoFactorEnabled: {
         type: Boolean,
@@ -253,6 +263,26 @@ const userSchema = new mongoose.Schema({
     mustChangePassword: {
         type: Boolean,
         default: false
+    },
+    tokenVersion: {
+        type: Number,
+        default: 0
+    },
+    isPEP: {
+        type: Boolean,
+        default: false
+    },
+    termsAccepted: {
+        type: Boolean,
+        default: false
+    },
+    termsAcceptedAt: {
+        type: Date,
+        default: null
+    },
+    termsVersion: {
+        type: String,
+        default: null
     }
 }, {
     timestamps: true
@@ -274,21 +304,22 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
     return await bcrypt.compare(candidatePassword, this.password);
 };
 
-// Método para retornar user sem senha
+// Método para retornar user sem dados sensíveis
 userSchema.methods.toJSON = function () {
     const user = this.toObject();
     delete user.password;
+    delete user.twoFactorSecret;
+    delete user.resetPasswordToken;
+    delete user.resetPasswordExpires;
     return user;
 };
 
-// Indexes para otimização de performance
-userSchema.index({ email: 1 });
-userSchema.index({ phone: 1 });
+// Indexes para otimização de performance (email e phone já possuem unique: true no schema)
 userSchema.index({ role: 1 });
+userSchema.index({ institution: 1, role: 1 });
+userSchema.index({ institution: 1, registeredBy: 1 });
 userSchema.index({ identityDocument: 1, institution: 1 }, { unique: true, sparse: true });
-// Removida a restrição unique para nuit_institution porque clientes podem não ter NUIT e o MongoDB trata null como valor único
 userSchema.index({ nuit: 1, institution: 1 }, { sparse: true });
-userSchema.index({ 'address.coordinates': '2dsphere' });
 userSchema.index({ createdAt: -1 });
 
 const User = mongoose.model('User', userSchema);

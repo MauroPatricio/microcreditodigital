@@ -7,11 +7,9 @@ export const protect = async (req, res, next) => {
     try {
         let token;
 
-        // Verificar se o token existe no header ou query string
+        // Aceitar token apenas via header Authorization: Bearer <token>
         if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
             token = req.headers.authorization.split(' ')[1];
-        } else if (req.query.token) {
-            token = req.query.token;
         }
 
         if (!token) {
@@ -37,11 +35,34 @@ export const protect = async (req, res, next) => {
                 });
             }
 
+            if (decoded.tv !== undefined && (req.user.tokenVersion || 0) !== decoded.tv) {
+                return res.status(401).json({
+                    success: false,
+                    message: 'Sessão expirada ou revogada. Faça login novamente.'
+                });
+            }
+
             if (req.user.isBlocked) {
                 return res.status(403).json({
                     success: false,
                     message: 'Usuário bloqueado. Contate o suporte.'
                 });
+            }
+
+            if (req.user.mustChangePassword) {
+                const reqPath = (req.originalUrl || req.url || '').split('?')[0];
+                const allowedPaths = [
+                    '/api/auth/first-access-change-password',
+                    '/api/auth/me',
+                    '/api/auth/logout'
+                ];
+                if (!allowedPaths.some(p => reqPath.startsWith(p))) {
+                    return res.status(403).json({
+                        success: false,
+                        mustChangePassword: true,
+                        message: 'É obrigatório definir uma nova palavra-passe no primeiro acesso antes de utilizar o sistema.'
+                    });
+                }
             }
 
             // Lógica Multi-Tenant: Priorizar activeInstitution para Owners e Super Admins
@@ -81,7 +102,7 @@ export const protect = async (req, res, next) => {
         return res.status(500).json({
             success: false,
             message: 'Erro no servidor',
-            error: error.message
+            error: process.env.NODE_ENV === 'production' ? undefined : error.message
         });
     }
 };
@@ -100,15 +121,15 @@ export const authorize = (...roles) => {
 };
 
 // Gerar JWT token
-export const generateToken = (id) => {
-    return jwt.sign({ id }, process.env.JWT_SECRET, {
+export const generateToken = (id, tokenVersion = 0) => {
+    return jwt.sign({ id, tv: tokenVersion }, process.env.JWT_SECRET, {
         expiresIn: process.env.JWT_EXPIRE || '1h'
     });
 };
 
 // Gerar refresh token
-export const generateRefreshToken = (id) => {
-    return jwt.sign({ id }, process.env.JWT_REFRESH_SECRET, {
+export const generateRefreshToken = (id, tokenVersion = 0) => {
+    return jwt.sign({ id, tv: tokenVersion }, process.env.JWT_REFRESH_SECRET, {
         expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d'
     });
 };

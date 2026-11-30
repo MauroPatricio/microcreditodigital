@@ -7,6 +7,7 @@ import Modal from '../components/Modal';
 
 const InstitutionManagement = () => {
     const { user } = useAuth();
+    const apiOrigin = (api.defaults.baseURL || '').replace(/\/api\/?$/, '');
     const [institutions, setInstitutions] = useState([]);
     const [pendingRequests, setPendingRequests] = useState([]);
     const [packages, setPackages] = useState([]);
@@ -223,7 +224,7 @@ const InstitutionManagement = () => {
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                                                 {inst.settings?.appearance?.logoUrl ? (
-                                                    <img src={`http://localhost:4000/${inst.settings.appearance.logoUrl.replace(/\\/g, '/')}`} alt={inst.name} style={{ width: '36px', height: '36px', borderRadius: '10px', objectFit: 'cover' }} />
+                                                    <img src={`${apiOrigin}/${inst.settings.appearance.logoUrl.replace(/\\/g, '/').replace(/^\/+/, '')}`} alt={inst.name} style={{ width: '36px', height: '36px', borderRadius: '10px', objectFit: 'cover' }} />
                                                 ) : (
                                                     <div style={{
                                                         width: '36px', height: '36px', borderRadius: '10px', background: 'var(--primary-light)',
@@ -331,7 +332,7 @@ const InstitutionManagement = () => {
                                             {req.amountPaid} MT
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
-                                            <a href={`http://localhost:4000${req.proofOfPaymentUrl}`} target="_blank" rel="noreferrer" style={{ color: 'var(--primary-color)', textDecoration: 'underline' }}>
+                                            <a href={`${apiOrigin}${req.proofOfPaymentUrl?.startsWith('/') ? '' : '/'}${req.proofOfPaymentUrl || ''}`} target="_blank" rel="noreferrer" style={{ color: 'var(--primary-color)', textDecoration: 'underline' }}>
                                                 Ver Imagem
                                             </a>
                                         </td>

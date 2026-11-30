@@ -1,5 +1,8 @@
+import mongoose from 'mongoose';
 import CashTransaction from '../models/CashTransaction.js';
 import Institution from '../models/Institution.js';
+
+const toObjectId = (id) => (id && mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id);
 
 /**
  * Calcula o saldo atual da instituição com base no saldo inicial configurado
@@ -10,17 +13,15 @@ import Institution from '../models/Institution.js';
  * @returns {Promise<Number>} - Saldo atual do caixa
  */
 export const getCurrentBalance = async (institutionId, upToDate = null) => {
-    // Obter o saldo inicial base configurado na instituição
-    const institution = await Institution.findById(institutionId).select('settings.initialBalance');
+    const instObjId = toObjectId(institutionId);
+    const institution = await Institution.findById(instObjId).select('settings.initialBalance');
     const baseInitialBalance = institution?.settings?.initialBalance || 0;
 
-    // Montar o filtro de data, se especificado
-    const matchQuery = { institution: institutionId };
+    const matchQuery = { institution: instObjId };
     if (upToDate) {
-        matchQuery.date = { $lt: upToDate }; // Até a data (exclusivo)
+        matchQuery.date = { $lt: upToDate };
     }
 
-    // Calcular o total de entradas e saídas
     const transactions = await CashTransaction.aggregate([
         { $match: matchQuery },
         {
@@ -39,10 +40,48 @@ export const getCurrentBalance = async (institutionId, upToDate = null) => {
     const totalEntradas = transactions[0]?.totalEntradas || 0;
     const totalSaidas = transactions[0]?.totalSaidas || 0;
 
-    // O saldo atual é o saldo inicial + entradas - saídas
-    return baseInitialBalance + totalEntradas - totalSaidas;
+    return Math.round((baseInitialBalance + totalEntradas - totalSaidas) * 100) / 100;
+};
+
+/**
+ * Regista uma transação validada no fluxo de caixa da instituição.
+ */
+export const registerTransaction = async ({
+    institution,
+    type,
+    category,
+    amount,
+    description,
+    reference = '',
+    paymentMethod = 'dinheiro',
+    date = new Date(),
+    createdBy = null
+}) => {
+    const numericAmount = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
+    if (!institution) {
+        throw new Error('Instituição é obrigatória para registar movimento de caixa.');
+    }
+    if (!['entrada', 'saida'].includes(type)) {
+        throw new Error(`Tipo de movimento inválido: ${type}`);
+    }
+    if (!numericAmount || numericAmount <= 0 || isNaN(numericAmount)) {
+        throw new Error('O montante da transação deve ser superior a zero.');
+    }
+
+    return await CashTransaction.create({
+        institution,
+        type,
+        category,
+        amount: numericAmount,
+        description,
+        reference,
+        paymentMethod,
+        date,
+        createdBy
+    });
 };
 
 export default {
-    getCurrentBalance
+    getCurrentBalance,
+    registerTransaction
 };

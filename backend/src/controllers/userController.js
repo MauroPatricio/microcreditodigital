@@ -1,6 +1,9 @@
 import User from '../models/User.js';
 import Institution from '../models/Institution.js';
 import SubscriptionPackage from '../models/SubscriptionPackage.js';
+import Role from '../models/Role.js';
+import Credit from '../models/Credit.js';
+import Payment from '../models/Payment.js';
 
 export const getInstitutionUserLimits = async (institutionId) => {
     if (!institutionId) {
@@ -54,8 +57,7 @@ export const getUsers = async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Erro ao buscar utilizadores',
-            error: error.message,
-            stack: error.stack
+            error: process.env.NODE_ENV === 'production' ? undefined : error.message
         });
     }
 };
@@ -97,10 +99,21 @@ export const createUser = async (req, res) => {
     try {
         const { name, email, phone, password, identityDocument, dateOfBirth, role, isActive, guarantor, professionalInfo, paymentNotificationEmail, receivePaymentEmails, approvalLimit, customRole } = req.body;
 
-        // Validar role permitido
+        // Validar role permitido e impedir escalação de privilégio
         const allowedRoles = ['agent', 'manager', 'admin', 'representative', 'supervisor', 'analyst', 'approver', 'financial', 'collector', 'support', 'auditor', 'client'];
         if (!allowedRoles.includes(role)) {
             return res.status(400).json({ success: false, message: 'Perfil inválido' });
+        }
+
+        if (req.user.role === 'manager' && ['owner', 'admin', 'super_admin'].includes(role)) {
+            return res.status(403).json({ success: false, message: 'Gestores não podem criar utilizadores Admin ou Owner.' });
+        }
+
+        if (customRole) {
+            const roleDoc = await Role.findById(customRole);
+            if (!roleDoc || (req.user.role !== 'super_admin' && roleDoc.institution?.toString() !== req.institutionId?.toString())) {
+                return res.status(403).json({ success: false, message: 'Perfil personalizado inválido ou pertence a outra instituição.' });
+            }
         }
 
         // Enforce maxUsers limit for active staff accounts (excluding clients and super_admin)
@@ -188,7 +201,32 @@ export const updateUser = async (req, res) => {
             return res.status(403).json({ success: false, message: 'Sem permissão' });
         }
 
+        // Impedir que manager/admin modifiquem owner/super_admin, ou que o utilizador auto-escale privilégios
+        if (req.user.role !== 'super_admin') {
+            if (user.role === 'super_admin' || (user.role === 'owner' && req.user.role !== 'owner')) {
+                return res.status(403).json({ success: false, message: 'Sem permissão para alterar o proprietário da instituição.' });
+            }
+            if (String(user._id) === String(req.user._id) && req.user.role !== 'owner') {
+                if (req.body.role && req.body.role !== user.role) {
+                    return res.status(403).json({ success: false, message: 'Não pode alterar o seu próprio perfil de acesso.' });
+                }
+                if (req.body.approvalLimit !== undefined && Number(req.body.approvalLimit) !== user.approvalLimit) {
+                    return res.status(403).json({ success: false, message: 'Não pode alterar o seu próprio limite de aprovação.' });
+                }
+            }
+            if (req.body.role && req.user.role === 'manager' && ['owner', 'admin', 'super_admin'].includes(req.body.role)) {
+                return res.status(403).json({ success: false, message: 'Gestores não podem promover utilizadores para Admin ou Owner.' });
+            }
+        }
+
         const { name, email, phone, role, isBlocked, password, guarantor, professionalInfo, identityDocument, paymentNotificationEmail, receivePaymentEmails, approvalLimit, customRole } = req.body;
+
+        if (customRole) {
+            const roleDoc = await Role.findById(customRole);
+            if (!roleDoc || (req.user.role !== 'super_admin' && roleDoc.institution?.toString() !== String(userInstId || req.institutionId))) {
+                return res.status(403).json({ success: false, message: 'Perfil personalizado inválido ou de outra instituição.' });
+            }
+        }
 
         const allValidRoles = ['agent', 'manager', 'admin', 'representative', 'supervisor', 'analyst', 'approver', 'financial', 'collector', 'support', 'auditor', 'client'];
         const nextRole = (role && allValidRoles.includes(role))
@@ -285,6 +323,26 @@ export const deleteUser = async (req, res) => {
 
         if (user._id.toString() === req.user._id.toString()) {
             return res.status(400).json({ success: false, message: 'Não pode eliminar o seu próprio utilizador' });
+        }
+
+        if (req.user.role !== 'super_admin' && (user.role === 'owner' || user.role === 'super_admin')) {
+            return res.status(403).json({ success: false, message: 'Sem permissão para eliminar este utilizador' });
+        }
+
+        const [linkedCredits, linkedPayments] = await Promise.all([
+            Credit.countDocuments({ $or: [{ client: user._id }, { agent: user._id }, { createdBy: user._id }, { approvedBy: user._id }] }),
+            Payment.countDocuments({ $or: [{ client: user._id }, { confirmedBy: user._id }] })
+        ]);
+
+        if (linkedCredits > 0 || linkedPayments > 0) {
+            user.isBlocked = true;
+            user.tokenVersion = (user.tokenVersion || 0) + 1;
+            await user.save();
+            return res.json({
+                success: true,
+                softDeleted: true,
+                message: 'Utilizador possui histórico financeiro e foi desactivado/bloqueado para preservar auditoria.'
+            });
         }
 
         await User.findByIdAndDelete(req.params.id);

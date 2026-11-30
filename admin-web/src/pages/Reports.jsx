@@ -418,45 +418,80 @@ const ReportContent = ({ reportId, data, formatCurrency, formatNumber }) => {
 
         const wb = XLSX.utils.book_new();
 
-        // Folha 1: Resumo Financeiro
-        if (data.overview) {
-            const financialData = [
-                { Métrica: 'Capital Ativo na Rua', Valor: data.overview.activeCapital },
-                { Métrica: 'Capital em Risco (Inadimplência)', Valor: data.overview.capitalAtRisk },
-                { Métrica: 'Juros Esperados Totais', Valor: data.overview.expectedInterest },
-                { Métrica: 'Total de Créditos Ativos', Valor: data.overview.totalActiveCredits }
+        if (reportId === 'credit-performance') {
+            const summaryRows = [
+                { Métrica: 'Total de Créditos', Valor: data.volume?.totalCredits || 0 },
+                { Métrica: 'Valor Total (MT)', Valor: data.volume?.totalAmount || 0 },
+                { Métrica: 'Valor Médio (MT)', Valor: data.volume?.avgAmount || 0 }
             ];
-            const wsFinanceiro = XLSX.utils.json_to_sheet(financialData);
-            XLSX.utils.book_append_sheet(wb, wsFinanceiro, 'Resumo Financeiro');
-        }
-
-        // Folha 2: Saúde da Carteira & Inadimplência
-        if (data.defaultAnalysis) {
-            const defaultData = [
-                { Métrica: 'Créditos em Dia', Valor: data.defaultAnalysis.performing },
-                { Métrica: 'Créditos Atrasados', Valor: data.defaultAnalysis.nonPerforming },
-                { Métrica: 'Taxa de Inadimplência (%)', Valor: data.defaultAnalysis.defaultRate }
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Performance');
+            if (Array.isArray(data.byStatus) && data.byStatus.length > 0) {
+                const statusRows = data.byStatus.map((s) => ({
+                    Status: s._id,
+                    Quantidade: s.count,
+                    'Valor Total (MT)': s.totalAmount
+                }));
+                XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(statusRows), 'Por Status');
+            }
+        } else if (reportId === 'default-analysis') {
+            const defaultRows = [
+                { Métrica: 'Taxa de Inadimplência (%)', Valor: data.defaultRate || 0 },
+                { Métrica: 'Valor em Atraso (MT)', Valor: data.totalOverdueAmount || 0 },
+                { Métrica: 'Créditos em Atraso', Valor: data.overdueCredits?.length || 0 }
             ];
-            const wsSaude = XLSX.utils.json_to_sheet(defaultData);
-            XLSX.utils.book_append_sheet(wb, wsSaude, 'Saúde da Carteira');
-        }
-
-        // Folha 3: Créditos
-        if (data.activeCredits && data.activeCredits.length > 0) {
-            const creditsList = data.activeCredits.map(c => ({
-                'Nº Empréstimo': c.loanNumber,
-                'Cliente': c.client?.name || 'N/A',
-                'Status': c.status,
-                'Capital': c.amount,
-                'Total a Pagar': c.totalPayable,
-                'Total Pago': c.totalPaid,
-                'Juros Esperados': c.expectedInterest,
-                'Data de Aprovação': new Date(c.approvalDate).toLocaleDateString('pt-MZ')
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(defaultRows), 'Inadimplência');
+            if (Array.isArray(data.overdueCredits) && data.overdueCredits.length > 0) {
+                const listRows = data.overdueCredits.map((c) => ({
+                    'Nº Empréstimo': c.loanNumber || c._id,
+                    'Cliente': c.client?.name || 'N/A',
+                    'Dias em Atraso': c.daysOverdue || 0,
+                    'Valor em Atraso (MT)': c.totalOverdue || 0
+                }));
+                XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(listRows), 'Créditos em Atraso');
+            }
+        } else if (reportId === 'financial-summary') {
+            const finRows = [
+                { Métrica: 'Total Emprestado (MT)', Valor: data.totalLent || 0 },
+                { Métrica: 'Total Recebido (MT)', Valor: data.totalReceived || 0 },
+                { Métrica: 'Receita de Juros/Multas (MT)', Valor: data.interestRevenue || 0 }
+            ];
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(finRows), 'Resumo Financeiro');
+            if (Array.isArray(data.paymentMethods) && data.paymentMethods.length > 0) {
+                const methodRows = data.paymentMethods.map((m) => ({
+                    Método: m._id || 'N/A',
+                    Quantidade: m.count || 0,
+                    'Montante (MT)': m.amount || 0
+                }));
+                XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(methodRows), 'Métodos Pagamento');
+            }
+        } else if (reportId === 'client-statistics') {
+            const clientRows = [
+                { Métrica: 'Total de Clientes', Valor: data.totalClients || 0 },
+                { Métrica: 'Novos Clientes (Último Mês)', Valor: data.newClients || 0 },
+                { Métrica: 'Clientes Ativos', Valor: data.activeClients || 0 }
+            ];
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(clientRows), 'Clientes');
+        } else if (reportId === 'approval-metrics') {
+            const appRows = [
+                { Métrica: 'Total de Solicitações', Valor: data.totalRequests || 0 },
+                { Métrica: 'Taxa de Aprovação (%)', Valor: data.approvalRate || 0 },
+                { Métrica: 'Tempo Médio Análise (h)', Valor: data.avgAnalysisTime || 0 }
+            ];
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(appRows), 'Aprovações');
+        } else if (reportId === 'onboarding-funnel' && Array.isArray(data.steps)) {
+            const stepRows = data.steps.map((s) => ({ Etapa: s.name, Volume: s.count }));
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stepRows), 'Funil');
+        } else if (reportId === 'agent-performance' && Array.isArray(data)) {
+            const agentRows = data.map((a) => ({
+                Agente: a.name,
+                Cadastros: a.clientCount || 0,
+                Créditos: a.creditCount || 0,
+                'Volume Total (MT)': a.totalVolume || 0
             }));
-            const wsCreditos = XLSX.utils.json_to_sheet(creditsList);
-            XLSX.utils.book_append_sheet(wb, wsCreditos, 'Lista de Créditos');
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(agentRows), 'Agentes');
         }
 
+        if (wb.SheetNames.length === 0) return;
         const dateStr = new Date().toLocaleDateString('pt-MZ').replace(/\//g, '-');
         XLSX.writeFile(wb, `relatorio-${reportId}-${dateStr}.xlsx`);
     };
@@ -722,11 +757,12 @@ const ReportContent = ({ reportId, data, formatCurrency, formatNumber }) => {
                             Distribuição por Nível de Confiança
                         </h3>
                         <ResponsiveContainer width="100%" height={300} minWidth={0} minHeight={0}>
-                            <BarChart data={data.confidenceDistribution.map(s => ({
-                                range: s._id === 0 ? '0-20%' :
-                                    s._id === 21 ? '21-40%' :
-                                        s._id === 41 ? '41-60%' :
-                                            s._id === 61 ? '61-80%' : '81-100%',
+                            <BarChart data={(data.confidenceDistribution || []).map(s => ({
+                                range: s._id === 0 ? '0-199' :
+                                    s._id === 200 ? '200-399' :
+                                        s._id === 400 ? '400-599' :
+                                            s._id === 600 ? '600-799' :
+                                                s._id === 800 ? '800-1000' : String(s._id),
                                 clientes: s.count
                             }))}>
                                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" />

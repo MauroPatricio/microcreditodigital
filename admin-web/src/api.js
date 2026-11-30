@@ -10,6 +10,7 @@ const getBaseURL = () => {
 
 const api = axios.create({
     baseURL: getBaseURL(),
+    timeout: 30000,
     headers: {
         'Content-Type': 'application/json',
     },
@@ -27,25 +28,36 @@ api.interceptors.request.use((config) => {
 });
 
 // Interceptor para renovação de token
+let refreshPromise = null;
+
 api.interceptors.response.use(
     (response) => response,
     async (error) => {
         const originalRequest = error.config;
+        const reqUrl = originalRequest?.url || '';
+        const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/refresh');
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (error.response?.status === 401 && !originalRequest?._retry && !isAuthEndpoint) {
             originalRequest._retry = true;
 
             try {
                 const refreshToken = localStorage.getItem('refreshToken');
                 if (!refreshToken) throw new Error('No refresh token');
 
-                const response = await axios.post(`${getBaseURL()}/auth/refresh`, {
-                    refreshToken,
-                });
+                if (!refreshPromise) {
+                    refreshPromise = axios
+                        .post(`${getBaseURL()}/auth/refresh`, { refreshToken }, { timeout: 15000 })
+                        .then((response) => {
+                            const { token } = response.data.data;
+                            localStorage.setItem('token', token);
+                            return token;
+                        })
+                        .finally(() => {
+                            refreshPromise = null;
+                        });
+                }
 
-                const { token } = response.data.data;
-                localStorage.setItem('token', token);
-
+                const token = await refreshPromise;
                 originalRequest.headers.Authorization = `Bearer ${token}`;
                 return api(originalRequest);
             } catch (err) {

@@ -1,12 +1,16 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import CashTransaction from '../models/CashTransaction.js';
 import Institution from '../models/Institution.js';
 import cashflowService from '../services/cashflowService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
+import { auditAction } from '../middleware/auditMiddleware.js';
 
 const router = express.Router();
-router.use(protect, requireFeature('cashflow'));
+router.use(protect, authorize('owner', 'manager', 'admin', 'financial', 'auditor', 'super_admin'), requireFeature('cashflow'));
+
+const toObjectId = (id) => (id && mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id);
 
 // @route   GET /api/cashflow/balance
 // @desc    Obter saldo atual em caixa
@@ -32,8 +36,8 @@ router.get('/summary', async (req, res) => {
         const startOfMonth = new Date(y, m - 1, 1);
         const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
 
-        // Resolve o ObjectId correcto (req.institutionId é definido pelo middleware auth)
-        const institutionId = req.institutionId || req.user?.institution?._id || req.user.institution;
+        const rawInstId = req.institutionId || req.user?.institution?._id || req.user.institution;
+        const institutionId = toObjectId(rawInstId);
 
         // Saldo Inicial = Base da Instituição + todas as entradas até ao início do mês - todas as saídas
         const institution = await Institution.findById(institutionId).select('settings.initialBalance');
@@ -106,13 +110,14 @@ router.get('/summary', async (req, res) => {
 
 // @route   PUT /api/cashflow/initial-balance
 // @desc    Configurar saldo inicial de caixa
-// @access  Private (Owner/Manager)
-router.put('/initial-balance', protect, authorize('owner', 'manager', 'super_admin'), async (req, res) => {
+// @access  Private (Owner/Manager/Admin/Financial)
+router.put('/initial-balance', protect, authorize('owner', 'manager', 'admin', 'financial', 'super_admin'), auditAction('Institution', 'update_initial_balance', 'high'), async (req, res) => {
     try {
         const { initialBalance } = req.body;
+        const parsedBalance = parseFloat(initialBalance);
 
-        if (initialBalance === undefined || initialBalance === null || isNaN(parseFloat(initialBalance))) {
-            return res.status(400).json({ success: false, message: 'Saldo inicial inválido' });
+        if (initialBalance === undefined || initialBalance === null || isNaN(parsedBalance) || parsedBalance < 0) {
+            return res.status(400).json({ success: false, message: 'Saldo inicial inválido (deve ser >= 0)' });
         }
 
         const institution = await Institution.findByIdAndUpdate(
@@ -171,19 +176,20 @@ router.get('/transactions', async (req, res) => {
 
 // @route   POST /api/cashflow/transaction
 // @desc    Registar nova transação (entrada/saída manual)
-router.post('/transaction', async (req, res) => {
+router.post('/transaction', protect, authorize('owner', 'manager', 'admin', 'financial', 'super_admin'), auditAction('CashTransaction', 'create', 'high'), async (req, res) => {
     try {
         const { type, category, amount, description, paymentMethod, date, reference } = req.body;
+        const numAmount = parseFloat(amount);
 
-        if (!type || !category || !amount) {
-            return res.status(400).json({ success: false, message: 'Tipo, categoria e montante são obrigatórios' });
+        if (!type || !category || isNaN(numAmount) || numAmount <= 0) {
+            return res.status(400).json({ success: false, message: 'Tipo, categoria e montante positivo são obrigatórios' });
         }
 
         const tx = await CashTransaction.create({
             institution: req.institutionId || req.user?.institution?._id || req.user.institution,
             type,
             category,
-            amount: parseFloat(amount),
+            amount: Math.round(numAmount * 100) / 100,
             description,
             paymentMethod,
             date: date ? new Date(date) : new Date(),
@@ -198,31 +204,21 @@ router.post('/transaction', async (req, res) => {
 });
 
 // @route   PUT /api/cashflow/transaction/:id
-// @desc    Editar transação
-router.put('/transaction/:id', async (req, res) => {
-    try {
-        const tx = await CashTransaction.findOneAndUpdate(
-            { _id: req.params.id, institution: req.institutionId || req.user?.institution?._id || req.user.institution },
-            req.body,
-            { new: true, runValidators: true }
-        );
-        if (!tx) return res.status(404).json({ success: false, message: 'Transação não encontrada' });
-        res.json({ success: true, data: tx });
-    } catch (error) {
-        res.status(500).json({ success: false, message: 'Erro ao editar transação', error: error.message });
-    }
+// @desc    Livro-razão imutável — edição directa proibida (use lançamento de ajuste/estorno)
+router.put('/transaction/:id', protect, authorize('owner', 'manager', 'admin', 'financial', 'super_admin'), async (req, res) => {
+    return res.status(403).json({
+        success: false,
+        message: 'Os lançamentos de caixa são imutáveis para conformidade financeira. Registe um movimento de ajuste/estorno em vez de alterar o lançamento.'
+    });
 });
 
 // @route   DELETE /api/cashflow/transaction/:id
-// @desc    Eliminar transação
-router.delete('/transaction/:id', async (req, res) => {
-    try {
-        const tx = await CashTransaction.findOneAndDelete({ _id: req.params.id, institution: req.institutionId || req.user?.institution?._id || req.user.institution });
-        if (!tx) return res.status(404).json({ success: false, message: 'Transação não encontrada' });
-        res.json({ success: true, message: 'Transação eliminada' });
-    } catch (error) {
-        res.status(500).json({ success: false, message: 'Erro ao eliminar transação', error: error.message });
-    }
+// @desc    Livro-razão imutável — eliminação directa proibida (use lançamento de estorno)
+router.delete('/transaction/:id', protect, authorize('owner', 'manager', 'admin', 'financial', 'super_admin'), async (req, res) => {
+    return res.status(403).json({
+        success: false,
+        message: 'Os lançamentos de caixa não podem ser eliminados para preservar a pista de auditoria. Registe um movimento de estorno.'
+    });
 });
 
 // @route   GET /api/cashflow/daily-balance
@@ -237,7 +233,7 @@ router.get('/daily-balance', async (req, res) => {
         const txs = await CashTransaction.aggregate([
             {
                 $match: {
-                    institution: req.institutionId || req.user?.institution?._id || req.user.institution,
+                    institution: toObjectId(req.institutionId || req.user?.institution?._id || req.user.institution),
                     date: { $gte: start, $lte: end }
                 }
             },

@@ -31,7 +31,9 @@ const MOCKS = {
   'react-native-sound':               path.resolve(__dirname, 'mocks', 'sound.js'),
 
   // Encrypted Storage: RNEncryptedStorage is undefined (usa AsyncStorage como backend)
-  'react-native-encrypted-storage':   path.resolve(__dirname, 'mocks', 'encrypted-storage.js'),
+  ...(process.env.NODE_ENV !== 'production'
+    ? { 'react-native-encrypted-storage': path.resolve(__dirname, 'mocks', 'encrypted-storage.js') }
+    : {}),
 
   // WebRTC: WebRTCModule not found (Zegocloud usa SDK próprio para vídeo)
   'react-native-webrtc':              path.resolve(__dirname, 'mocks', 'webrtc.js'),

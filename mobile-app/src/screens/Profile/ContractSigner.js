@@ -11,6 +11,10 @@ const ContractSigner = ({ route, navigation }) => {
     const { showAlert } = useAlert();
 
     const handleSign = async () => {
+        if (!creditId) {
+            showAlert('Erro', 'Nenhum crédito associado foi selecionado para assinatura.');
+            return;
+        }
         setLoading(true);
         try {
             await api.post(`/credits/${creditId}/sign-contract`, {
@@ -21,11 +25,26 @@ const ContractSigner = ({ route, navigation }) => {
             showAlert('Sucesso', 'Contrato assinado digitalmente!');
             setTimeout(() => navigation.goBack(), 1500);
         } catch (error) {
-            showAlert('Erro', 'Não foi possível processar a assinatura.');
+            showAlert('Erro', error.response?.data?.message || 'Não foi possível processar a assinatura.');
         } finally {
             setLoading(false);
         }
     };
+
+    if (!creditId) {
+        return (
+            <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', padding: 24 }]}>
+                <Feather name="file-text" size={42} color="#64748b" />
+                <Text style={[styles.title, { marginTop: 12, textAlign: 'center' }]}>Nenhum Contrato Selecionado</Text>
+                <Text style={[styles.subtitle, { textAlign: 'center', marginBottom: 20 }]}>
+                    Aceda a "Meus Créditos" para selecionar um contrato pendente de assinatura.
+                </Text>
+                <TouchableOpacity style={[styles.signBtn, { paddingHorizontal: 24 }]} onPress={() => navigation.goBack()}>
+                    <Text style={styles.signBtnText}>Voltar</Text>
+                </TouchableOpacity>
+            </View>
+        );
+    }
 
     return (
         <View style={styles.container}>

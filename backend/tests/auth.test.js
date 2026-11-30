@@ -108,13 +108,15 @@ describe('Auth Routes (ESM Mocks)', () => {
                 toJSON: () => ({ ...userData, _id: '507f1f77bcf86cd799439012' })
             };
 
-            // Using mockReturnValue for chainable query
-            // In controller: const user = await User.findOne(...).select('+password');
-            // So User.findOne must return an object with select() method.
-            const mockPopulate2 = jest.fn().mockResolvedValue(mockUser);
-            const mockPopulate1 = jest.fn().mockReturnValue({ populate: mockPopulate2 });
-            const mockSelect = jest.fn().mockReturnValue({ populate: mockPopulate1 });
-            User.findOne.mockReturnValue({ select: mockSelect });
+            // In controller: User.findOne(...).select(...).populate('institution').populate('activeInstitution').populate('customRole')
+            const mockChain = {
+                select: jest.fn(),
+                populate: jest.fn(),
+                then: (resolve) => resolve(mockUser),
+            };
+            mockChain.select.mockReturnValue(mockChain);
+            mockChain.populate.mockReturnValue(mockChain);
+            User.findOne.mockReturnValue(mockChain);
 
             const res = await request(app)
                 .post('/api/auth/login')

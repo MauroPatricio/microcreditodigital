@@ -3,8 +3,7 @@ import mongoose from 'mongoose';
 const simulationSchema = new mongoose.Schema({
     simulationNumber: {
         type: String,
-        required: true,
-        unique: true
+        required: true
     },
     institution: {
         type: mongoose.Schema.Types.ObjectId,
@@ -83,6 +82,8 @@ simulationSchema.pre('validate', async function (next) {
     }
     next();
 });
+
+simulationSchema.index({ institution: 1, simulationNumber: 1 }, { unique: true });
 
 const Simulation = mongoose.model('Simulation', simulationSchema);
 

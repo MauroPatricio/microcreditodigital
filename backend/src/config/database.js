@@ -3,8 +3,9 @@ import mongoose from 'mongoose';
 const connectDB = async () => {
   try {
     const conn = await mongoose.connect(process.env.MONGODB_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
+      maxPoolSize: 20,
+      serverSelectionTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
     });
 
     console.log('✅ MongoDB conectado com sucesso!');
@@ -24,7 +25,11 @@ const connectDB = async () => {
       console.error('   💡 Adicione o IP do servidor à whitelist no MongoDB Atlas');
     }
 
-    // Não encerra o processo, permite que o servidor continue rodando
+    if (process.env.NODE_ENV === 'production') {
+      throw error;
+    }
+
+    // Em desenvolvimento local, permite que o servidor continue sem conexão ao MongoDB
     console.log('⚠️  Servidor continuará rodando sem conexão ao MongoDB');
     return null;
   }

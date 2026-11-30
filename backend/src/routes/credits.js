@@ -373,32 +373,41 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             });
         }
 
-        const { amount, term, purpose, collateral, clientId, periodicity, interestRate, amortizationType } = req.body;
+        const { amount, term, purpose, collateral, clientId, periodicity, interestRate, amortizationType, isPEP } = req.body;
 
-        // Se um clientId for passado (por um agente), usamos ele. Caso contrário, usamos o req.user._id
-        const effectiveClientId = (['agent', 'manager', 'owner'].includes(req.user.role) && clientId) ? clientId : req.user._id;
+        // Se um clientId for passado por staff autorizado, usamos ele. Caso contrário, usamos o req.user._id
+        const staffCreatorRoles = ['agent', 'representative', 'manager', 'owner', 'admin', 'supervisor', 'super_admin'];
+        const effectiveClientId = (staffCreatorRoles.includes(req.user.role) && clientId) ? clientId : req.user._id;
         const client = await User.findById(effectiveClientId);
 
         if (!client) {
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
 
-        // Verificar se cliente tem todos os documentos obrigatórios submetidos
-        if (req.user.role === 'client') {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
-            const userDocs = await Document.find({
-                client: client._id,
-                type: { $in: REQUIRED_DOC_TYPES },
-                $or: [
-                    { isVerified: true },
-                    { rejectionReason: { $exists: false } },
-                    { rejectionReason: null },
-                    { rejectionReason: '' }
-                ]
-            });
+        // Garantir que staff só submete pedidos para clientes da sua instituição
+        const reqInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+        if (req.user.role !== 'super_admin' && client.institution && reqInstId && client.institution.toString() !== reqInstId) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
 
-            const submittedTypes = new Set(userDocs.map(d => d.type));
-            const missing = REQUIRED_DOC_TYPES.filter(t => !submittedTypes.has(t));
+        // Validar documentos obrigatórios e elegibilidade KYC do cliente
+        const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+        const userDocs = await Document.find({
+            client: client._id,
+            type: { $in: REQUIRED_DOC_TYPES },
+            $or: [
+                { isVerified: true },
+                { rejectionReason: { $exists: false } },
+                { rejectionReason: null },
+                { rejectionReason: '' }
+            ]
+        });
+
+        const submittedTypes = new Set(userDocs.map(d => d.type));
+        const missing = REQUIRED_DOC_TYPES.filter(t => !submittedTypes.has(t));
+        const allVerifiedDocs = userDocs.filter(d => d.isVerified).length >= REQUIRED_DOC_TYPES.length;
+
+        if (req.user.role === 'client') {
             if (missing.length > 0) {
                 return res.status(403).json({
                     success: false,
@@ -407,61 +416,70 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
                 });
             }
 
-            // Validar se o cliente ou seus documentos já foram validados pela instituição
-            const allVerified = userDocs.filter(d => d.isVerified).length >= REQUIRED_DOC_TYPES.length;
-            if (!client.isVerified && !allVerified) {
+            if (!client.isVerified && !allVerifiedDocs) {
                 return res.status(403).json({
                     success: false,
                     message: 'A sua documentação e perfil encontram-se em análise. Aguarde a validação pela instituição antes de submeter o pedido de crédito.'
                 });
             }
+        } else if (!client.isVerified && !allVerifiedDocs && missing.length > 0 && req.body.skipKycCheck !== true) {
+            return res.status(400).json({
+                success: false,
+                message: 'O cliente ainda não possui documentação KYC completa nem verificação activa.',
+                missingDocuments: missing
+            });
+        }
 
-            // Validar limite de crédito autorizado do cliente
-            let targetInstId = req.institutionId || req.institution?._id || req.institution || client.institution;
-            if (targetInstId && typeof targetInstId === 'object' && targetInstId._id) {
-                targetInstId = targetInstId._id;
-            }
-            let instObj = null;
-            if (targetInstId) {
-                try {
-                    instObj = await Institution.findById(targetInstId);
-                } catch (err) {}
-            }
-            if (!instObj) {
-                instObj = await Institution.findOne({ isActive: true }) || await Institution.findOne();
-            }
-            const clientEffectiveLimit = await getClientEffectiveLimit(client, instObj);
-            if (parseFloat(amount) > clientEffectiveLimit) {
-                return res.status(403).json({
+        // Resolver instituição e validar limites min/max e limite progressivo do cliente
+        let targetInstId = req.institutionId || req.institution?._id || req.institution || client.institution;
+        if (targetInstId && typeof targetInstId === 'object' && targetInstId._id) {
+            targetInstId = targetInstId._id;
+        }
+        let instObj = targetInstId ? await Institution.findById(targetInstId).catch(() => null) : null;
+        if (!instObj) {
+            instObj = await Institution.findOne({ isActive: true }) || await Institution.findOne();
+        }
+
+        const simConfig = instObj?.settings?.creditSimulator;
+        const minAllowed = simConfig?.minAmount || instObj?.settings?.loanLimits?.min || 100;
+        const parsedAmount = parseFloat(amount);
+        if (parsedAmount < minAllowed) {
+            return res.status(400).json({
+                success: false,
+                message: `O montante mínimo permitido pela instituição é ${minAllowed.toLocaleString('pt-MZ')} MT.`
+            });
+        }
+
+        const clientEffectiveLimit = await getClientEffectiveLimit(client, instObj);
+        if (req.user.role === 'client' && parsedAmount > clientEffectiveLimit) {
+            return res.status(403).json({
+                success: false,
+                message: `O valor solicitado (${parsedAmount.toLocaleString('pt-MZ')} MT) excede o seu limite de crédito autorizado (${clientEffectiveLimit.toLocaleString('pt-MZ')} MT).`
+            });
+        }
+
+        const numTerm = parseInt(term, 10);
+        if (req.user.role === 'client' && [15, 21, 30].includes(numTerm)) {
+            const simTerms = simConfig?.terms || [];
+            const foundTerm = simTerms.find(t => Number(t.days) === numTerm);
+            if (foundTerm && !foundTerm.active) {
+                return res.status(400).json({
                     success: false,
-                    message: `O valor solicitado (${parseFloat(amount).toLocaleString('pt-MZ')} MT) excede o seu limite de crédito autorizado (${clientEffectiveLimit.toLocaleString('pt-MZ')} MT).`
+                    message: `O prazo de ${numTerm} dias não está ativo para solicitação nesta instituição.`
                 });
-            }
-
-            // Se for prazo de microcrédito (15, 21, 30 dias), validar se está ativo
-            const numTerm = parseInt(term);
-            if ([15, 21, 30].includes(numTerm)) {
-                const simTerms = instObj?.settings?.creditSimulator?.terms || [];
-                const foundTerm = simTerms.find(t => Number(t.days) === numTerm);
-                if (foundTerm && !foundTerm.active) {
-                    return res.status(400).json({
-                        success: false,
-                        message: `O prazo de ${numTerm} dias não está ativo para solicitação nesta instituição.`
-                    });
-                }
             }
         }
 
-        // Verificar se cliente tem créditos ativos não pagos
-        const activeCredits = await Credit.find({
+        // Verificar se cliente tem pedidos em curso ou créditos activos/em atraso (prevenção de duplicados)
+        const existingOpenCredits = await Credit.find({
             client: effectiveClientId,
-            status: { $in: ['active', 'defaulted'] }
+            status: { $in: ['pending', 'submitted', 'under_analysis', 'under_review', 'waiting_documents', 'awaiting_correction', 'recommended', 'approved', 'active', 'overdue', 'defaulted'] }
         });
 
-        if (activeCredits.length > 0) {
+        if (existingOpenCredits.length > 0) {
             return res.status(400).json({
                 success: false,
-                message: 'O cliente já possui um crédito ativo.'
+                message: 'O cliente já possui um pedido de crédito em curso ou um crédito activo/em atraso.'
             });
         }
 
@@ -503,8 +521,13 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         const allClientCredits = await Credit.find({ client: effectiveClientId });
         const confidenceData = await calculateConfidence(client, allClientCredits);
 
-        const instId = req.institutionId || req.institution?._id || req.institution;
-        let effectiveRate = interestRate || req.institution?.settings?.interestRates?.default || 15;
+        const instId = req.institutionId || req.institution?._id || req.institution || client.institution;
+        const simTermCfg = simConfig?.terms?.find(t => Number(t.days) === numTerm);
+        const defaultInstitutionRate = simTermCfg?.interestRate ?? instObj?.settings?.interestRates?.default ?? req.institution?.settings?.interestRates?.default ?? 15;
+        // Clientes nunca podem sobrepor a taxa de juro manualmente
+        let effectiveRate = req.user.role === 'client'
+            ? defaultInstitutionRate
+            : (interestRate !== undefined && interestRate !== null ? Number(interestRate) : defaultInstitutionRate);
         let appliedPromo = null;
         let appliedPackage = null;
         const normalizedCoupon = req.body.couponCode ? req.body.couponCode.trim().toUpperCase() : null;
@@ -537,13 +560,16 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         const credit = await Credit.create({
             client: effectiveClientId,
             institution: instId,
-            amount,
-            term,
-            periodicity: periodicity || 'monthly',
-            amortizationType: amortizationType || 'price',
+            agent: ['agent', 'representative'].includes(req.user.role) ? req.user._id : client.registeredBy || undefined,
+            createdBy: req.user._id,
+            amount: parsedAmount,
+            term: numTerm,
+            periodicity: periodicity || ([15, 21, 30].includes(numTerm) ? 'daily' : 'monthly'),
+            amortizationType: amortizationType || simConfig?.calculationMethod || 'price',
             interestRate: effectiveRate,
             purpose,
             collateral,
+            isPEP: Boolean(isPEP ?? client.isPEP),
             promotion: appliedPromo?._id,
             creditPackage: appliedPackage?._id,
             couponCode: appliedPromo?.code || normalizedCoupon,
@@ -873,6 +899,7 @@ router.get('/:id', protect, async (req, res) => {
                 message: 'Crédito não encontrado'
             });
         }
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
         // Verificar permissão
         const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
@@ -908,6 +935,16 @@ const resolveAmountFromReq = async (req) => {
     return req.body.approvedAmount || (credit ? credit.amount : 0);
 };
 
+const ensureSameCreditInstitution = (credit, req, res) => {
+    const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+    const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+    if (req.user.role !== 'super_admin' && (!creditInstId || creditInstId !== currentInstId)) {
+        res.status(403).json({ success: false, message: 'Acesso negado a crédito de outra instituição.' });
+        return false;
+    }
+    return true;
+};
+
 // @route   PUT /api/credits/:id/analyze
 // @desc    Registar análise de crédito
 // @access  Private
@@ -916,9 +953,16 @@ router.put('/:id/analyze', protect, requirePermission('creditos.analyze'), audit
         const { riskNotes, recommendedAmount } = req.body;
         const credit = await Credit.findById(req.params.id);
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
+
+        if (!['pending', 'submitted', 'under_review', 'waiting_documents'].includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'Este crédito já saiu da etapa inicial para análise.' });
+        }
 
         credit.status = 'under_analysis';
         credit.currentStage = 'analysis';
+        credit.analyzedBy = req.user._id;
+        credit.analyzedAt = new Date();
         if (!credit.makerChecker) credit.makerChecker = {};
         credit.makerChecker.analyzedBy = req.user._id;
         credit.makerChecker.analyzedAt = new Date();
@@ -1344,6 +1388,10 @@ router.put('/:id/recommend', protect, requirePermission('creditos.recommend'), a
         const { recommendation, comment } = req.body;
         const credit = await Credit.findById(req.params.id);
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
+        if (!PRE_APPROVAL_STATUSES.includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'Apenas créditos em fase pré-aprovação podem receber recomendação.' });
+        }
 
         credit.status = 'recommended';
         credit.currentStage = 'recommendation';
@@ -1369,6 +1417,7 @@ router.put('/:id/reject', protect, requirePermission('creditos.reject', ['manage
         const { reason } = req.body;
         const credit = await Credit.findById(req.params.id);
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
         if (!PRE_APPROVAL_STATUSES.includes(credit.status)) {
             return res.status(400).json({
@@ -1430,6 +1479,7 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
                 message: 'Crédito não encontrado'
             });
         }
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
         if (credit.status === 'awaiting_correction') {
             return res.status(400).json({
@@ -1488,7 +1538,8 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         // O pre-save hook do Mongoose calculará monthlyPayment e totalPayable automaticamente
         await credit.save();
 
-        // Gerar parcelas via Simulation Service garantindo matemática idêntica
+        // Limpar parcelas antigas caso existam (idempotência) e gerar plano de amortização via Simulation Service
+        await Installment.deleteMany({ credit: credit._id });
         const simulation = simulationService.calculateSimulation(
             credit.approvedAmount,
             credit.term,
@@ -1518,24 +1569,17 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         }
 
         credit.installments = installments;
+        credit.monthlyPayment = simulation.summary.paymentAmount;
+        credit.totalInterest = simulation.summary.totalInterest;
+        credit.totalPayable = simulation.summary.totalPayable;
+        credit.remainingBalance = simulation.summary.totalPayable;
         if (!credit.firstDueDate && simulation.schedule[0]?.dueDate) {
             credit.firstDueDate = simulation.schedule[0].dueDate;
         }
         await credit.save();
 
-        // Criar transação de saída no caixa automaticamente (Controlo Automático de Caixa)
-        const clientForTx = await User.findById(credit.client);
-        await CashTransaction.create({
-            institution: credit.institution,
-            type: 'saida',
-            category: 'emprestimo_concedido',
-            amount: credit.approvedAmount,
-            description: `Empréstimo aprovado para ${clientForTx ? clientForTx.name : 'Cliente'}`,
-            reference: credit.loanNumber || credit._id.toString(),
-            paymentMethod: 'dinheiro', // Default, a alteração de método pode ser no desembolso
-            date: new Date(),
-            createdBy: req.user._id
-        });
+        // NOTA FINANCEIRA: A saída de caixa (desembolso) é registada no acto do desembolso efectivo (/approve-disbursement)
+        // para que o livro de caixa nunca registe saída antes do dinheiro sair.
 
         // Calcular comissão do agente automaticamente
         const client = await User.findById(credit.client);
@@ -1605,9 +1649,9 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
 
 
 // @route   PUT /api/credits/:id/disburse
-// @desc    Desembolsar crédito
-// @access  Private (Manager/Owner)
-router.put('/:id/disburse', protect, authorize('manager', 'owner', 'super_admin', 'financial', 'admin'), auditAction('Credit', 'disburse', 'high'), async (req, res) => {
+// @desc    Solicitar desembolso do crédito (Maker Action)
+// @access  Private (Permission creditos.disburse / Manager / Owner / Financial)
+router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), auditAction('Credit', 'disburse', 'high'), async (req, res) => {
     try {
         const { disbursementMethod } = req.body;
 
@@ -1619,10 +1663,7 @@ router.put('/:id/disburse', protect, authorize('manager', 'owner', 'super_admin'
                 message: 'Crédito não encontrado'
             });
         }
-
-        console.log(`[DEBUG DISBURSE] Credit ID: ${credit._id}`);
-        console.log(`[DEBUG DISBURSE] Status: ${credit.status}`);
-        console.log(`[DEBUG DISBURSE] Contract Status: ${credit.contractStatus}`);
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
         if (credit.status !== 'approved' || credit.contractStatus !== 'signed') {
             return res.status(400).json({
@@ -1631,11 +1672,19 @@ router.put('/:id/disburse', protect, authorize('manager', 'owner', 'super_admin'
             });
         }
 
-        // MAKER ACTION: Solicitar Desembolso
+        if (['awaiting_disbursement', 'disbursing'].includes(credit.currentStage)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Este crédito já possui um pedido de desembolso em curso.'
+            });
+        }
+
+        // MAKER ACTION: Solicitar Desembolso preservando analyzedBy original
         credit.currentStage = 'awaiting_disbursement';
         credit.disbursementMethod = disbursementMethod || 'mpesa';
-        
+
         credit.makerChecker = {
+            ...(credit.makerChecker?.toObject ? credit.makerChecker.toObject() : (credit.makerChecker || {})),
             requestedBy: req.user._id,
             requestedAt: new Date(),
             status: 'pending'
@@ -1665,94 +1714,148 @@ router.put('/:id/disburse', protect, authorize('manager', 'owner', 'super_admin'
 });
 
 // @route   PUT /api/credits/:id/approve-disbursement
-// @desc    Aprovar o desembolso do crédito (Checker Action)
-// @access  Private (Manager/Owner/Super Admin)
+// @desc    Aprovar e executar desembolso atómico do crédito (Checker Action)
+// @access  Private (Manager/Owner/Financial/Super Admin)
 router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', 'super_admin', 'financial', 'admin'), auditAction('Credit', 'approve_disbursement', 'high'), async (req, res) => {
+    let lockedCredit = null;
     try {
-        const credit = await Credit.findById(req.params.id);
+        const existing = await Credit.findById(req.params.id);
 
-        if (!credit) {
+        if (!existing) {
             return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         }
+        if (!ensureSameCreditInstitution(existing, req, res)) return;
 
-        if (credit.currentStage !== 'awaiting_disbursement') {
-            return res.status(400).json({ success: false, message: 'Este crédito não está aguardando liberação de fundos' });
+        if (existing.currentStage !== 'awaiting_disbursement' || existing.status !== 'approved') {
+            return res.status(400).json({ success: false, message: 'Este crédito não está aprovado a aguardar liberação de fundos' });
         }
 
-        // Validação MAKER-CHECKER (O Checker não pode ser o Maker)
-        // Permitimos bypass apenas se for o owner da instituição e forçado (mas por segurança bloqueamos estritamente)
-        if (credit.makerChecker?.requestedBy?.toString() === req.user._id.toString()) {
+        if (existing.makerChecker?.requestedBy?.toString() === req.user._id.toString()) {
             return res.status(403).json({
                 success: false,
                 message: 'Acesso Negado: O utilizador que solicitou o desembolso (Maker) não pode ser o mesmo a autorizar (Checker).'
             });
         }
 
-        // CHECKER ACTION: Aprovar Desembolso
-        credit.status = 'active';
-        credit.currentStage = 'disbursement';
-        credit.disbursedAt = new Date();
-        
-        credit.makerChecker.approvedBy = req.user._id;
-        credit.makerChecker.approvedAt = new Date();
-        credit.makerChecker.status = 'approved';
+        // Verificar disponibilidade de caixa antes de trancar
+        const currentBalance = await cashflowService.getCurrentBalance(existing.institution);
+        if (existing.approvedAmount > currentBalance) {
+            return res.status(400).json({
+                success: false,
+                message: 'Saldo insuficiente em caixa para executar este desembolso.'
+            });
+        }
 
-        credit.workflowHistory.push({
-            stage: 'disbursement',
-            action: 'disbursed',
-            performedBy: req.user._id,
-            comment: `Crédito desembolsado definitivamente via ${credit.disbursementMethod}. Checker: ${req.user.name}`
-        });
+        // Lock condicional atómico (idempotência / previne duplo desembolso concorrente)
+        lockedCredit = await Credit.findOneAndUpdate(
+            { _id: existing._id, institution: existing.institution, currentStage: 'awaiting_disbursement', status: 'approved' },
+            { $set: { currentStage: 'disbursing' } },
+            { new: true }
+        );
 
-        const client = await User.findById(credit.client);
+        if (!lockedCredit) {
+            return res.status(409).json({
+                success: false,
+                message: 'O desembolso já está a ser processado ou foi concluído por outro pedido.'
+            });
+        }
+
+        const client = await User.findById(lockedCredit.client);
+        let mpesaTxId = null;
 
         // Desembolso via M-Pesa B2C se escolhido
-        if (credit.disbursementMethod === 'mpesa') {
+        if (lockedCredit.disbursementMethod === 'mpesa') {
             const mpesaResult = await mpesaService.executeMpesaPayout({
-                amount: credit.approvedAmount,
-                phoneNumber: client.phone,
-                referenceId: credit._id.toString()
+                amount: lockedCredit.approvedAmount,
+                phoneNumber: client?.phone,
+                referenceId: lockedCredit._id.toString()
             });
 
             if (!mpesaResult.success) {
+                await Credit.findByIdAndUpdate(lockedCredit._id, { $set: { currentStage: 'awaiting_disbursement' } });
                 return res.status(400).json({
                     success: false,
                     message: `Falha no desembolso M-Pesa: ${mpesaResult.errorMessage}`
                 });
             }
+            mpesaTxId = mpesaResult.transactionId;
+        }
 
-            credit.workflowHistory.push({
+        // Concluir estado de desembolso
+        lockedCredit.status = 'active';
+        lockedCredit.currentStage = 'disbursement';
+        lockedCredit.disbursedAt = new Date();
+        lockedCredit.makerChecker.approvedBy = req.user._id;
+        lockedCredit.makerChecker.approvedAt = new Date();
+        lockedCredit.makerChecker.status = 'approved';
+        if (!lockedCredit.remainingBalance || lockedCredit.remainingBalance <= 0) {
+            lockedCredit.remainingBalance = Math.max(0, (lockedCredit.totalPayable || lockedCredit.approvedAmount) - (lockedCredit.totalPaid || 0));
+        }
+
+        lockedCredit.workflowHistory.push({
+            stage: 'disbursement',
+            action: 'disbursed',
+            performedBy: req.user._id,
+            comment: `Crédito desembolsado definitivamente via ${lockedCredit.disbursementMethod}. Checker: ${req.user.name}`
+        });
+
+        if (mpesaTxId) {
+            lockedCredit.workflowHistory.push({
                 stage: 'disbursement',
                 action: 'mpesa_success',
                 performedBy: req.user._id,
-                comment: `Transferência M-Pesa concluída. TX ID: ${mpesaResult.transactionId}`
+                comment: `Transferência M-Pesa concluída. TX ID: ${mpesaTxId}`
             });
         }
 
-        await credit.save();
+        await lockedCredit.save();
+
+        // Registar saída efectiva no Fluxo de Caixa (apenas após confirmação do desembolso)
+        const cashMethodMap = {
+            mpesa: 'mpesa',
+            emola: 'emola',
+            bank_transfer: 'transferencia',
+            cash: 'dinheiro'
+        };
+        await cashflowService.registerTransaction({
+            institution: lockedCredit.institution,
+            type: 'saida',
+            category: 'emprestimo_concedido',
+            amount: lockedCredit.approvedAmount,
+            description: `Desembolso de empréstimo para ${client ? client.name : 'Cliente'}`,
+            reference: lockedCredit.loanNumber || lockedCredit._id.toString(),
+            paymentMethod: cashMethodMap[lockedCredit.disbursementMethod] || 'outro',
+            date: lockedCredit.disbursedAt,
+            createdBy: req.user._id
+        });
 
         // Ativar bónus pendentes de promoções associadas ao crédito
         try {
-            await promotionService.activatePendingBonusesOnDisbursement(credit);
+            await promotionService.activatePendingBonusesOnDisbursement(lockedCredit);
         } catch (bonusErr) {
             console.error('[Promotion] Erro ao ativar bónus no desembolso:', bonusErr.message);
         }
 
-        await smsService.sendDisbursementNotice(
-            client.phone,
-            credit.approvedAmount,
-            credit.disbursementMethod,
-            req.institution,
-            req.user._id,
-            credit._id
-        );
+        if (client?.phone) {
+            await smsService.sendDisbursementNotice(
+                client.phone,
+                lockedCredit.approvedAmount,
+                lockedCredit.disbursementMethod,
+                req.institution,
+                req.user._id,
+                lockedCredit._id
+            ).catch(() => {});
+        }
 
         res.json({
             success: true,
             message: `Desembolso autorizado e concluído com sucesso.`,
-            data: { credit }
+            data: { credit: lockedCredit }
         });
     } catch (error) {
+        if (lockedCredit && lockedCredit.currentStage === 'disbursing') {
+            await Credit.findByIdAndUpdate(lockedCredit._id, { $set: { currentStage: 'awaiting_disbursement' } }).catch(() => {});
+        }
         res.status(500).json({
             success: false,
             message: 'Erro ao aprovar desembolso',
@@ -1803,6 +1906,10 @@ router.post('/:id/generate-contract', protect, authorize('owner', 'manager', 'ad
         const credit = await Credit.findById(req.params.id);
 
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
+        if (!['approved', 'active', 'overdue'].includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'Contrato só pode ser gerado após aprovação do crédito.' });
+        }
 
         const pdfBuffer = await contractService.generateContractPDF(credit._id, templateName);
         const fileName = `contract-${credit._id}-${Date.now()}.pdf`;
@@ -1855,7 +1962,10 @@ router.post('/:id/sign-contract', protect, auditAction('Credit', 'sign_contract'
         const credit = await Credit.findById(req.params.id);
 
         if (!credit || credit.client.toString() !== req.user._id.toString()) {
-            return res.status(404).json({ success: false, message: 'Acesso negado' });
+            return res.status(403).json({ success: false, message: 'Acesso negado' });
+        }
+        if (!['approved', 'active'].includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'O contrato só pode ser assinado após aprovação do crédito.' });
         }
 
         credit.contractStatus = 'signed';
@@ -1874,6 +1984,10 @@ router.post('/:id/sign-contract', protect, auditAction('Credit', 'sign_contract'
         });
 
         await credit.save();
+        await Contract.updateOne(
+            { credit: credit._id },
+            { $set: { status: 'signed', signedAt: new Date() } }
+        ).catch(() => {});
 
         res.json({
             success: true,
@@ -1947,60 +2061,28 @@ router.post('/:id/reject-contract', protect, authorize('owner', 'manager', 'admi
 });
 
 // @route   PUT /api/credits/:id/installments/:installmentId/toggle-status
-// @desc    Alternar estado da parcela entre pago e pendente
-// @access  Private (Agent/Manager/Owner)
-router.put('/:id/installments/:installmentId/toggle-status', protect, authorize('owner', 'manager', 'agent'), async (req, res) => {
-    try {
-        const { id, installmentId } = req.params;
-        const credit = await Credit.findById(id);
-        if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
-
-        const installment = await Installment.findById(installmentId);
-        if (!installment || installment.credit.toString() !== id) {
-            return res.status(404).json({ success: false, message: 'Parcela não encontrada' });
-        }
-
-        const oldStatus = installment.status;
-        const amount = installment.totalAmount;
-
-        if (oldStatus === 'paid') {
-            // Reverter para pendente
-            installment.status = 'pending';
-            installment.paidAt = undefined;
-            installment.paidAmount = 0;
-            credit.totalPaid = Math.max(0, credit.totalPaid - amount);
-            if (credit.status === 'paid') credit.status = 'active';
-        } else {
-            // Marcar como pago
-            installment.status = 'paid';
-            installment.paidAt = new Date();
-            installment.paidAmount = amount;
-            credit.totalPaid += amount;
-            if (credit.totalPaid >= credit.totalPayable) credit.status = 'paid';
-        }
-
-        await installment.save();
-        await credit.save();
-
-        res.json({
-            success: true,
-            message: `Parcela ${installment.installmentNumber} marcada como ${installment.status === 'paid' ? 'Paga' : 'Pendente'}`,
-            data: { installment, credit }
-        });
-    } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
-    }
+// @desc    Desactivado por conformidade financeira — pagamentos devem ser registados via /api/payments
+// @access  Private (Admin/Manager)
+router.put('/:id/installments/:installmentId/toggle-status', protect, authorize('owner', 'manager', 'agent', 'admin', 'super_admin'), async (req, res) => {
+    return res.status(403).json({
+        success: false,
+        message: 'A alteração directa do estado da parcela foi desactivada. Registe e confirme o pagamento pelo módulo Cobranças (/api/payments) para manter o livro de caixa conciliado.'
+    });
 });
 
 // @route   PUT /api/credits/:id/restructure
 // @desc    Reestruturação de um crédito (alteração de prazos/valores)
 // @access  Private (Manager/Owner)
-router.put('/:id/restructure', protect, authorize('manager', 'owner', 'super_admin'), async (req, res) => {
+router.put('/:id/restructure', protect, authorize('manager', 'owner', 'super_admin'), auditAction('Credit', 'restructure', 'high'), async (req, res) => {
     try {
         const { newTerm, newAmount, reason } = req.body;
         const credit = await Credit.findById(req.params.id);
 
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
+        if (!['active', 'overdue', 'restructured'].includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'Apenas créditos activos ou em atraso podem ser reestruturados.' });
+        }
 
         // Backup do estado anterior na auditoria
         credit.workflowHistory.push({
@@ -2015,8 +2097,6 @@ router.put('/:id/restructure', protect, authorize('manager', 'owner', 'super_adm
         if (newAmount) credit.approvedAmount = newAmount;
 
         credit.status = 'restructured';
-        // O pre-save hook do modelo Credit irá recalcular o totalPayable e monthlyPayment
-
         await credit.save();
 
         res.json({
@@ -2031,12 +2111,13 @@ router.put('/:id/restructure', protect, authorize('manager', 'owner', 'super_adm
 // @route   PUT /api/credits/:id/liquidate
 // @desc    Liquidação antecipada de um crédito com perdão de juros futuros
 // @access  Private (Manager/Owner)
-router.put('/:id/liquidate', protect, authorize('manager', 'owner', 'super_admin'), async (req, res) => {
+router.put('/:id/liquidate', protect, authorize('manager', 'owner', 'super_admin'), auditAction('Credit', 'liquidate', 'high'), async (req, res) => {
     try {
         const credit = await Credit.findById(req.params.id);
         if (!credit) {
             return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         }
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
         if (credit.status !== 'active' && credit.status !== 'overdue') {
             return res.status(400).json({ success: false, message: 'Apenas créditos ativos ou em atraso podem ser liquidados' });
@@ -2046,61 +2127,69 @@ router.put('/:id/liquidate', protect, authorize('manager', 'owner', 'super_admin
         const installments = await Installment.find({ credit: credit._id, status: { $ne: 'paid' } });
 
         let amountToPayCapital = 0;
-        let amountToPayInterest = 0; // Juros de parcelas já em atraso (não perdoados)
+        let amountToPayInterest = 0;
+        let amountToPayLateFee = 0;
         let forgivenInterest = 0;
 
         const now = new Date();
+        const round2 = (v) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
 
-        for (let inst of installments) {
-            const unpaidPrincipal = (inst.principalAmount || 0) - (inst.paidPrincipal || 0);
-            const unpaidInterest = (inst.interestAmount || 0) - (inst.paidInterest || 0);
+        for (const inst of installments) {
+            const totalPrincipal = Number(inst.principal || 0);
+            const totalInterest = Number(inst.interest || 0);
+            const totalLateFee = Number(inst.lateFee || 0);
+            const alreadyPaid = Number(inst.paidAmount || 0);
 
-            amountToPayCapital += unpaidPrincipal;
+            let remPaid = alreadyPaid;
+            const paidLate = Math.min(totalLateFee, remPaid); remPaid = Math.max(0, remPaid - paidLate);
+            const paidInt = Math.min(totalInterest, remPaid); remPaid = Math.max(0, remPaid - paidInt);
+            const paidCap = Math.min(totalPrincipal, remPaid);
 
-            // Se a parcela já venceu, o cliente tem de pagar os juros
+            const unpaidLate = Math.max(0, totalLateFee - paidLate);
+            const unpaidInterest = Math.max(0, totalInterest - paidInt);
+            const unpaidPrincipal = Math.max(0, totalPrincipal - paidCap);
+
+            amountToPayCapital = round2(amountToPayCapital + unpaidPrincipal);
+            amountToPayLateFee = round2(amountToPayLateFee + unpaidLate);
+
             if (new Date(inst.dueDate) < now) {
-                amountToPayInterest += unpaidInterest;
-                inst.paidInterest = (inst.paidInterest || 0) + unpaidInterest;
+                amountToPayInterest = round2(amountToPayInterest + unpaidInterest);
+                inst.paidAmount = round2(totalPrincipal + totalInterest + totalLateFee);
             } else {
-                // Se a parcela é futura, perdoar os juros
-                forgivenInterest += unpaidInterest;
-                inst.interestAmount = inst.paidInterest || 0; // Zera o juro restante para refletir o perdão
-                inst.totalAmount = inst.principalAmount + inst.interestAmount; // Ajusta o total da parcela
+                forgivenInterest = round2(forgivenInterest + unpaidInterest);
+                inst.interest = paidInt;
+                inst.totalAmount = round2(totalPrincipal + inst.interest + totalLateFee);
+                inst.paidAmount = inst.totalAmount;
             }
 
-            inst.paidPrincipal = (inst.paidPrincipal || 0) + unpaidPrincipal;
-            inst.paidAmount = inst.totalAmount;
             inst.status = 'paid';
-            inst.paymentDate = now;
+            inst.paidAt = now;
             await inst.save();
         }
 
-        const totalToPay = amountToPayCapital + amountToPayInterest;
+        const totalToPay = round2(amountToPayCapital + amountToPayInterest + amountToPayLateFee);
 
-        // Atualizar o crédito
-        credit.totalPaid = (credit.totalPaid || 0) + totalToPay;
+        credit.totalPaid = round2((credit.totalPaid || 0) + totalToPay);
         credit.remainingBalance = 0;
         credit.status = 'paid';
         credit.lastPaymentDate = now;
 
-        // Adicionar ao histórico de auditoria
         credit.workflowHistory.push({
             stage: 'disbursement',
             action: 'liquidated_early',
             performedBy: req.user._id,
             timestamp: now,
-            comment: `Liquidação antecipada efetuada. Capital pago: ${amountToPayCapital} MT. Juros perdoados: ${forgivenInterest} MT.`
+            comment: `Liquidação antecipada efetuada. Capital pago: ${amountToPayCapital} MT, Juros vencidos: ${amountToPayInterest} MT, Multas: ${amountToPayLateFee} MT. Juros perdoados: ${forgivenInterest} MT.`
         });
 
         const creditClient = await User.findById(credit.client);
         const clientName = creditClient ? creditClient.name : 'Cliente';
 
-        // Registrar no Fluxo de Caixa separadamente (Capital)
         if (amountToPayCapital > 0) {
             await cashflowService.registerTransaction({
                 institution: credit.institution,
                 type: 'entrada',
-                category: 'reembolso_emprestimo', // Capital recuperado
+                category: 'reembolso_emprestimo',
                 amount: amountToPayCapital,
                 description: `Liquidação antecipada (Capital) - ${clientName}`,
                 reference: credit.loanNumber || credit._id.toString(),
@@ -2110,14 +2199,27 @@ router.put('/:id/liquidate', protect, authorize('manager', 'owner', 'super_admin
             });
         }
 
-        // Registrar no Fluxo de Caixa separadamente (Juros Atrasados, se houver)
         if (amountToPayInterest > 0) {
             await cashflowService.registerTransaction({
                 institution: credit.institution,
                 type: 'entrada',
-                category: 'juros', // Lucro
+                category: 'juros',
                 amount: amountToPayInterest,
                 description: `Liquidação antecipada (Juros Vencidos) - ${clientName}`,
+                reference: credit.loanNumber || credit._id.toString(),
+                paymentMethod: 'dinheiro',
+                createdBy: req.user._id,
+                date: now
+            });
+        }
+
+        if (amountToPayLateFee > 0) {
+            await cashflowService.registerTransaction({
+                institution: credit.institution,
+                type: 'entrada',
+                category: 'multa',
+                amount: amountToPayLateFee,
+                description: `Liquidação antecipada (Multas de Mora) - ${clientName}`,
                 reference: credit.loanNumber || credit._id.toString(),
                 paymentMethod: 'dinheiro',
                 createdBy: req.user._id,

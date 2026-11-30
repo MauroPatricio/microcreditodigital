@@ -131,10 +131,13 @@ export default function CreditSimulatorScreen({ navigation }) {
     const submittedCount = REQUIRED_DOCS.filter(d => submittedDocTypes.has(d.type)).length;
     const allSubmitted = submittedCount === REQUIRED_DOCS.length;
 
-    // Recalcular simulação sempre que o valor ou o prazo alterar
+    // Recalcular simulação sempre que o valor ou o prazo alterar (com debounce de 300ms)
     useEffect(() => {
         if (allSubmitted && !configLoading && amount) {
-            runSimulation();
+            const timer = setTimeout(() => {
+                runSimulation();
+            }, 300);
+            return () => clearTimeout(timer);
         }
     }, [amount, selectedTermDays, allSubmitted, configLoading]);
 

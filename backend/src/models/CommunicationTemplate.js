@@ -3,8 +3,7 @@ import mongoose from 'mongoose';
 const communicationTemplateSchema = new mongoose.Schema({
     name: {
         type: String,
-        required: true,
-        unique: true
+        required: true
     },
     content: {
         type: String,
@@ -34,6 +33,8 @@ const communicationTemplateSchema = new mongoose.Schema({
 }, {
     timestamps: true
 });
+
+communicationTemplateSchema.index({ institution: 1, name: 1 }, { unique: true });
 
 const CommunicationTemplate = mongoose.model('CommunicationTemplate', communicationTemplateSchema);
 

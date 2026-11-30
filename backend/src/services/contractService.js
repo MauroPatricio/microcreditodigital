@@ -18,6 +18,7 @@ class ContractService {
         return new Promise((resolve, reject) => {
             doc.on('data', buffers.push.bind(buffers));
             doc.on('end', () => resolve(Buffer.concat(buffers)));
+            doc.on('error', reject);
 
             // Colors & Styling
             const primaryColor = '#1E3A8A'; // Azul Institucional
@@ -262,6 +263,7 @@ class ContractService {
         return new Promise((resolve, reject) => {
             doc.on('data', buffers.push.bind(buffers));
             doc.on('end', () => resolve(Buffer.concat(buffers)));
+            doc.on('error', reject);
 
             const content = template ? this.parseTemplate(template.content, credit) : this.getDefaultContent(credit);
 
@@ -308,7 +310,7 @@ class ContractService {
     }
 
     parseTemplate(content, credit) {
-        let parsed = content;
+        let parsed = content || '';
         const principalAmount = credit.approvedAmount || credit.amount || 0;
         const totalPayable = credit.totalPayable || ((credit.monthlyPayment || 0) * (credit.term || 0)) || principalAmount;
         const installmentAmount = credit.monthlyPayment || (totalPayable && credit.term ? totalPayable / credit.term : 0);
@@ -316,29 +318,41 @@ class ContractService {
         const endDateStr = credit.endDate
             ? new Date(credit.endDate).toLocaleDateString('pt-MZ')
             : new Date(new Date().setMonth(new Date().getMonth() + (credit.term || 1))).toLocaleDateString('pt-MZ');
+        const periodUnits = {
+            daily: 'dias',
+            weekly: 'semanas',
+            biweekly: 'quinzenas',
+            monthly: 'meses'
+        };
+        const periodUnit = periodUnits[credit.periodicity] || 'meses';
+        const fallbackLoanRef = credit._id ? credit._id.toString().toUpperCase() : 'N/A';
 
         const tags = {
-            '{{loan_number}}': credit.loanNumber || credit._id.toString().toUpperCase(),
+            '{{loan_number}}': credit.loanNumber || fallbackLoanRef,
             '{{client_name}}': credit.client?.name || '',
             '{{client_id}}': credit.client?.identityDocument || '',
-            '{{client_nuit}}': credit.client?.nuit || credit.client?.identityDocument || '',
+            '{{client_bi}}': credit.client?.identityDocument || '',
+            '{{client_nuit}}': credit.client?.nuit || 'N/A',
             '{{client_email}}': credit.client?.email || '',
             '{{client_phone}}': credit.client?.phone || '',
             '{{client_address}}': this.formatAddress(credit.client?.address),
             '{{amount}}': this.formatCurrency(principalAmount),
+            '{{loan_amount}}': this.formatCurrency(principalAmount),
+            '{{currency}}': credit.institution?.settings?.currency || 'MT',
             '{{total_amount}}': this.formatCurrency(totalPayable),
             '{{interest_rate}}': `${credit.interestRate || 0}%`,
-            '{{term}}': `${credit.term || 0} meses`,
+            '{{term}}': `${credit.term || 0} ${periodUnit}`,
             '{{monthly_payment}}': this.formatCurrency(installmentAmount),
             '{{loan_purpose}}': credit.purpose || 'Não especificado',
             '{{start_date}}': startDateStr,
             '{{end_date}}': endDateStr,
+            '{{current_date}}': new Date().toLocaleDateString('pt-MZ'),
             '{{institution_name}}': credit.institution?.name || '',
             '{{institution_nuit}}': credit.institution?.nuit || '',
             '{{institution_logo}}': credit.institution?.logo || ''
         };
         Object.keys(tags).forEach(tag => {
-            parsed = parsed.replace(new RegExp(tag, 'g'), tags[tag]);
+            parsed = parsed.replace(new RegExp(tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), tags[tag]);
         });
         return parsed;
     }

@@ -1,7 +1,9 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import cors from 'cors';
+import compression from 'compression';
 import path from 'path';
+import mongoose from 'mongoose';
 import { fileURLToPath } from 'url';
 import connectDB from './src/config/database.js';
 
@@ -32,6 +34,7 @@ import subscriptionRoutes from './src/routes/subscriptions.js';
 import promotionRoutes from './src/routes/promotions.js';
 import creditPackageRoutes from './src/routes/creditPackages.js';
 import riskRoutes from './src/routes/risk.js';
+import esistafeRoutes from './src/routes/esistafe.js';
 
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -39,24 +42,45 @@ import rateLimit from 'express-rate-limit';
 // Services
 import whatsappService from './src/services/whatsappService.js';
 import whatsappJobs from './src/jobs/whatsappJobs.js';
-import { automatedRemindersJob } from './src/jobs/messageWorker.js';
 import cronService from './src/services/cronService.js';
 
 // Config
 dotenv.config();
-connectDB();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 
 // Security Headers
 app.use(helmet({
     contentSecurityPolicy: false,
-    crossOriginResourcePolicy: { policy: "cross-origin" },
-    frameguard: false // Permite visualização de comprovativos e PDFs em iframes na aplicação
+    crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
+
+app.use(compression());
+
+// CORS allowlist configurável via CORS_ORIGINS / CLIENT_URL
+const configuredOrigins = (process.env.CORS_ORIGINS || process.env.CLIENT_URL || '')
+    .split(',')
+    .map(o => o.trim())
+    .filter(Boolean);
+
+const corsOptions = {
+    origin: (origin, callback) => {
+        if (!origin) return callback(null, true); // mobile apps / curl / same-origin
+        if (configuredOrigins.includes(origin)) return callback(null, true);
+        if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(origin)) {
+            return callback(null, true);
+        }
+        if (configuredOrigins.length === 0 && process.env.NODE_ENV !== 'production') {
+            return callback(null, true);
+        }
+        return callback(new Error('Origem não permitida pela política CORS'));
+    },
+    credentials: true
+};
 
 // Rate Limiting global (500 requisições por 15 minutos por IP)
 const globalLimiter = rateLimit({
@@ -67,24 +91,29 @@ const globalLimiter = rateLimit({
     message: { success: false, message: 'Muitos pedidos a partir deste IP, tente novamente mais tarde.' }
 });
 
-// Rate Limiting mais rigoroso para autenticação (100 requisições por 15 minutos)
+// Rate Limiting rigoroso para autenticação (20 requisições por 15 minutos em produção)
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 100,
+    max: process.env.NODE_ENV === 'production' ? 20 : 100,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: () => process.env.NODE_ENV === 'test',
     message: { success: false, message: 'Demasiadas tentativas de autenticação, tente novamente mais tarde.' }
 });
 
 app.use(globalLimiter);
 
 // Middleware
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(cors(corsOptions));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
-// Static files
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Ficheiros estáticos públicos limitados estritamente a logótipos institucionais
+app.use('/uploads/logos', express.static(path.join(__dirname, 'uploads', 'logos'), {
+    setHeaders: (res) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+    }
+}));
 
 // Routes Middleware
 app.use('/api/auth', authLimiter, authRoutes);
@@ -113,6 +142,7 @@ app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/promotions', promotionRoutes);
 app.use('/api/credit-packages', creditPackageRoutes);
 app.use('/api/risk', riskRoutes);
+app.use('/api/esistafe', esistafeRoutes);
 
 // Root
 app.get('/', (req, res) => {
@@ -149,24 +179,63 @@ app.use((err, req, res, next) => {
     });
 });
 
-// Start Services
-try {
-    import('./src/services/communicationService.js')
-        .then(m => m.default.seedTemplates())
-        .catch(err => console.warn('Aviso ao semear templates de comunicação:', err.message));
-    whatsappService.initializeClient();
-    // Centralizado no cronService: evita envio triplicado de lembretes ao cliente
-    // (whatsappJobs e automatedRemindersJob foram consolidados na rotina matinal das 08:00 do cronService)
-    console.log('   ✓ Serviços de Comunicação e WhatsApp iniciados');
-} catch (error) {
-    console.error('Falha ao iniciar serviços de comunicação:', error);
+const PORT = process.env.PORT || 4000;
+let server;
+
+const startServer = async () => {
+    await connectDB();
+
+    // Start Services
+    try {
+        import('./src/services/communicationService.js')
+            .then(m => m.default.seedTemplates())
+            .catch(err => console.warn('Aviso ao semear templates de comunicação:', err.message));
+        whatsappService.initializeClient();
+        console.log('   ✓ Serviços de Comunicação e WhatsApp iniciados');
+    } catch (error) {
+        console.error('Falha ao iniciar serviços de comunicação:', error);
+    }
+
+    server = app.listen(PORT, () => {
+        console.log(`\nServidor ativo na porta ${PORT}`);
+        console.log(`Ambiente: ${process.env.NODE_ENV || 'development'}`);
+        cronService.start();
+    });
+};
+
+if (process.env.NODE_ENV !== 'test') {
+    startServer().catch((err) => {
+        console.error('Falha crítica no arranque do servidor:', err);
+        process.exit(1);
+    });
 }
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-    console.log(`\nServidor ativo na porta ${PORT}`);
-    console.log(`Ambiente: ${process.env.NODE_ENV || 'development'}`);
-    
-    // Inicia os serviços de agendamento automático
-    cronService.start();
+const shutdown = async (signal) => {
+    console.log(`\n[${signal}] A encerrar servidor graciosamente...`);
+    if (server) {
+        server.close(async () => {
+            try {
+                await mongoose.connection.close();
+            } catch (_) {}
+            process.exit(0);
+        });
+    } else {
+        try {
+            await mongoose.connection.close();
+        } catch (_) {}
+        process.exit(0);
+    }
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+    console.error('[UnhandledRejection]', reason);
 });
+process.on('uncaughtException', (err) => {
+    console.error('[UncaughtException]', err);
+    if (process.env.NODE_ENV === 'production') {
+        shutdown('UNCAUGHT_EXCEPTION');
+    }
+});
+
+export default app;

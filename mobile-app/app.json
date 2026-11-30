@@ -17,7 +17,8 @@
       "bundleIdentifier": "com.taquimola.app",
       "infoPlist": {
         "NSCameraUsageDescription": "TaquiMola precisa aceder à sua câmara para envio de documentos.",
-        "NSPhotoLibraryUsageDescription": "TaquiMola precisa aceder às suas fotos para envio de documentos."
+        "NSPhotoLibraryUsageDescription": "TaquiMola precisa aceder às suas fotos para envio de documentos.",
+        "NSLocationWhenInUseUsageDescription": "TaquiMola precisa da sua localização para registar verificações presenciais e visitas de campo."
       }
     },
     "android": {
@@ -30,7 +31,6 @@
       },
       "edgeToEdgeEnabled": true,
       "permissions": [
-        "CAMERA",
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE",
         "INTERNET",
@@ -38,7 +38,8 @@
         "VIBRATE",
         "RECEIVE_BOOT_COMPLETED",
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION"
       ]
     },
     "web": {
@@ -52,6 +53,12 @@
         }
       ],
       "expo-notifications",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Permita que o TaquiMola aceda à sua localização durante visitas de crédito e cobrança."
+        }
+      ],
       [
         "expo-build-properties",
         {

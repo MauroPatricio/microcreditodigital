@@ -150,7 +150,7 @@ export default function AgentRequestCreditScreen({ route, navigation }) {
                                 amount: numAmount,
                                 term: selectedTerm,
                                 purpose: purpose.trim() || 'Microcrédito',
-                                periodicity: 'monthly'
+                                periodicity: 'daily'
                             });
 
                             if (res.data && res.data.success) {

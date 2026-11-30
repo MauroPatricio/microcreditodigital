@@ -27,7 +27,61 @@ const ClientProfile = () => {
     const [loading, setLoading] = useState(true);
     const [uploading, setUploading] = useState(false);
     const [previewDoc, setPreviewDoc] = useState(null);
+    const [previewBlobUrl, setPreviewBlobUrl] = useState('');
+    const [previewLoading, setPreviewLoading] = useState(false);
     const [contractModalCredit, setContractModalCredit] = useState(null);
+
+    useEffect(() => {
+        let activeUrl = '';
+        let cancelled = false;
+
+        const loadPreviewBlob = async () => {
+            if (!previewDoc?._id) {
+                setPreviewBlobUrl('');
+                return;
+            }
+            setPreviewLoading(true);
+            try {
+                const res = await api.get(`/documents/${previewDoc._id}/view`, { responseType: 'blob' });
+                if (!cancelled && res.data) {
+                    activeUrl = URL.createObjectURL(res.data);
+                    setPreviewBlobUrl(activeUrl);
+                }
+            } catch (error) {
+                console.error('Erro ao pré-visualizar documento:', error);
+                if (!cancelled) setPreviewBlobUrl('');
+            } finally {
+                if (!cancelled) setPreviewLoading(false);
+            }
+        };
+
+        loadPreviewBlob();
+
+        return () => {
+            cancelled = true;
+            if (activeUrl) {
+                URL.revokeObjectURL(activeUrl);
+            }
+        };
+    }, [previewDoc?._id]);
+
+    const handleDownloadDocument = async (doc) => {
+        if (!doc?._id) return;
+        try {
+            const res = await api.get(`/documents/${doc._id}/download`, { responseType: 'blob' });
+            const url = URL.createObjectURL(res.data);
+            const link = document.createElement('a');
+            link.href = url;
+            link.setAttribute('download', doc.originalName || `${doc.type || 'documento'}`);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        } catch (error) {
+            console.error('Erro ao descarregar documento:', error);
+            alert(error.response?.data?.message || 'Não foi possível descarregar o documento.');
+        }
+    };
     const [showUploadModal, setShowUploadModal] = useState(false);
     const [selectedFile, setSelectedFile] = useState(null);
     const [docType, setDocType] = useState('identity_card');
@@ -1092,7 +1146,8 @@ const ClientProfile = () => {
                                                 <FiEye size={18} />
                                             </button>
                                             <button
-                                                onClick={() => window.open(`${api.defaults.baseURL}/documents/${doc._id}/download?token=${localStorage.getItem('token')}`, '_blank')}
+                                                type="button"
+                                                onClick={() => handleDownloadDocument(doc)}
                                                 title="Descarregar Documento"
                                                 className="btn-icon"
                                                 style={{
@@ -1538,32 +1593,37 @@ const ClientProfile = () => {
                                         <FiCheckCircle size={15} /> Documento Aprovado
                                     </div>
                                 )}
-                                <a
-                                    href={`${api.defaults.baseURL}/documents/${previewDoc._id}/download?token=${localStorage.getItem('token')}`}
-                                    target="_blank"
-                                    rel="noreferrer"
+                                <button
+                                    type="button"
+                                    onClick={() => handleDownloadDocument(previewDoc)}
                                     className="btn-action"
                                     style={{
                                         background: 'var(--accent)',
                                         color: '#000',
-                                        fontWeight: 700
+                                        fontWeight: 700,
+                                        border: 'none',
+                                        cursor: 'pointer'
                                     }}
                                 >
                                     <FiDownload size={15} /> Descarregar
-                                </a>
+                                </button>
                             </div>
                         </div>
 
                         <div className="doc-preview-body">
-                            {previewDoc.fileType?.includes('image') || previewDoc.originalName?.match(/\.(jpg|jpeg|png|gif|webp)$/i) || (previewDoc.path && previewDoc.path.match(/\.(jpg|jpeg|png|gif|webp)$/i)) ? (
+                            {previewLoading ? (
+                                <p style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>A carregar documento seguro...</p>
+                            ) : !previewBlobUrl ? (
+                                <p style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Não foi possível carregar o ficheiro.</p>
+                            ) : previewDoc.fileType?.includes('image') || previewDoc.originalName?.match(/\.(jpg|jpeg|png|gif|webp)$/i) || (previewDoc.path && previewDoc.path.match(/\.(jpg|jpeg|png|gif|webp)$/i)) ? (
                                 <img
-                                    src={`${api.defaults.baseURL}/documents/${previewDoc._id}/view?token=${localStorage.getItem('token')}`}
+                                    src={previewBlobUrl}
                                     alt="Pré-visualização do Documento"
                                     className="doc-preview-image"
                                 />
                             ) : (
                                 <iframe
-                                    src={`${api.defaults.baseURL}/documents/${previewDoc._id}/view?token=${localStorage.getItem('token')}`}
+                                    src={previewBlobUrl}
                                     className="doc-preview-frame"
                                     title="Document Preview"
                                 />

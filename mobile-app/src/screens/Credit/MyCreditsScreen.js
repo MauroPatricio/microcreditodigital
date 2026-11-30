@@ -186,7 +186,9 @@ export default function MyCreditsScreen({ navigation }) {
                 <View style={styles.cardDetails}>
                     <View style={styles.detailItem}>
                         <Text style={styles.detailLabel}>Prazo</Text>
-                        <Text style={styles.detailValue}>{item.term} meses</Text>
+                        <Text style={styles.detailValue}>
+                            {item.term} {item.periodicity === 'daily' ? (item.term === 1 ? 'dia' : 'dias') : (item.term === 1 ? 'mês' : 'meses')}
+                        </Text>
                     </View>
 
                     {(item.status === 'active' || item.status === 'paid') && (

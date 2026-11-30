@@ -65,7 +65,7 @@ const MonthlyReport = () => {
                                 {MONTH_NAMES.map((n, i) => <option key={i} value={i + 1}>{n}</option>)}
                             </select>
                             <select value={year} onChange={e => setYear(Number(e.target.value))} style={selStyle}>
-                                {[2023, 2024, 2025, 2026].map(y => <option key={y} value={y}>{y}</option>)}
+                                {Array.from({ length: 5 }, (_, idx) => new Date().getFullYear() - 3 + idx).map(y => <option key={y} value={y}>{y}</option>)}
                             </select>
                         </div>
                         <button onClick={exportExcel} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1rem', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', color: '#10b981', border: '1px solid rgba(16,185,129,0.2)', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>

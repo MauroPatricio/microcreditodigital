@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
 import { paymentService } from '../../services';
 import { Upload, Camera, FileText } from 'lucide-react-native';
 import { useAlert } from '../../context/AlertContext';
@@ -7,43 +9,89 @@ import { useAlert } from '../../context/AlertContext';
 export default function PaymentScreen({ route, navigation }) {
     const { creditId, installmentId, amount } = route.params;
     const { showAlert } = useAlert();
-    const [amountToPay, setAmountToPay] = useState(amount.toString());
+    const [amountToPay, setAmountToPay] = useState(amount ? amount.toString() : '');
     const [paymentMethod, setPaymentMethod] = useState('mpesa');
     const [loading, setLoading] = useState(false);
-    
-    // Na prática seria integrado com expo-image-picker
-    const [receiptUri, setReceiptUri] = useState(null);
+
+    const [receiptFile, setReceiptFile] = useState(null);
+    const receiptUri = receiptFile?.uri || null;
+
+    const pickFromGallery = async () => {
+        try {
+            const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+            if (status !== 'granted') {
+                showAlert('Permissão necessária', 'Autorize o acesso à galeria para anexar o comprovativo.');
+                return;
+            }
+            const result = await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                quality: 0.8,
+            });
+            if (!result.canceled && result.assets?.[0]) {
+                const asset = result.assets[0];
+                setReceiptFile({
+                    uri: asset.uri,
+                    name: asset.fileName || `receipt_${Date.now()}.jpg`,
+                    type: asset.mimeType || 'image/jpeg',
+                });
+            }
+        } catch (error) {
+            console.error('Erro ao selecionar imagem:', error);
+            showAlert('Erro', 'Não foi possível selecionar a imagem.');
+        }
+    };
+
+    const pickDocument = async () => {
+        try {
+            const result = await DocumentPicker.getDocumentAsync({
+                type: ['image/*', 'application/pdf'],
+                copyToCacheDirectory: true,
+            });
+            if (!result.canceled && result.assets?.[0]) {
+                const asset = result.assets[0];
+                setReceiptFile({
+                    uri: asset.uri,
+                    name: asset.name || `receipt_${Date.now()}.pdf`,
+                    type: asset.mimeType || 'application/pdf',
+                });
+            }
+        } catch (error) {
+            console.error('Erro ao selecionar ficheiro:', error);
+            showAlert('Erro', 'Não foi possível selecionar o documento.');
+        }
+    };
 
     const handleSelectReceipt = () => {
-        // Mocking para o exercício: na vida real abre ImagePicker
-        setReceiptUri('mock-image-uri.jpg');
-        showAlert('Simulação', 'Comprovativo selecionado (Mock)');
+        showAlert('Selecionar Comprovativo', 'Escolha como pretende anexar o comprovativo:', [
+            { text: 'Galeria (Foto)', onPress: pickFromGallery },
+            { text: 'Documento (PDF/Img)', onPress: pickDocument },
+            { text: 'Cancelar', style: 'cancel' },
+        ]);
     };
 
     const handleSubmit = async () => {
-        if (!amountToPay) {
-            showAlert('Erro', 'Por favor preencha o valor a pagar.');
+        const numericAmount = Number(amountToPay);
+        if (!amountToPay || Number.isNaN(numericAmount) || numericAmount <= 0) {
+            showAlert('Erro', 'Por favor preencha um valor válido superior a 0 MT.');
+            return;
+        }
+        if (!receiptFile?.uri) {
+            showAlert('Erro', 'Por favor anexe o comprovativo do pagamento antes de submeter.');
             return;
         }
 
         setLoading(true);
         try {
-            // Se receiptUri estivesse preenchido com ficheiro real, construiria o formData.
-            // Para simplificar, vou mandar o payload como o serviço espera (o formData será feito no service se necessário).
-            
             const formData = new FormData();
             formData.append('creditId', creditId);
-            formData.append('installmentId', installmentId);
-            formData.append('amount', amountToPay);
+            if (installmentId) formData.append('installmentId', installmentId);
+            formData.append('amount', String(numericAmount));
             formData.append('paymentMethod', paymentMethod);
-            
-            if (receiptUri) {
-                formData.append('receipt', {
-                    uri: receiptUri,
-                    name: 'receipt.jpg',
-                    type: 'image/jpeg'
-                });
-            }
+            formData.append('receipt', {
+                uri: receiptFile.uri,
+                name: receiptFile.name,
+                type: receiptFile.type,
+            });
 
             await paymentService.submitPayment(formData);
             
@@ -51,7 +99,7 @@ export default function PaymentScreen({ route, navigation }) {
                 { text: 'OK', onPress: () => navigation.goBack() }
             ]);
         } catch (error) {
-            showAlert('Erro', 'Falha ao enviar comprovativo.');
+            showAlert('Erro', error.response?.data?.message || 'Falha ao enviar comprovativo.');
             console.error(error);
         } finally {
             setLoading(false);

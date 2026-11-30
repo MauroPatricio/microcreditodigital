@@ -20,22 +20,35 @@ export const normalizeEmailList = (input) => {
     return cleaned;
 };
 
+export const escapeHtml = (value) => {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+};
+
 class EmailService {
     constructor() {
-        this.defaultUser = process.env.EMAIL_USER || 'nhiquelaservicos@gmail.com';
-        this.defaultPass = process.env.EMAIL_PASSWORD || 'kuzw tvds iikq elkx';
-        this.transporter = nodemailer.createTransport({
-            host: process.env.EMAIL_HOST || 'smtp.gmail.com',
-            port: Number(process.env.EMAIL_PORT) || 587,
-            secure: process.env.EMAIL_PORT == 465,
-            auth: {
-                user: this.defaultUser,
-                pass: this.defaultPass,
-            },
-            tls: {
-                rejectUnauthorized: false
-            }
-        });
+        this.defaultUser = process.env.EMAIL_USER || '';
+        this.defaultPass = process.env.EMAIL_PASSWORD || '';
+        const rejectUnauthorized = process.env.SMTP_REJECT_UNAUTHORIZED !== 'false';
+        this.transporter = (this.defaultUser && this.defaultPass)
+            ? nodemailer.createTransport({
+                host: process.env.EMAIL_HOST || 'smtp.gmail.com',
+                port: Number(process.env.EMAIL_PORT) || 587,
+                secure: process.env.EMAIL_PORT == 465,
+                auth: {
+                    user: this.defaultUser,
+                    pass: this.defaultPass,
+                },
+                tls: {
+                    rejectUnauthorized
+                }
+            })
+            : null;
     }
 
     buildTransporter(smtpCfg = {}) {
@@ -44,12 +57,15 @@ class EmailService {
         const secure = smtpCfg.smtpSecure !== undefined ? Boolean(smtpCfg.smtpSecure) : port === 465;
         const user = smtpCfg.smtpUser || this.defaultUser;
         const pass = smtpCfg.smtpPassword || this.defaultPass;
+        if (!user || !pass) {
+            return null;
+        }
         return nodemailer.createTransport({
             host,
             port,
             secure,
             auth: { user, pass },
-            tls: { rejectUnauthorized: false },
+            tls: { rejectUnauthorized: process.env.SMTP_REJECT_UNAUTHORIZED !== 'false' },
         });
     }
 
@@ -95,7 +111,7 @@ class EmailService {
 
         return {
             transporter: this.transporter,
-            from: `"Microcrédito Digital" <${this.defaultUser}>`,
+            from: this.defaultUser ? `"Microcrédito Digital" <${this.defaultUser}>` : null,
         };
     }
 
@@ -112,6 +128,10 @@ class EmailService {
                 institutionId: options.institutionId || null,
                 overrideConfig: options.overrideConfig || null,
             });
+            if (!transporter || !from) {
+                console.warn('[EmailService] SMTP não configurado (EMAIL_USER / EMAIL_PASSWORD ausentes). Envio ignorado.');
+                return { success: false, skipped: true, error: 'SMTP não configurado' };
+            }
             const info = await transporter.sendMail({
                 from: options.from || from,
                 to: recipients.join(', '),
@@ -142,12 +162,12 @@ class EmailService {
 
         const html = `
             <h2>Novo Pagamento Recebido</h2>
-            <p>A instituição <strong>${institution?.name || 'Microcrédito'}</strong> recebeu um novo pagamento de empréstimo.</p>
+            <p>A instituição <strong>${escapeHtml(institution?.name || 'Microcrédito')}</strong> recebeu um novo pagamento de empréstimo.</p>
             <ul>
-                <li><strong>Cliente:</strong> ${client?.name || 'Cliente'}</li>
+                <li><strong>Cliente:</strong> ${escapeHtml(client?.name || 'Cliente')}</li>
                 <li><strong>Valor:</strong> ${Number(payment.amount || 0).toLocaleString()} MT</li>
-                <li><strong>Método:</strong> ${payment.paymentMethod || 'N/A'}</li>
-                <li><strong>Referência:</strong> ${payment.transactionId || payment._id}</li>
+                <li><strong>Método:</strong> ${escapeHtml(payment.paymentMethod || 'N/A')}</li>
+                <li><strong>Referência:</strong> ${escapeHtml(payment.transactionId || payment._id)}</li>
             </ul>
             <p>Aceda à página <strong>Cobranças</strong> para rever e confirmar o pagamento.</p>
         `;
@@ -170,14 +190,14 @@ class EmailService {
         const html = confirmed
             ? `
                 <h2>Pagamento Confirmado</h2>
-                <p>Olá, <strong>${client?.name || 'Cliente'}</strong>,</p>
-                <p>O seu pagamento de <strong>${Number(payment.amount || 0).toLocaleString()} MT</strong> (${payment.transactionId}) na instituição <strong>${institution?.name || 'Microcrédito Digital'}</strong> foi confirmado com sucesso.</p>
+                <p>Olá, <strong>${escapeHtml(client?.name || 'Cliente')}</strong>,</p>
+                <p>O seu pagamento de <strong>${Number(payment.amount || 0).toLocaleString()} MT</strong> (${escapeHtml(payment.transactionId)}) na instituição <strong>${escapeHtml(institution?.name || 'Microcrédito Digital')}</strong> foi confirmado com sucesso.</p>
             `
             : `
                 <h2>Pagamento Rejeitado</h2>
-                <p>Olá, <strong>${client?.name || 'Cliente'}</strong>,</p>
-                <p>O pagamento de <strong>${Number(payment.amount || 0).toLocaleString()} MT</strong> (${payment.transactionId}) não foi confirmado.</p>
-                <p><strong>Motivo:</strong> ${reason || 'Comprovativo inválido'}</p>
+                <p>Olá, <strong>${escapeHtml(client?.name || 'Cliente')}</strong>,</p>
+                <p>O pagamento de <strong>${Number(payment.amount || 0).toLocaleString()} MT</strong> (${escapeHtml(payment.transactionId)}) não foi confirmado.</p>
+                <p><strong>Motivo:</strong> ${escapeHtml(reason || 'Comprovativo inválido')}</p>
             `;
         return this.sendEmail(
             targets,
@@ -200,12 +220,12 @@ class EmailService {
 
         const html = `
             <h2>Novo Pagamento de Subscrição Recebido</h2>
-            <p>A instituição <strong>${institution?.name || 'Instituição'}</strong> submeteu um comprovativo de pagamento para aprovação.</p>
+            <p>A instituição <strong>${escapeHtml(institution?.name || 'Instituição')}</strong> submeteu um comprovativo de pagamento para aprovação.</p>
             <ul>
-                <li><strong>Pacote:</strong> ${requestDoc?.packageName || requestDoc?.planRequested}</li>
+                <li><strong>Pacote:</strong> ${escapeHtml(requestDoc?.packageName || requestDoc?.planRequested)}</li>
                 <li><strong>Valor Pago:</strong> ${Number(requestDoc?.amountPaid || 0).toLocaleString()} MT</li>
-                <li><strong>Método:</strong> ${requestDoc?.paymentMethod || 'Transferência'}</li>
-                <li><strong>Referência:</strong> ${requestDoc?.referenceCode || 'N/A'}</li>
+                <li><strong>Método:</strong> ${escapeHtml(requestDoc?.paymentMethod || 'Transferência')}</li>
+                <li><strong>Referência:</strong> ${escapeHtml(requestDoc?.referenceCode || 'N/A')}</li>
             </ul>
             <p>Aceda à central do Super Admin para validar e aprovar a subscrição.</p>
         `;
@@ -224,13 +244,13 @@ class EmailService {
         const html = approved
             ? `
                 <h2>Subscrição Aprovada!</h2>
-                <p>O pagamento da instituição <strong>${institution?.name}</strong> para o pacote <strong>${requestDoc?.packageName || requestDoc?.planRequested}</strong> foi aprovado pela Nhiquela.</p>
+                <p>O pagamento da instituição <strong>${escapeHtml(institution?.name)}</strong> para o pacote <strong>${escapeHtml(requestDoc?.packageName || requestDoc?.planRequested)}</strong> foi aprovado pela Nhiquela.</p>
                 <p>O acesso às funcionalidades do pacote encontra-se activo.</p>
             `
             : `
                 <h2>Comprovativo de Subscrição Rejeitado</h2>
-                <p>O pedido da instituição <strong>${institution?.name}</strong> para o pacote <strong>${requestDoc?.packageName || requestDoc?.planRequested}</strong> foi rejeitado.</p>
-                <p><strong>Motivo:</strong> ${reason || 'Não especificado'}</p>
+                <p>O pedido da instituição <strong>${escapeHtml(institution?.name)}</strong> para o pacote <strong>${escapeHtml(requestDoc?.packageName || requestDoc?.planRequested)}</strong> foi rejeitado.</p>
+                <p><strong>Motivo:</strong> ${escapeHtml(reason || 'Não especificado')}</p>
                 <p>Pode submeter um novo comprovativo em <strong>Minha Subscrição</strong>.</p>
             `;
         return this.sendEmail(
@@ -243,8 +263,8 @@ class EmailService {
     async sendCreditRequestClient(client, credit) {
         if (!client.email) return;
         const html = `
-            <h2>Olá, ${client.name}</h2>
-            <p>Recebemos a sua solicitação de crédito no valor de <strong>${credit.amount} MT</strong>.</p>
+            <h2>Olá, ${escapeHtml(client.name)}</h2>
+            <p>Recebemos a sua solicitação de crédito no valor de <strong>${escapeHtml(credit.amount)} MT</strong>.</p>
             <p>A sua solicitação encontra-se em análise. Entraremos em contacto em breve.</p>
             <br/>
             <p>Com os melhores cumprimentos,<br/>A Equipa do Microcrédito Digital</p>
@@ -268,14 +288,14 @@ class EmailService {
 
         const html = `
             <h2>Nova Solicitação de Crédito</h2>
-            <p>O cliente <strong>${client.name}</strong> solicitou um crédito de <strong>${credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount} MT</strong> na instituição <strong>${institution?.name || 'Microcrédito'}</strong>.</p>
+            <p>O cliente <strong>${escapeHtml(client.name)}</strong> solicitou um crédito de <strong>${escapeHtml(credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount)} MT</strong> na instituição <strong>${escapeHtml(institution?.name || 'Microcrédito')}</strong>.</p>
             <p><strong>Detalhes:</strong></p>
             <ul>
-                <li><strong>Montante:</strong> ${credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount} MT</li>
-                <li><strong>Prazo:</strong> ${credit.term} meses</li>
-                <li><strong>Finalidade:</strong> ${credit.purpose || 'Geral'}</li>
-                <li><strong>Telefone do Cliente:</strong> ${client.phone}</li>
-                <li><strong>Email do Cliente:</strong> ${client.email || 'Não informado'}</li>
+                <li><strong>Montante:</strong> ${escapeHtml(credit.amount?.toLocaleString ? credit.amount.toLocaleString() : credit.amount)} MT</li>
+                <li><strong>Prazo:</strong> ${escapeHtml(credit.term)} ${credit.periodicity === 'daily' ? 'dias' : 'períodos'}</li>
+                <li><strong>Finalidade:</strong> ${escapeHtml(credit.purpose || 'Geral')}</li>
+                <li><strong>Telefone do Cliente:</strong> ${escapeHtml(client.phone)}</li>
+                <li><strong>Email do Cliente:</strong> ${escapeHtml(client.email || 'Não informado')}</li>
             </ul>
             <p>Aceda ao portal de administração para analisar e aprovar esta solicitação.</p>
         `;
@@ -300,12 +320,12 @@ class EmailService {
 
         const html = `
             <h2>Novo Registo de Cliente</h2>
-            <p>Um novo cliente realizou o seu registo na instituição <strong>${institution?.name || 'Microcrédito'}</strong>.</p>
+            <p>Um novo cliente realizou o seu registo na instituição <strong>${escapeHtml(institution?.name || 'Microcrédito')}</strong>.</p>
             <ul>
-                <li><strong>Nome do Cliente:</strong> ${client?.name || 'Cliente'}</li>
-                <li><strong>Telefone:</strong> ${client?.phone || 'N/A'}</li>
-                <li><strong>Email:</strong> ${client?.email || 'N/A'}</li>
-                <li><strong>BI / NUIT:</strong> ${client?.identityDocument || client?.nuit || 'Pendente'}</li>
+                <li><strong>Nome do Cliente:</strong> ${escapeHtml(client?.name || 'Cliente')}</li>
+                <li><strong>Telefone:</strong> ${escapeHtml(client?.phone || 'N/A')}</li>
+                <li><strong>Email:</strong> ${escapeHtml(client?.email || 'N/A')}</li>
+                <li><strong>BI / NUIT:</strong> ${escapeHtml(client?.identityDocument || client?.nuit || 'Pendente')}</li>
                 <li><strong>Data de Registo:</strong> ${new Date().toLocaleDateString('pt-MZ')}</li>
             </ul>
             <p>Aceda ao painel de administração da sua microcrédito para validar a documentação e autorizar o cliente.</p>

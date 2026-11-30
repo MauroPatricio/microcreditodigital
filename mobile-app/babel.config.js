@@ -6,13 +6,15 @@ module.exports = function(api) {
       "envName": "APP_ENV",
       "moduleName": "@env",
       "path": ".env",
-    }],
-    'react-native-reanimated/plugin'
+    }]
   ];
 
   if (process.env.NODE_ENV === 'production') {
     plugins.push('transform-remove-console');
   }
+
+  // Reanimated plugin must always be listed last
+  plugins.push('react-native-reanimated/plugin');
 
   return {
     presets: ['babel-preset-expo'],

@@ -16,17 +16,21 @@ const storage = multer.diskStorage({
     filename: function (req, file, cb) {
         // Gerar nome único: collateral-TIMESTAMP-RANDOM.ext
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const ext = path.extname(file.originalname);
+        const ext = path.extname(file.originalname || '').toLowerCase();
         cb(null, 'collateral-' + uniqueSuffix + ext);
     }
 });
 
-// Filtro para aceitar apenas imagens
+// Filtro estrito para aceitar apenas imagens seguras (sem SVG/HTML)
 const fileFilter = (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const allowedExts = ['.jpg', '.jpeg', '.png', '.webp'];
+    const ext = path.extname(file.originalname || '').toLowerCase();
+
+    if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
         cb(null, true);
     } else {
-        cb(new Error('Formato de arquivo inválido. Apenas imagens são permitidas.'), false);
+        cb(new Error('Formato de arquivo inválido. Apenas imagens (JPG, PNG, WEBP) são permitidas.'), false);
     }
 };
 

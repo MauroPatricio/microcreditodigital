@@ -73,6 +73,8 @@ const subscriptionRequestSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+subscriptionRequestSchema.index({ institution: 1, status: 1, createdAt: -1 });
+
 const SubscriptionRequest = mongoose.model('SubscriptionRequest', subscriptionRequestSchema);
 
 export default SubscriptionRequest;

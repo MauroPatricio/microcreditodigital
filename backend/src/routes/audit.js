@@ -9,11 +9,12 @@ router.use(protect, requireFeature('audit'));
 // @route   GET /api/audit/logs
 // @desc    Listar logs de auditoria
 // @access  Private (Owner/SuperAdmin)
-router.get('/logs', protect, authorize('owner', 'super_admin', 'admin'), async (req, res) => {
+router.get('/logs', protect, authorize('owner', 'super_admin', 'admin', 'auditor'), async (req, res) => {
     try {
         const { user, entityType, action, severity, page = 1, limit = 20 } = req.query;
 
-        const query = { institution: req.user.institution._id };
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const query = req.user.role === 'super_admin' && !req.institution ? {} : { institution: instId };
 
         if (user) query.user = user;
         if (entityType) query.entityType = entityType;
@@ -50,13 +51,17 @@ router.get('/logs', protect, authorize('owner', 'super_admin', 'admin'), async (
 // @route   GET /api/audit/entity/:type/:id
 // @desc    Obter histórico de uma entidade específica
 // @access  Private
-router.get('/entity/:type/:id', protect, async (req, res) => {
+router.get('/entity/:type/:id', protect, authorize('owner', 'super_admin', 'admin', 'auditor', 'manager', 'supervisor'), async (req, res) => {
     try {
-        const logs = await AuditLog.find({
-            institution: req.user.institution._id,
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const query = {
             entityType: req.params.type,
             entityId: req.params.id
-        })
+        };
+        if (req.user.role !== 'super_admin' || instId) {
+            query.institution = instId;
+        }
+        const logs = await AuditLog.find(query)
             .populate('user', 'name role')
             .sort({ timestamp: -1 });
 

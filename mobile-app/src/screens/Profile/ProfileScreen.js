@@ -124,8 +124,8 @@ export default function ProfileScreen({ navigation }) {
                     <ProfileOption 
                         icon={<PenTool size={22} color="#8b5cf6" />}
                         title="Assinar Contrato"
-                        subtitle="Ver contratos pendentes"
-                        onPress={() => navigation.navigate('ContractSigner')}
+                        subtitle="Selecionar contrato em Meus Créditos"
+                        onPress={() => navigation.navigate('MyCredits')}
                     />
                 </View>
 

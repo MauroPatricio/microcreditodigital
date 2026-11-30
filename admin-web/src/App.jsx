@@ -1,9 +1,24 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Layout from './components/Layout';
+import LandingPage from './pages/LandingPage.jsx';
+import PlansPage from './pages/PlansPage.jsx';
+
+const RouteLoader = () => (
+  <div style={{
+    height: '100vh',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'var(--bg-main)',
+    color: 'var(--accent)'
+  }}>
+    A carregar...
+  </div>
+);
 
 const ProtectedRoute = ({ children, roles }) => {
   const { user, loading } = useAuth();
@@ -44,50 +59,48 @@ const Placeholder = ({ title }) => (
   </Layout>
 );
 
-import ClientList from './pages/ClientList';
-import ClientProfile from './pages/ClientProfile';
-import LoanList from './pages/LoanList';
-import LoanDetail from './pages/LoanDetail';
-import PaymentList from './pages/PaymentList';
-import InstitutionSettings from './pages/InstitutionSettings';
-import ForgotPassword from './pages/ForgotPassword';
-import ResetPassword from './pages/ResetPassword';
-import OwnerRegister from './pages/OwnerRegister';
-import Reports from './pages/Reports';
-import CommissionSettings from './pages/CommissionSettings';
-import AgentPerformance from './pages/AgentPerformance';
-import MyCommissions from './pages/MyCommissions';
-import SmsLogs from './pages/SmsLogs';
-import AuditLogs from './pages/AuditLogs';
-import PendingDocuments from './pages/PendingDocuments';
-import WhatsAppSettings from './pages/WhatsAppSettings';
-import ContractTemplates from './pages/ContractTemplates';
-import MySubscription from './pages/MySubscription';
-import GlobalDashboard from './pages/GlobalDashboard';
-import ClientOnboarding from './pages/ClientOnboarding';
-import CreditRequestPremium from './pages/CreditRequestPremium';
-import InstitutionOnboarding from './pages/InstitutionOnboarding';
-import InstitutionManagement from './pages/InstitutionManagement';
-import SystemStatus from './pages/SystemStatus';
-import CashFlow from './pages/CashFlow';
-import MonthlyReport from './pages/MonthlyReport';
-import QuarterlyReport from './pages/QuarterlyReport';
-import BomReport from './pages/BomReport';
-import CommunicationDashboard from './pages/CommunicationDashboard.jsx';
-import MessageScheduler from './pages/MessageScheduler.jsx';
-import CommunicationTemplates from './pages/CommunicationTemplates.jsx';
-import CommunicationHistory from './pages/CommunicationHistory.jsx';
-import UserList from './pages/UserList.jsx';
-import UserForm from './pages/UserForm.jsx';
-import LegalPrivacy from './pages/LegalPrivacy.jsx';
-import TermsAndConditions from './pages/TermsAndConditions.jsx';
-import RolesManagement from './pages/RolesManagement.jsx';
-import SuperAdminPackages from './pages/SuperAdminPackages.jsx';
-import CreditSimulatorSettings from './pages/CreditSimulatorSettings.jsx';
-import RiskManagement from './pages/RiskManagement.jsx';
-
-import LandingPage from './pages/LandingPage.jsx';
-import PlansPage from './pages/PlansPage.jsx';
+const ClientList = lazy(() => import('./pages/ClientList'));
+const ClientProfile = lazy(() => import('./pages/ClientProfile'));
+const LoanList = lazy(() => import('./pages/LoanList'));
+const LoanDetail = lazy(() => import('./pages/LoanDetail'));
+const PaymentList = lazy(() => import('./pages/PaymentList'));
+const InstitutionSettings = lazy(() => import('./pages/InstitutionSettings'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+const OwnerRegister = lazy(() => import('./pages/OwnerRegister'));
+const Reports = lazy(() => import('./pages/Reports'));
+const CommissionSettings = lazy(() => import('./pages/CommissionSettings'));
+const AgentPerformance = lazy(() => import('./pages/AgentPerformance'));
+const MyCommissions = lazy(() => import('./pages/MyCommissions'));
+const SmsLogs = lazy(() => import('./pages/SmsLogs'));
+const AuditLogs = lazy(() => import('./pages/AuditLogs'));
+const PendingDocuments = lazy(() => import('./pages/PendingDocuments'));
+const WhatsAppSettings = lazy(() => import('./pages/WhatsAppSettings'));
+const ContractTemplates = lazy(() => import('./pages/ContractTemplates'));
+const MySubscription = lazy(() => import('./pages/MySubscription'));
+const GlobalDashboard = lazy(() => import('./pages/GlobalDashboard'));
+const ClientOnboarding = lazy(() => import('./pages/ClientOnboarding'));
+const CreditRequestPremium = lazy(() => import('./pages/CreditRequestPremium'));
+const InstitutionOnboarding = lazy(() => import('./pages/InstitutionOnboarding'));
+const InstitutionManagement = lazy(() => import('./pages/InstitutionManagement'));
+const SystemStatus = lazy(() => import('./pages/SystemStatus'));
+const CashFlow = lazy(() => import('./pages/CashFlow'));
+const MonthlyReport = lazy(() => import('./pages/MonthlyReport'));
+const QuarterlyReport = lazy(() => import('./pages/QuarterlyReport'));
+const BomReport = lazy(() => import('./pages/BomReport'));
+const CommunicationDashboard = lazy(() => import('./pages/CommunicationDashboard.jsx'));
+const MessageScheduler = lazy(() => import('./pages/MessageScheduler.jsx'));
+const CommunicationTemplates = lazy(() => import('./pages/CommunicationTemplates.jsx'));
+const CommunicationHistory = lazy(() => import('./pages/CommunicationHistory.jsx'));
+const UserList = lazy(() => import('./pages/UserList.jsx'));
+const UserForm = lazy(() => import('./pages/UserForm.jsx'));
+const LegalPrivacy = lazy(() => import('./pages/LegalPrivacy.jsx'));
+const TermsAndConditions = lazy(() => import('./pages/TermsAndConditions.jsx'));
+const RolesManagement = lazy(() => import('./pages/RolesManagement.jsx'));
+const SuperAdminPackages = lazy(() => import('./pages/SuperAdminPackages.jsx'));
+const CreditSimulatorSettings = lazy(() => import('./pages/CreditSimulatorSettings.jsx'));
+const RiskManagement = lazy(() => import('./pages/RiskManagement.jsx'));
+const EsistafeRetention = lazy(() => import('./pages/EsistafeRetention.jsx'));
 
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -96,6 +109,7 @@ function App() {
     <ThemeProvider>
       <AuthProvider>
         <Router>
+          <Suspense fallback={<RouteLoader />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/landing" element={<LandingPage />} />
@@ -124,7 +138,7 @@ function App() {
             <Route path="/agent-performance" element={<ProtectedRoute><AgentPerformance /></ProtectedRoute>} />
             <Route path="/my-commissions" element={<ProtectedRoute><MyCommissions /></ProtectedRoute>} />
             <Route path="/sms-logs" element={<ProtectedRoute><SmsLogs /></ProtectedRoute>} />
-            <Route path="/audit-logs" element={<ProtectedRoute roles={['owner', 'admin']}><AuditLogs /></ProtectedRoute>} />
+            <Route path="/audit-logs" element={<ProtectedRoute roles={['owner', 'admin', 'auditor', 'super_admin']}><AuditLogs /></ProtectedRoute>} />
             <Route path="/pending-documents" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'super_admin', 'supervisor', 'agent', 'analyst', 'representative']}><PendingDocuments /></ProtectedRoute>} />
             <Route path="/whatsapp-settings" element={<ProtectedRoute><WhatsAppSettings /></ProtectedRoute>} />
             <Route path="/contract-templates" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'super_admin', 'supervisor']}><ContractTemplates /></ProtectedRoute>} />
@@ -133,6 +147,7 @@ function App() {
             <Route path="/settings/credit-simulator" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'super_admin']}><CreditSimulatorSettings /></ProtectedRoute>} />
             <Route path="/credit-simulator" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'super_admin']}><CreditSimulatorSettings /></ProtectedRoute>} />
             <Route path="/risk-management" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'supervisor', 'super_admin', 'analyst', 'auditor']}><RiskManagement /></ProtectedRoute>} />
+            <Route path="/esistafe" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'auditor', 'super_admin']}><EsistafeRetention /></ProtectedRoute>} />
             <Route path="/my-subscription" element={<ProtectedRoute roles={['owner', 'admin', 'super_admin']}><MySubscription /></ProtectedRoute>} />
             <Route path="/institutions/new" element={<ProtectedRoute roles={['owner']}><InstitutionOnboarding /></ProtectedRoute>} />
             <Route path="/system-status" element={<ProtectedRoute roles={['owner', 'admin']}><SystemStatus /></ProtectedRoute>} />
@@ -161,6 +176,7 @@ function App() {
             <Route path="/termos" element={<TermsAndConditions />} />
             <Route path="/termos-e-condicoes" element={<TermsAndConditions />} />
           </Routes>
+          </Suspense>
         </Router>
       </AuthProvider>
     </ThemeProvider>

@@ -42,7 +42,7 @@ export const loginValidation = [
 
 // Validações para solicitação de crédito
 export const creditRequestValidation = [
-    body('amount').isNumeric().isFloat({ min: 1000 }).withMessage('Valor mínimo é 1.000 MT'),
+    body('amount').isNumeric().isFloat({ min: 100 }).withMessage('Valor mínimo é 100 MT'),
     body('term').isInt({ min: 1, max: 365 }).withMessage('Prazo deve ser entre 1 e 365 períodos'),
     body('purpose').trim().notEmpty().withMessage('Finalidade do crédito é obrigatória'),
     body('periodicity').optional().isIn(['daily', 'weekly', 'biweekly', 'monthly']).withMessage('Periodicidade inválida')

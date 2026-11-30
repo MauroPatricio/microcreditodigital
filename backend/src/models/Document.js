@@ -86,6 +86,9 @@ const documentSchema = new mongoose.Schema({
     timestamps: true
 });
 
+documentSchema.index({ institution: 1, client: 1, type: 1 });
+documentSchema.index({ institution: 1, isVerified: 1, createdAt: -1 });
+
 const Document = mongoose.model('Document', documentSchema);
 
 export default Document;

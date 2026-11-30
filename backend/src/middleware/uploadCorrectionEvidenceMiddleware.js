@@ -24,9 +24,9 @@ const storage = multer.diskStorage({
 const fileFilter = (req, file, cb) => {
     const allowedMimes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
     const allowedExts = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = path.extname(file.originalname || '').toLowerCase();
 
-    if (allowedMimes.includes(file.mimetype) || allowedExts.includes(ext)) {
+    if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
         cb(null, true);
     } else {
         cb(new Error('Formato inválido. Apenas PDF ou imagens (JPG, PNG, WEBP) são permitidos como evidência.'), false);

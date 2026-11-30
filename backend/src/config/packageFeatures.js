@@ -102,14 +102,24 @@ export const PACKAGE_FEATURES_CATALOG = [
     category: 'Marketing',
     description: 'Criação de campanhas promocionais, pacotes comerciais de crédito, cupons e bónus',
   },
+  {
+    code: 'esistafe_retention',
+    name: 'Retenção na Fonte (e-SISTAFE)',
+    category: 'Integrações Premium',
+    description: 'Integração com a API Gateway do e-SISTAFE para fixação, alteração, cancelamento, consulta e reconciliação de descontos salariais na fonte (FAE)',
+    isPremiumOnly: true,
+  },
 ];
 
+export const PREMIUM_EXCLUSIVE_FEATURES = ['esistafe_retention'];
+
 export const ALL_FEATURE_CODES = PACKAGE_FEATURES_CATALOG.map((f) => f.code);
+const STANDARD_TRIAL_FEATURES = ALL_FEATURE_CODES.filter((c) => !PREMIUM_EXCLUSIVE_FEATURES.includes(c));
 
 export const DEFAULT_FEATURES_BY_LEGACY_PLAN = {
   free: ['dashboard', 'clients', 'loans', 'payments'],
   starter: ['dashboard', 'clients', 'loans', 'payments', 'contracts', 'documents'],
-  trial: ALL_FEATURE_CODES,
+  trial: STANDARD_TRIAL_FEATURES,
   standard: [
     'dashboard',
     'clients',

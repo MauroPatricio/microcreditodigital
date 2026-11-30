@@ -265,6 +265,10 @@ router.put('/:id/approve', protect, authorize('manager', 'owner', 'super_admin')
             });
         }
 
+        if (req.user.role !== 'super_admin' && commission.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a comissão de outra instituição' });
+        }
+
         if (commission.status !== 'pending') {
             return res.status(400).json({
                 success: false,
@@ -306,6 +310,10 @@ router.put('/:id/pay', protect, authorize('owner', 'super_admin'), async (req, r
             });
         }
 
+        if (req.user.role !== 'super_admin' && commission.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a comissão de outra instituição' });
+        }
+
         if (commission.status !== 'approved') {
             return res.status(400).json({
                 success: false,
@@ -343,11 +351,15 @@ router.get('/agent/:agentId/performance', protect, authorize('manager', 'owner',
 
         const agent = await User.findById(agentId);
 
-        if (!agent || agent.role !== 'agent') {
+        if (!agent || !['agent', 'representative'].includes(agent.role)) {
             return res.status(404).json({
                 success: false,
                 message: 'Agente não encontrado'
             });
+        }
+
+        if (req.user.role !== 'super_admin' && agent.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a agente de outra instituição' });
         }
 
         // Clientes registrados pelo agente

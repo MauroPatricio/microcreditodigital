@@ -1,25 +1,42 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import Credit from '../models/Credit.js';
 import User from '../models/User.js';
 import Payment from '../models/Payment.js';
+import Installment from '../models/Installment.js';
+import CashTransaction from '../models/CashTransaction.js';
 import Institution from '../models/Institution.js';
-import { protect } from '../middleware/auth.js';
+import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 import * as XLSX from 'xlsx';
 
 const router = express.Router();
 
-// Aplicar proteção e verificação de funcionalidade do pacote a todas as rotas
-router.use(protect, requireFeature('reports'));
+// Proteger todas as rotas de relatórios por autenticação, role autorizado e feature do pacote
+router.use(
+    protect,
+    authorize('owner', 'manager', 'admin', 'financial', 'auditor', 'super_admin'),
+    requireFeature('reports')
+);
+
+const resolveInstObjectId = (req) => {
+    const rawId = req.institutionId || req.user?.activeInstitution?._id || req.user?.institution?._id || req.user?.institution;
+    if (!rawId) return null;
+    return mongoose.Types.ObjectId.isValid(rawId) ? new mongoose.Types.ObjectId(rawId) : rawId;
+};
+
+const CONFIRMED_PAYMENT_STATUSES = ['confirmed', 'completed'];
+const DISBURSED_CREDIT_STATUSES = ['active', 'overdue', 'paid', 'defaulted', 'disbursed'];
 
 // @route   GET /api/reports/credit-performance
 // @desc    Relatório de performance de créditos
-// @access  Private (Owner/Admin)
+// @access  Private (Owner/Manager/Admin/Financial/Auditor)
 router.get('/credit-performance', async (req, res) => {
     try {
         const { startDate, endDate } = req.query;
+        const instId = resolveInstObjectId(req);
 
-        const match = { institution: req.user.institution };
+        const match = { institution: instId };
         if (startDate && endDate) {
             match.createdAt = {
                 $gte: new Date(startDate),
@@ -27,7 +44,6 @@ router.get('/credit-performance', async (req, res) => {
             };
         }
 
-        // Total de créditos por status
         const creditsByStatus = await Credit.aggregate([
             { $match: match },
             {
@@ -39,7 +55,6 @@ router.get('/credit-performance', async (req, res) => {
             }
         ]);
 
-        // Volume total e médio
         const volumeStats = await Credit.aggregate([
             { $match: match },
             {
@@ -52,7 +67,6 @@ router.get('/credit-performance', async (req, res) => {
             }
         ]);
 
-        // Créditos por mês (últimos 6 meses)
         const creditsByMonth = await Credit.aggregate([
             { $match: match },
             {
@@ -66,7 +80,7 @@ router.get('/credit-performance', async (req, res) => {
                 }
             },
             { $sort: { '_id.year': 1, '_id.month': 1 } },
-            { $limit: 6 }
+            { $limit: 12 }
         ]);
 
         res.json({
@@ -87,49 +101,77 @@ router.get('/credit-performance', async (req, res) => {
 });
 
 // @route   GET /api/reports/default-analysis
-// @desc    Análise de inadimplência
-// @access  Private (Owner/Admin)
+// @desc    Análise de inadimplência baseada em Installments reais
+// @access  Private (Owner/Manager/Admin/Financial/Auditor)
 router.get('/default-analysis', async (req, res) => {
     try {
-        const match = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const now = new Date();
 
-        // Créditos com parcelas vencidas
-        const overdueCredits = await Credit.aggregate([
-            { $match: { ...match, status: 'approved' } },
-            { $unwind: '$installments' },
+        const overdueCredits = await Installment.aggregate([
             {
                 $match: {
-                    'installments.dueDate': { $lt: new Date() },
-                    'installments.status': { $in: ['pending', 'overdue'] }
+                    institution: instId,
+                    dueDate: { $lt: now },
+                    status: { $in: ['pending', 'overdue', 'partially_paid'] }
                 }
             },
             {
+                $lookup: {
+                    from: 'credits',
+                    localField: 'credit',
+                    foreignField: '_id',
+                    as: 'creditInfo'
+                }
+            },
+            { $unwind: '$creditInfo' },
+            { $match: { 'creditInfo.status': { $in: ['active', 'overdue', 'disbursed', 'defaulted'] } } },
+            {
+                $lookup: {
+                    from: 'users',
+                    localField: 'creditInfo.client',
+                    foreignField: '_id',
+                    as: 'clientInfo'
+                }
+            },
+            { $unwind: { path: '$clientInfo', preserveNullAndEmptyArrays: true } },
+            {
                 $group: {
-                    _id: '$_id',
-                    clientName: { $first: '$clientName' },
-                    totalOverdue: { $sum: '$installments.amount' },
+                    _id: '$credit',
+                    clientName: { $first: '$clientInfo.name' },
+                    totalOverdue: {
+                        $sum: { $max: [0, { $subtract: ['$totalAmount', { $ifNull: ['$paidAmount', 0] }] }] }
+                    },
                     overdueCount: { $sum: 1 },
+                    oldestDueDate: { $min: '$dueDate' }
+                }
+            },
+            {
+                $addFields: {
                     daysOverdue: {
-                        $max: {
-                            $dateDiff: {
-                                startDate: '$installments.dueDate',
-                                endDate: new Date(),
-                                unit: 'day'
+                        $max: [
+                            0,
+                            {
+                                $dateDiff: {
+                                    startDate: '$oldestDueDate',
+                                    endDate: now,
+                                    unit: 'day'
+                                }
                             }
-                        }
+                        ]
                     }
                 }
-            }
+            },
+            { $sort: { daysOverdue: -1 } }
         ]);
 
-        // Taxa de inadimplência
-        const totalCredits = await Credit.countDocuments({ ...match, status: 'approved' });
+        const totalCredits = await Credit.countDocuments({
+            institution: instId,
+            status: { $in: DISBURSED_CREDIT_STATUSES }
+        });
         const defaultRate = totalCredits > 0 ? (overdueCredits.length / totalCredits) * 100 : 0;
+        const totalOverdueAmount = Math.round(overdueCredits.reduce((sum, credit) => sum + (credit.totalOverdue || 0), 0) * 100) / 100;
 
-        // Total em atraso
-        const totalOverdueAmount = overdueCredits.reduce((sum, credit) => sum + credit.totalOverdue, 0);
-
-        // Distribuição por dias de atraso
         const overdueDistribution = {
             '0-30': overdueCredits.filter(c => c.daysOverdue <= 30).length,
             '31-60': overdueCredits.filter(c => c.daysOverdue > 30 && c.daysOverdue <= 60).length,
@@ -142,7 +184,7 @@ router.get('/default-analysis', async (req, res) => {
             data: {
                 defaultRate: defaultRate.toFixed(2),
                 totalOverdueAmount,
-                overdueCredits: overdueCredits.slice(0, 10), // Top 10
+                overdueCredits: overdueCredits.slice(0, 10),
                 distribution: overdueDistribution
             }
         });
@@ -157,59 +199,28 @@ router.get('/default-analysis', async (req, res) => {
 
 // @route   GET /api/reports/financial-summary
 // @desc    Resumo financeiro
-// @access  Private (Owner/Admin)
+// @access  Private (Owner/Manager/Admin/Financial/Auditor)
 router.get('/financial-summary', async (req, res) => {
     try {
-        const match = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
 
-        // Total emprestado
         const totalLent = await Credit.aggregate([
-            { $match: { ...match, status: 'approved' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
+            { $match: { institution: instId, status: { $in: DISBURSED_CREDIT_STATUSES } } },
+            { $group: { _id: null, total: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
 
-        // Total recebido (pagamentos)
         const totalReceived = await Payment.aggregate([
-            { $match: { status: 'completed' } },
-            {
-                $lookup: {
-                    from: 'credits',
-                    localField: 'credit',
-                    foreignField: '_id',
-                    as: 'creditInfo'
-                }
-            },
-            { $unwind: '$creditInfo' },
-            { $match: { 'creditInfo.institution': req.user.institution } },
+            { $match: { institution: instId, status: { $in: CONFIRMED_PAYMENT_STATUSES } } },
             { $group: { _id: null, total: { $sum: '$amount' } } }
         ]);
 
-        // Receita de juros
-        const interestRevenue = await Credit.aggregate([
-            { $match: { ...match, status: 'approved' } },
-            {
-                $group: {
-                    _id: null,
-                    totalInterest: {
-                        $sum: { $multiply: ['$amount', { $divide: ['$interestRate', 100] }] }
-                    }
-                }
-            }
+        const interestCash = await CashTransaction.aggregate([
+            { $match: { institution: instId, category: { $in: ['juros', 'multa'] } } },
+            { $group: { _id: null, totalInterest: { $sum: '$amount' } } }
         ]);
 
-        // Distribuição por método de pagamento
         const paymentMethods = await Payment.aggregate([
-            { $match: { status: 'completed' } },
-            {
-                $lookup: {
-                    from: 'credits',
-                    localField: 'credit',
-                    foreignField: '_id',
-                    as: 'creditInfo'
-                }
-            },
-            { $unwind: '$creditInfo' },
-            { $match: { 'creditInfo.institution': req.user.institution } },
+            { $match: { institution: instId, status: { $in: CONFIRMED_PAYMENT_STATUSES } } },
             {
                 $group: {
                     _id: '$paymentMethod',
@@ -222,9 +233,9 @@ router.get('/financial-summary', async (req, res) => {
         res.json({
             success: true,
             data: {
-                totalLent: totalLent[0]?.total || 0,
-                totalReceived: totalReceived[0]?.total || 0,
-                interestRevenue: interestRevenue[0]?.totalInterest || 0,
+                totalLent: Math.round((totalLent[0]?.total || 0) * 100) / 100,
+                totalReceived: Math.round((totalReceived[0]?.total || 0) * 100) / 100,
+                interestRevenue: Math.round((interestCash[0]?.totalInterest || 0) * 100) / 100,
                 paymentMethods
             }
         });
@@ -239,15 +250,14 @@ router.get('/financial-summary', async (req, res) => {
 
 // @route   GET /api/reports/client-statistics
 // @desc    Estatísticas de clientes
-// @access  Private (Owner/Admin)
+// @access  Private (Owner/Manager/Admin/Financial/Auditor)
 router.get('/client-statistics', async (req, res) => {
     try {
-        const match = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const match = { institution: instId };
 
-        // Total de clientes
         const totalClients = await User.countDocuments({ ...match, role: 'client' });
 
-        // Novos clientes (último mês)
         const lastMonth = new Date();
         lastMonth.setMonth(lastMonth.getMonth() - 1);
 
@@ -257,13 +267,11 @@ router.get('/client-statistics', async (req, res) => {
             createdAt: { $gte: lastMonth }
         });
 
-        // Clientes com créditos ativos
         const activeClients = await Credit.distinct('client', {
             ...match,
-            status: 'approved'
+            status: { $in: ['active', 'overdue', 'disbursed'] }
         });
 
-        // Distribuição por nível de confiança (Score 0-1000)
         const confidenceDistribution = await User.aggregate([
             { $match: { ...match, role: 'client' } },
             {
@@ -296,46 +304,33 @@ router.get('/client-statistics', async (req, res) => {
 
 // @route   GET /api/reports/approval-metrics
 // @desc    Métricas de aprovação
-// @access  Private (Owner/Admin)
+// @access  Private (Owner/Manager/Admin/Financial/Auditor)
 router.get('/approval-metrics', async (req, res) => {
     try {
-        const match = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const match = { institution: instId };
 
-        // Total de solicitações
         const totalRequests = await Credit.countDocuments(match);
-
-        // Status das solicitações
         const statusCount = await Credit.aggregate([
             { $match: match },
-            {
-                $group: {
-                    _id: '$status',
-                    count: { $sum: 1 }
-                }
-            }
+            { $group: { _id: '$status', count: { $sum: 1 } } }
         ]);
 
-        // Taxa de aprovação
-        const approved = statusCount.find(s => s._id === 'approved')?.count || 0;
+        const approvedTotal = statusCount
+            .filter(s => ['approved', 'active', 'overdue', 'paid', 'disbursed'].includes(s._id))
+            .reduce((sum, s) => sum + s.count, 0);
         const rejected = statusCount.find(s => s._id === 'rejected')?.count || 0;
-        const approvalRate = totalRequests > 0 ? (approved / totalRequests) * 100 : 0;
+        const approvalRate = totalRequests > 0 ? (approvedTotal / totalRequests) * 100 : 0;
+        const rejectionRate = totalRequests > 0 ? (rejected / totalRequests) * 100 : 0;
 
-        // Tempo médio de análise
         const avgAnalysisTime = await Credit.aggregate([
-            { $match: { ...match, status: { $in: ['approved', 'rejected'] } } },
+            { $match: { ...match, status: { $in: ['approved', 'active', 'paid', 'rejected'] } } },
             {
                 $project: {
-                    analysisTime: {
-                        $subtract: ['$updatedAt', '$createdAt']
-                    }
+                    analysisTime: { $subtract: ['$updatedAt', '$createdAt'] }
                 }
             },
-            {
-                $group: {
-                    _id: null,
-                    avgTime: { $avg: '$analysisTime' }
-                }
-            }
+            { $group: { _id: null, avgTime: { $avg: '$analysisTime' } } }
         ]);
 
         const avgTimeInHours = avgAnalysisTime[0]?.avgTime
@@ -347,7 +342,7 @@ router.get('/approval-metrics', async (req, res) => {
             data: {
                 totalRequests,
                 approvalRate: approvalRate.toFixed(2),
-                rejectionRate: ((rejected / totalRequests) * 100).toFixed(2),
+                rejectionRate: rejectionRate.toFixed(2),
                 avgAnalysisTime: avgTimeInHours,
                 statusBreakdown: statusCount
             }
@@ -363,36 +358,31 @@ router.get('/approval-metrics', async (req, res) => {
 
 // @route   GET /api/reports/onboarding-funnel
 // @desc    Funil de conversão de onboarding
-// @access  Private (Owner/Admin)
+// @access  Private
 router.get('/onboarding-funnel', async (req, res) => {
     try {
         const { startDate, endDate } = req.query;
-        const match = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const match = { institution: instId };
         if (startDate && endDate) {
-            match.createdAt = {
-                $gte: new Date(startDate),
-                $lte: new Date(endDate)
-            };
+            match.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
         }
 
-        // Etapa 1: Registros Totais
         const totalRegistrations = await User.countDocuments({ ...match, role: 'client' });
-
-        // Etapa 2: Clientes com Documentos (ex: BI preenchido)
         const withDocs = await User.countDocuments({
             ...match,
             role: 'client',
             identityDocument: { $exists: true, $ne: '' }
         });
-
-        // Etapa 3: Clientes com Solicitação de Crédito
         const withCreditRequest = await Credit.distinct('client', match);
-
-        // Etapa 4: Créditos Aprovados
-        const approvedCredits = await Credit.countDocuments({ ...match, status: 'approved' });
-
-        // Etapa 5: Créditos Ativos (Desembolsados)
-        const disbursedCredits = await Credit.countDocuments({ ...match, status: 'active' });
+        const approvedCredits = await Credit.countDocuments({
+            ...match,
+            status: { $in: ['approved', 'active', 'paid', 'overdue', 'disbursed'] }
+        });
+        const disbursedCredits = await Credit.countDocuments({
+            ...match,
+            status: { $in: DISBURSED_CREDIT_STATUSES }
+        });
 
         res.json({
             success: true,
@@ -417,21 +407,12 @@ router.get('/onboarding-funnel', async (req, res) => {
 
 // @route   GET /api/reports/agent-performance
 // @desc    Performance de agentes (onboarding e créditos)
-// @access  Private (Owner/Admin)
+// @access  Private
 router.get('/agent-performance', async (req, res) => {
     try {
-        const { startDate, endDate } = req.query;
-        const match = { institution: req.user.institution };
-        if (startDate && endDate) {
-            match.createdAt = {
-                $gte: new Date(startDate),
-                $lte: new Date(endDate)
-            };
-        }
-
-        // Performance por Agente (Registros e Créditos)
+        const instId = resolveInstObjectId(req);
         const agentStats = await User.aggregate([
-            { $match: { ...match, role: 'agent' } },
+            { $match: { institution: instId, role: { $in: ['agent', 'representative'] } } },
             {
                 $lookup: {
                     from: 'users',
@@ -440,22 +421,6 @@ router.get('/agent-performance', async (req, res) => {
                     as: 'clients'
                 }
             },
-            {
-                $project: {
-                    name: 1,
-                    clientCount: { $size: '$clients' },
-                    agentId: '$_id'
-                }
-            },
-            {
-                $lookup: {
-                    from: 'credits',
-                    localField: 'agentId',
-                    foreignField: 'performedBy', // Ou via client registeredBy se o agente não for o que criou o crédito
-                    as: 'credits'
-                }
-            },
-            // Como créditos são associados ao cliente, vamos buscar créditos dos clientes registrados pelo agente
             {
                 $lookup: {
                     from: 'credits',
@@ -470,7 +435,17 @@ router.get('/agent-performance', async (req, res) => {
                             }
                         },
                         { $unwind: '$clientInfo' },
-                        { $match: { $expr: { $eq: ['$clientInfo.registeredBy', '$$agentId'] } } }
+                        {
+                            $match: {
+                                $expr: {
+                                    $or: [
+                                        { $eq: ['$agent', '$$agentId'] },
+                                        { $eq: ['$createdBy', '$$agentId'] },
+                                        { $eq: ['$clientInfo.registeredBy', '$$agentId'] }
+                                    ]
+                                }
+                            }
+                        }
                     ],
                     as: 'agentCredits'
                 }
@@ -478,7 +453,7 @@ router.get('/agent-performance', async (req, res) => {
             {
                 $project: {
                     name: 1,
-                    clientCount: 1,
+                    clientCount: { $size: '$clients' },
                     creditCount: { $size: '$agentCredits' },
                     totalVolume: { $sum: '$agentCredits.amount' }
                 }
@@ -499,7 +474,6 @@ router.get('/agent-performance', async (req, res) => {
     }
 });
 
-
 // ============================================================
 // RELATÓRIO MENSAL COMPLETO
 // ============================================================
@@ -512,100 +486,105 @@ router.get('/monthly', async (req, res) => {
 
         const startOfMonth = new Date(y, m - 1, 1);
         const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
-        const prevMonthStart = new Date(y, m - 2, 1);
-        const prevMonthEnd = new Date(y, m - 1, 0, 23, 59, 59, 999);
-        const institutionFilter = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const institutionFilter = { institution: instId };
 
-        // 1. Créditos concedidos no mês
         const creditosDoMes = await Credit.aggregate([
-            { $match: { ...institutionFilter, createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
-            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            {
+                $match: {
+                    ...institutionFilter,
+                    status: { $in: DISBURSED_CREDIT_STATUSES },
+                    createdAt: { $gte: startOfMonth, $lte: endOfMonth }
+                }
+            },
+            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
 
-        // 2. Créditos ativos
         const creditosAtivos = await Credit.aggregate([
-            { $match: { ...institutionFilter, status: { $in: ['approved', 'active'] } } },
-            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $match: { ...institutionFilter, status: { $in: ['approved', 'active', 'overdue', 'disbursed'] } } },
+            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
 
-        // 3. Créditos liquidados no mês
         const creditosLiquidados = await Credit.aggregate([
             {
                 $match: {
                     ...institutionFilter,
-                    status: 'liquidated',
+                    status: { $in: ['paid', 'liquidated'] },
                     updatedAt: { $gte: startOfMonth, $lte: endOfMonth }
                 }
             },
-            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
 
-        // 4. Créditos em atraso
         const creditosEmAtraso = await Credit.aggregate([
-            { $match: { ...institutionFilter, status: 'overdue' } },
-            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $match: { ...institutionFilter, status: { $in: ['overdue', 'defaulted'] } } },
+            { $group: { _id: null, total: { $sum: 1 }, valor: { $sum: { $ifNull: ['$remainingBalance', '$amount'] } } } }
         ]);
 
-        // 5. Pagamentos recebidos no mês
         const pagamentosDoMes = await Payment.aggregate([
             {
                 $match: {
-                    status: 'completed',
+                    institution: instId,
+                    status: { $in: CONFIRMED_PAYMENT_STATUSES },
                     createdAt: { $gte: startOfMonth, $lte: endOfMonth }
                 }
             },
             {
-                $lookup: { from: 'credits', localField: 'credit', foreignField: '_id', as: 'creditInfo' }
-            },
-            { $unwind: '$creditInfo' },
-            { $match: { 'creditInfo.institution': req.user.institution } },
-            {
                 $group: {
                     _id: null,
                     totalArrecadado: { $sum: '$amount' },
-                    totalJuros: { $sum: '$interestAmount' },
-                    totalMultas: { $sum: '$penaltyAmount' },
                     count: { $sum: 1 }
                 }
             }
         ]);
 
-        // 6. Novos clientes no mês
+        const cashProfitMonth = await CashTransaction.aggregate([
+            {
+                $match: {
+                    institution: instId,
+                    category: { $in: ['juros', 'multa'] },
+                    date: { $gte: startOfMonth, $lte: endOfMonth }
+                }
+            },
+            {
+                $group: {
+                    _id: '$category',
+                    total: { $sum: '$amount' }
+                }
+            }
+        ]);
+        const totalJurosMes = cashProfitMonth.find(c => c._id === 'juros')?.total || 0;
+        const totalMultasMes = cashProfitMonth.find(c => c._id === 'multa')?.total || 0;
+
         const novosClientes = await User.countDocuments({
             ...institutionFilter,
             role: 'client',
             createdAt: { $gte: startOfMonth, $lte: endOfMonth }
         });
 
-        // 7. Total de clientes ativos
-        const totalClientes = await User.countDocuments({ ...institutionFilter, role: 'client', isActive: true });
+        const totalClientes = await User.countDocuments({ ...institutionFilter, role: 'client', isBlocked: { $ne: true } });
 
-        // 8. Clientes inadimplentes (têm crédito em atraso)
         const clientesInadimplentes = await Credit.distinct('client', {
-            ...institutionFilter, status: 'overdue'
+            ...institutionFilter,
+            status: { $in: ['overdue', 'defaulted'] }
         });
 
-        // 9. Melhores pagadores (maiores pagamentos no mês)
         const melhoresPagadores = await Payment.aggregate([
             {
                 $match: {
-                    status: 'completed',
+                    institution: instId,
+                    status: { $in: CONFIRMED_PAYMENT_STATUSES },
                     createdAt: { $gte: startOfMonth, $lte: endOfMonth }
                 }
             },
             {
-                $lookup: { from: 'credits', localField: 'credit', foreignField: '_id', as: 'creditInfo' }
+                $lookup: { from: 'users', localField: 'client', foreignField: '_id', as: 'clientInfo' }
             },
-            { $unwind: '$creditInfo' },
-            { $match: { 'creditInfo.institution': req.user.institution } },
-            {
-                $lookup: { from: 'users', localField: 'creditInfo.client', foreignField: '_id', as: 'clientInfo' }
-            },
-            { $unwind: '$clientInfo' },
+            { $unwind: { path: '$clientInfo', preserveNullAndEmptyArrays: true } },
             {
                 $group: {
-                    _id: '$clientInfo._id',
-                    nome: { $first: '$clientInfo.name' },
+                    _id: '$client',
+                    nome: { $first: { $ifNull: ['$clientInfo.name', 'Cliente'] } },
                     totalPago: { $sum: '$amount' },
                     numeroPagamentos: { $sum: 1 }
                 }
@@ -614,10 +593,7 @@ router.get('/monthly', async (req, res) => {
             { $limit: 10 }
         ]);
 
-        // 10. Lucro bruto: juros + multas
-        const lucroBruto =
-            (pagamentosDoMes[0]?.totalJuros || 0) +
-            (pagamentosDoMes[0]?.totalMultas || 0);
+        const lucroBruto = Math.round((totalJurosMes + totalMultasMes) * 100) / 100;
 
         res.json({
             success: true,
@@ -629,8 +605,8 @@ router.get('/monthly', async (req, res) => {
                 creditosEmAtraso: { total: creditosEmAtraso[0]?.total || 0, valor: creditosEmAtraso[0]?.valor || 0 },
                 pagamentos: {
                     totalArrecadado: pagamentosDoMes[0]?.totalArrecadado || 0,
-                    totalJuros: pagamentosDoMes[0]?.totalJuros || 0,
-                    totalMultas: pagamentosDoMes[0]?.totalMultas || 0,
+                    totalJuros: totalJurosMes,
+                    totalMultas: totalMultasMes,
                     count: pagamentosDoMes[0]?.count || 0
                 },
                 clientes: { novos: novosClientes, total: totalClientes, inadimplentes: clientesInadimplentes.length },
@@ -656,7 +632,6 @@ router.get('/quarterly', async (req, res) => {
         const y = parseInt(year) || now.getFullYear();
         const q = parseInt(quarter) || Math.ceil((now.getMonth() + 1) / 3);
 
-        // Month ranges for quarter
         const quarterMonths = {
             1: [1, 2, 3],
             2: [4, 5, 6],
@@ -667,34 +642,28 @@ router.get('/quarterly', async (req, res) => {
         const startOfQ = new Date(y, months[0] - 1, 1);
         const endOfQ = new Date(y, months[2], 0, 23, 59, 59, 999);
 
-        // Previous quarter
         const prevQ = q === 1 ? 4 : q - 1;
         const prevY = q === 1 ? y - 1 : y;
         const prevMonths = quarterMonths[prevQ];
         const startOfPrevQ = new Date(prevY, prevMonths[0] - 1, 1);
         const endOfPrevQ = new Date(prevY, prevMonths[2], 0, 23, 59, 59, 999);
 
-        const instFilter = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
+        const instFilter = { institution: instId };
 
-        // Monthly breakdown within quarter
         const monthlyBreakdown = await Promise.all(months.map(async (mNum) => {
             const startM = new Date(y, mNum - 1, 1);
             const endM = new Date(y, mNum, 0, 23, 59, 59, 999);
 
             const credits = await Credit.aggregate([
-                { $match: { ...instFilter, createdAt: { $gte: startM, $lte: endM } } },
-                { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: '$amount' } } }
+                { $match: { ...instFilter, status: { $in: DISBURSED_CREDIT_STATUSES }, createdAt: { $gte: startM, $lte: endM } } },
+                { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
             ]);
             const payments = await Payment.aggregate([
-                { $match: { status: 'completed', createdAt: { $gte: startM, $lte: endM } } },
-                {
-                    $lookup: { from: 'credits', localField: 'credit', foreignField: '_id', as: 'ci' }
-                },
-                { $unwind: '$ci' },
-                { $match: { 'ci.institution': req.user.institution } },
+                { $match: { institution: instId, status: { $in: CONFIRMED_PAYMENT_STATUSES }, createdAt: { $gte: startM, $lte: endM } } },
                 { $group: { _id: null, total: { $sum: '$amount' } } }
             ]);
-            const overdue = await Credit.countDocuments({ ...instFilter, status: 'overdue', createdAt: { $lte: endM } });
+            const overdue = await Credit.countDocuments({ ...instFilter, status: { $in: ['overdue', 'defaulted'] }, createdAt: { $lte: endM } });
 
             return {
                 month: mNum,
@@ -705,39 +674,30 @@ router.get('/quarterly', async (req, res) => {
             };
         }));
 
-        // Totals for quarter
         const qtCredits = await Credit.aggregate([
-            { $match: { ...instFilter, createdAt: { $gte: startOfQ, $lte: endOfQ } } },
-            { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $match: { ...instFilter, status: { $in: DISBURSED_CREDIT_STATUSES }, createdAt: { $gte: startOfQ, $lte: endOfQ } } },
+            { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
         const qtPayments = await Payment.aggregate([
-            { $match: { status: 'completed', createdAt: { $gte: startOfQ, $lte: endOfQ } } },
-            {
-                $lookup: { from: 'credits', localField: 'credit', foreignField: '_id', as: 'ci' }
-            },
-            { $unwind: '$ci' },
-            { $match: { 'ci.institution': req.user.institution } },
-            { $group: { _id: null, total: { $sum: '$amount' }, juros: { $sum: '$interestAmount' }, multas: { $sum: '$penaltyAmount' } } }
+            { $match: { institution: instId, status: { $in: CONFIRMED_PAYMENT_STATUSES }, createdAt: { $gte: startOfQ, $lte: endOfQ } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+        ]);
+        const qtProfit = await CashTransaction.aggregate([
+            { $match: { institution: instId, category: { $in: ['juros', 'multa'] }, date: { $gte: startOfQ, $lte: endOfQ } } },
+            { $group: { _id: '$category', total: { $sum: '$amount' } } }
         ]);
 
-        // Previous quarter totals for comparison
         const prevQCredits = await Credit.aggregate([
-            { $match: { ...instFilter, createdAt: { $gte: startOfPrevQ, $lte: endOfPrevQ } } },
-            { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $match: { ...instFilter, status: { $in: DISBURSED_CREDIT_STATUSES }, createdAt: { $gte: startOfPrevQ, $lte: endOfPrevQ } } },
+            { $group: { _id: null, count: { $sum: 1 }, valor: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } } } }
         ]);
         const prevQPayments = await Payment.aggregate([
-            { $match: { status: 'completed', createdAt: { $gte: startOfPrevQ, $lte: endOfPrevQ } } },
-            {
-                $lookup: { from: 'credits', localField: 'credit', foreignField: '_id', as: 'ci' }
-            },
-            { $unwind: '$ci' },
-            { $match: { 'ci.institution': req.user.institution } },
+            { $match: { institution: instId, status: { $in: CONFIRMED_PAYMENT_STATUSES }, createdAt: { $gte: startOfPrevQ, $lte: endOfPrevQ } } },
             { $group: { _id: null, total: { $sum: '$amount' } } }
         ]);
 
-        // Performance por agente
         const agentPerformance = await User.aggregate([
-            { $match: { ...instFilter, role: 'agent' } },
+            { $match: { ...instFilter, role: { $in: ['agent', 'representative'] } } },
             {
                 $lookup: {
                     from: 'credits',
@@ -749,7 +709,13 @@ router.get('/quarterly', async (req, res) => {
                         { $unwind: '$clientInfo' },
                         {
                             $match: {
-                                $expr: { $eq: ['$clientInfo.registeredBy', '$$agentId'] },
+                                $expr: {
+                                    $or: [
+                                        { $eq: ['$agent', '$$agentId'] },
+                                        { $eq: ['$createdBy', '$$agentId'] },
+                                        { $eq: ['$clientInfo.registeredBy', '$$agentId'] }
+                                    ]
+                                },
                                 createdAt: { $gte: startOfQ, $lte: endOfQ }
                             }
                         }
@@ -768,10 +734,9 @@ router.get('/quarterly', async (req, res) => {
             { $sort: { totalVolume: -1 } }
         ]);
 
-        // Performance por tipo de crédito
         const creditsByType = await Credit.aggregate([
             { $match: { ...instFilter, createdAt: { $gte: startOfQ, $lte: endOfQ } } },
-            { $group: { _id: '$creditType', count: { $sum: 1 }, valor: { $sum: '$amount' } } }
+            { $group: { _id: '$purpose', count: { $sum: 1 }, valor: { $sum: '$amount' } } }
         ]);
 
         const currentVolume = qtCredits[0]?.valor || 0;
@@ -788,8 +753,8 @@ router.get('/quarterly', async (req, res) => {
                     creditsConceded: qtCredits[0]?.count || 0,
                     volumeConceded: qtCredits[0]?.valor || 0,
                     collected: qtPayments[0]?.total || 0,
-                    juros: qtPayments[0]?.juros || 0,
-                    multas: qtPayments[0]?.multas || 0
+                    juros: qtProfit.find(p => p._id === 'juros')?.total || 0,
+                    multas: qtProfit.find(p => p._id === 'multa')?.total || 0
                 },
                 previousQuarter: {
                     quarter: prevQ, year: prevY,
@@ -807,6 +772,74 @@ router.get('/quarterly', async (req, res) => {
     }
 });
 
+// Helper comum para montar operações BdM sem queries N+1 e com campos reais
+const buildBomOperations = async (instId, startOfMonth, endOfMonth) => {
+    const operations = await Credit.find({
+        institution: instId,
+        status: { $in: DISBURSED_CREDIT_STATUSES },
+        $or: [
+            { disbursedAt: { $gte: startOfMonth, $lte: endOfMonth } },
+            { disbursedAt: null, createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
+        ]
+    })
+        .populate('client', 'name phone address identityDocument isPEP')
+        .populate({ path: 'installments' })
+        .sort({ disbursedAt: 1, createdAt: 1 })
+        .lean();
+
+    const creditIds = operations.map(op => op._id);
+    const paymentsByCreditAgg = creditIds.length > 0
+        ? await Payment.aggregate([
+            { $match: { credit: { $in: creditIds }, status: { $in: CONFIRMED_PAYMENT_STATUSES } } },
+            { $group: { _id: '$credit', totalPaid: { $sum: '$amount' } } }
+        ])
+        : [];
+    const paidMap = new Map(paymentsByCreditAgg.map(p => [String(p._id), p.totalPaid]));
+
+    const now = new Date();
+    const periodicityMap = {
+        daily: 'Diário',
+        weekly: 'Semanal',
+        biweekly: 'Quinzenal',
+        monthly: 'Mensal'
+    };
+
+    return operations.map((credit, idx) => {
+        const principal = credit.approvedAmount || credit.amount || 0;
+        const totalPayable = credit.totalPayable || principal;
+        const paid = Math.max(credit.totalPaid || 0, paidMap.get(String(credit._id)) || 0);
+        const creditoEmDivida = credit.remainingBalance !== undefined && credit.remainingBalance !== null
+            ? Math.max(0, credit.remainingBalance)
+            : Math.max(0, totalPayable - paid);
+
+        const overdueInstallments = (credit.installments || []).filter(
+            i => ['overdue', 'pending', 'partially_paid'].includes(i.status) && new Date(i.dueDate) < now
+        );
+        const creditoEmAtraso = Math.round(
+            overdueInstallments.reduce((s, i) => s + Math.max(0, (i.totalAmount || 0) - (i.paidAmount || 0)), 0) * 100
+        ) / 100;
+        const diasAtraso = overdueInstallments.length > 0
+            ? Math.max(0, Math.floor((now - new Date(Math.min(...overdueInstallments.map(i => new Date(i.dueDate))))) / (1000 * 60 * 60 * 24)))
+            : 0;
+
+        return {
+            numero: idx + 1,
+            nomeCliente: credit.client?.name || 'N/A',
+            dataDesembolso: credit.disbursedAt || credit.createdAt,
+            montanteDesembolso: principal,
+            finalidade: credit.purpose || 'consumo',
+            valorPrestacao: credit.monthlyPayment || (credit.term ? Math.round((totalPayable / credit.term) * 100) / 100 : totalPayable),
+            periodicidade: periodicityMap[credit.periodicity] || credit.periodicity || 'Mensal',
+            prazoReembolso: credit.term || 1,
+            taxaJuro: credit.interestRate || 0,
+            creditoEmDivida: Math.round(creditoEmDivida * 100) / 100,
+            creditoEmAtraso,
+            diasAtraso,
+            ppes: (credit.isPEP || credit.client?.isPEP) ? 'Sim' : 'Não'
+        };
+    });
+};
+
 // ============================================================
 // RELATÓRIO FORMATO BDM (Banco de Moçambique)
 // ============================================================
@@ -818,52 +851,12 @@ router.get('/bom', async (req, res) => {
         const y = parseInt(year) || now.getFullYear();
         const startOfMonth = new Date(y, m - 1, 1);
         const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
+        const instId = resolveInstObjectId(req);
 
-        // Get institution info
-        const institution = await Institution.findById(req.user.institution);
-
-        // Get all credits with client info for the period
-        const operations = await Credit.find({
-            institution: req.user.institution,
-            createdAt: { $gte: startOfMonth, $lte: endOfMonth }
-        })
-            .populate('client', 'name phone address identityDocument')
-            .sort({ createdAt: 1 });
-
-        // For each credit, calculate overdue info
-        const operationsWithDetails = await Promise.all(operations.map(async (credit, idx) => {
-            const paidAmount = await Payment.aggregate([
-                { $match: { credit: credit._id, status: 'completed' } },
-                { $group: { _id: null, total: { $sum: '$amount' } } }
-            ]);
-            const paid = paidAmount[0]?.total || 0;
-            const creditoEmDivida = Math.max(0, credit.amount - paid);
-
-            // Overdue installments
-            const overdueInstallments = (credit.installments || []).filter(
-                i => i.status === 'overdue' && new Date(i.dueDate) < new Date()
-            );
-            const creditoEmAtraso = overdueInstallments.reduce((s, i) => s + (i.amount || 0), 0);
-            const diasAtraso = overdueInstallments.length > 0
-                ? Math.max(0, Math.floor((new Date() - new Date(Math.min(...overdueInstallments.map(i => new Date(i.dueDate))))) / (1000 * 60 * 60 * 24)))
-                : 0;
-
-            return {
-                numero: idx + 1,
-                nomeCliente: credit.client?.name || 'N/A',
-                dataDesembolso: credit.disbursementDate || credit.createdAt,
-                montanteDesembolso: credit.amount,
-                finalidade: credit.creditType || 'consumo',
-                valorPrestacao: credit.installmentAmount || (credit.amount / credit.termMonths),
-                periodicidade: credit.paymentFrequency || 'mensal',
-                prazoReembolso: credit.termMonths,
-                taxaJuro: credit.interestRate,
-                creditoEmDivida,
-                creditoEmAtraso,
-                diasAtraso,
-                ppes: credit.isPPE ? 'Sim' : 'Não'
-            };
-        }));
+        const [institution, operationsWithDetails] = await Promise.all([
+            Institution.findById(instId),
+            buildBomOperations(instId, startOfMonth, endOfMonth)
+        ]);
 
         res.json({
             success: true,
@@ -906,46 +899,52 @@ router.get('/monthly/excel', async (req, res) => {
         const y = parseInt(year) || now.getFullYear();
         const startOfMonth = new Date(y, m - 1, 1);
         const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
-        const instFilter = { institution: req.user.institution };
+        const instId = resolveInstObjectId(req);
 
-        const credits = await Credit.find({ ...instFilter, createdAt: { $gte: startOfMonth, $lte: endOfMonth } })
-            .populate('client', 'name phone').sort({ createdAt: 1 });
+        const [credits, payments, institution] = await Promise.all([
+            Credit.find({ institution: instId, createdAt: { $gte: startOfMonth, $lte: endOfMonth } })
+                .populate('client', 'name phone')
+                .sort({ createdAt: 1 }),
+            Payment.find({
+                institution: instId,
+                status: { $in: CONFIRMED_PAYMENT_STATUSES },
+                createdAt: { $gte: startOfMonth, $lte: endOfMonth }
+            })
+                .populate('client', 'name')
+                .populate('credit', 'loanNumber')
+                .sort({ createdAt: 1 }),
+            Institution.findById(instId)
+        ]);
 
-        const payments = await Payment.find({ status: 'completed', createdAt: { $gte: startOfMonth, $lte: endOfMonth } })
-            .populate({ path: 'credit', match: { institution: req.user.institution }, populate: { path: 'client', select: 'name' } })
-            .sort({ createdAt: 1 });
-
-        const institution = await Institution.findById(req.user.institution);
         const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 
         const wb = XLSX.utils.book_new();
 
-        // Sheet 1: Resumo
         const resumoData = [
             [`RELATÓRIO MENSAL DE MICROCRÉDITO — ${monthNames[m - 1].toUpperCase()} ${y}`],
             [`Instituição: ${institution?.name || ''}`],
             [],
             ['RESUMO DO PERÍODO'],
             ['Indicador', 'Quantidade', 'Valor (MT)'],
-            ['Créditos Concedidos no Mês', credits.length, credits.reduce((s, c) => s + c.amount, 0)],
-            ['Pagamentos Recebidos', payments.length, payments.reduce((s, p) => s + p.amount, 0)],
+            ['Créditos no Mês', credits.length, credits.reduce((s, c) => s + (c.approvedAmount || c.amount || 0), 0)],
+            ['Pagamentos Recebidos', payments.length, payments.reduce((s, p) => s + (p.amount || 0), 0)],
         ];
         const wsResumo = XLSX.utils.aoa_to_sheet(resumoData);
         XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo');
 
-        // Sheet 2: Créditos
         const creditRows = [
-            ['Nº', 'Cliente', 'Telefone', 'Tipo', 'Valor (MT)', 'Taxa Juro (%)', 'Prazo (meses)', 'Data', 'Estado']
+            ['Nº', 'Cliente', 'Telefone', 'Finalidade', 'Valor (MT)', 'Taxa Juro (%)', 'Prazo', 'Periodicidade', 'Data', 'Estado']
         ];
         credits.forEach((c, i) => {
             creditRows.push([
                 i + 1,
                 c.client?.name || '',
                 c.client?.phone || '',
-                c.creditType || '',
-                c.amount,
+                c.purpose || '',
+                c.approvedAmount || c.amount || 0,
                 c.interestRate,
-                c.termMonths,
+                c.term,
+                c.periodicity || 'monthly',
                 new Date(c.createdAt).toLocaleDateString('pt-MZ'),
                 c.status
             ]);
@@ -953,12 +952,12 @@ router.get('/monthly/excel', async (req, res) => {
         const wsCredits = XLSX.utils.aoa_to_sheet(creditRows);
         XLSX.utils.book_append_sheet(wb, wsCredits, 'Créditos');
 
-        // Sheet 3: Pagamentos
-        const payRows = [['Nº', 'Cliente', 'Valor (MT)', 'Método', 'Data']];
-        payments.filter(p => p.credit).forEach((p, i) => {
+        const payRows = [['Nº', 'Cliente', 'Crédito', 'Valor (MT)', 'Método', 'Data']];
+        payments.forEach((p, i) => {
             payRows.push([
                 i + 1,
-                p.credit?.client?.name || '',
+                p.client?.name || '',
+                p.credit?.loanNumber || '',
                 p.amount,
                 p.paymentMethod || '',
                 new Date(p.createdAt).toLocaleDateString('pt-MZ')
@@ -987,16 +986,18 @@ router.get('/bom/excel', async (req, res) => {
         const y = parseInt(year) || now.getFullYear();
         const startOfMonth = new Date(y, m - 1, 1);
         const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
+        const instId = resolveInstObjectId(req);
 
-        const institution = await Institution.findById(req.user.institution);
-        const credits = await Credit.find({
-            institution: req.user.institution,
-            createdAt: { $gte: startOfMonth, $lte: endOfMonth }
-        }).populate('client', 'name').sort({ createdAt: 1 });
+        const [institution, operations] = await Promise.all([
+            Institution.findById(instId),
+            buildBomOperations(instId, startOfMonth, endOfMonth)
+        ]);
 
         const wb = XLSX.utils.book_new();
+        const addressText = typeof institution?.address === 'object'
+            ? `${institution.address.street || ''}, ${institution.address.city || ''}`
+            : (institution?.address || '');
 
-        // Header sheet matching BdM format
         const headerData = [
             ['', 'BANCO DE MOÇAMBIQUE'],
             ['', 'DEPARTAMENTO DE SUPERVISÃO PRUDENCIAL'],
@@ -1008,8 +1009,8 @@ router.get('/bom/excel', async (req, res) => {
             [],
             ['1. IDENTIFICAÇÃO DA INSTITUIÇÃO'],
             ['Denominação:', institution?.name || ''],
-            ['Endereço:', institution?.address || ''],
-            ['Província:', institution?.province || 'MAPUTO'],
+            ['Endereço:', addressText],
+            ['Província:', institution?.address?.province || institution?.province || 'MAPUTO'],
             ['Telefone:', institution?.phone || ''],
             ['Fax:', '', 'E-mail:', institution?.email || ''],
             ['Nº de Trabalhadores:', institution?.workers || 2],
@@ -1020,7 +1021,6 @@ router.get('/bom/excel', async (req, res) => {
 
         const ws = XLSX.utils.aoa_to_sheet(headerData);
 
-        // Operations table header
         const tableHeaders = [
             'Nº da Operação (1)',
             'Nome do Cliente (2)',
@@ -1040,47 +1040,33 @@ router.get('/bom/excel', async (req, res) => {
         const startRow = headerData.length;
         XLSX.utils.sheet_add_aoa(ws, [tableHeaders], { origin: { r: startRow, c: 0 } });
 
-        // Operations rows
-        const rows = await Promise.all(credits.map(async (credit, idx) => {
-            const paid = await Payment.aggregate([
-                { $match: { credit: credit._id, status: 'completed' } },
-                { $group: { _id: null, total: { $sum: '$amount' } } }
-            ]);
-            const paidAmt = paid[0]?.total || 0;
-            const emDivida = Math.max(0, credit.amount - paidAmt);
-            const overdueInst = (credit.installments || []).filter(i => i.status === 'overdue' && new Date(i.dueDate) < new Date());
-            const emAtraso = overdueInst.reduce((s, i) => s + (i.amount || 0), 0);
-            const diasAtraso = overdueInst.length > 0
-                ? Math.floor((new Date() - new Date(Math.min(...overdueInst.map(i => new Date(i.dueDate))))) / (1000 * 60 * 60 * 24))
-                : 0;
-
-            return [
-                idx + 1,
-                credit.client?.name || '',
-                credit.disbursementDate ? new Date(credit.disbursementDate).toLocaleDateString('pt-MZ') : new Date(credit.createdAt).toLocaleDateString('pt-MZ'),
-                credit.amount,
-                credit.creditType || 'consumo',
-                credit.installmentAmount || (credit.amount / (credit.termMonths || 1)),
-                credit.paymentFrequency || 'mensal',
-                credit.termMonths || 0,
-                `${credit.interestRate || 0}%`,
-                emDivida,
-                emAtraso,
-                diasAtraso,
-                credit.isPPE ? 'Sim' : 'Não'
-            ];
-        }));
+        const rows = operations.map((op) => [
+            op.numero,
+            op.nomeCliente,
+            op.dataDesembolso ? new Date(op.dataDesembolso).toLocaleDateString('pt-MZ') : '',
+            op.montanteDesembolso,
+            op.finalidade,
+            op.valorPrestacao,
+            op.periodicidade,
+            op.prazoReembolso,
+            `${op.taxaJuro}%`,
+            op.creditoEmDivida,
+            op.creditoEmAtraso,
+            op.diasAtraso,
+            op.ppes
+        ]);
 
         XLSX.utils.sheet_add_aoa(ws, rows, { origin: { r: startRow + 1, c: 0 } });
 
-        // Totals row
+        const totalDisbursed = operations.reduce((s, o) => s + o.montanteDesembolso, 0);
+        const totalDue = operations.reduce((s, o) => s + o.creditoEmDivida, 0);
+        const totalOverdue = operations.reduce((s, o) => s + o.creditoEmAtraso, 0);
+
         const totalRow = startRow + 1 + rows.length;
         XLSX.utils.sheet_add_aoa(ws, [
-            ['', '', '', `Total: ${credits.reduce((s, c) => s + c.amount, 0).toLocaleString('pt-MZ')} MT`, '', '', '', '', '',
-                `${credits.reduce((s, c) => s + Math.max(0, c.amount), 0).toLocaleString('pt-MZ')} MT`]
+            ['', '', 'TOTAL', totalDisbursed, '', '', '', '', '', totalDue, totalOverdue, '', '']
         ], { origin: { r: totalRow, c: 0 } });
 
-        // Notes
         const notasRow = totalRow + 3;
         const notas = [
             ['Notas Explicativas:'],
@@ -1091,16 +1077,15 @@ router.get('/bom/excel', async (req, res) => {
             ['5- Finalidade do crédito desembolsado, designadamente para empresa, consumo ou habitação.'],
             ['6- Montante da prestação periódica para amortização do crédito'],
             ['7- Forma de pagamento, acordada, designadamente diário, semanal, mensal ou anual.'],
-            ['8- Data de vencimento do crédito desembolsado'],
+            ['8- Prazo de reembolso contratado'],
             ['9- Percentagem da taxa jura aplicada ao crédito'],
-            ['10- Montante do crédito desembolsado que falta pagar, excluindo prestação em atraso.'],
+            ['10- Montante do crédito desembolsado que falta pagar.'],
             ['11- Montante da prestação em atraso incluindo capital e juros.'],
             ['12- Dias em atraso do pagamento da prestação.'],
-            ['13- Crédito concedido por razão politicamente exposta.']
+            ['13- Crédito concedido a pessoa politicamente exposta.']
         ];
         XLSX.utils.sheet_add_aoa(ws, notas, { origin: { r: notasRow, c: 0 } });
 
-        // Set column widths
         ws['!cols'] = [
             { wch: 12 }, { wch: 25 }, { wch: 18 }, { wch: 20 }, { wch: 20 },
             { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 12 }, { wch: 18 },
@@ -1119,4 +1104,3 @@ router.get('/bom/excel', async (req, res) => {
 });
 
 export default router;
-

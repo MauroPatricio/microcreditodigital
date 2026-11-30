@@ -477,10 +477,23 @@ router.get('/current', protect, async (req, res) => {
       ? Math.max(0, Math.ceil((expiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)))
       : 0;
 
+const sanitizeInstitution = (inst) => {
+  if (!inst) return null;
+  const obj = typeof inst.toObject === 'function' ? inst.toObject() : { ...inst };
+  if (obj?.settings?.notificationSettings?.emailConfig) {
+    obj.settings.notificationSettings.emailConfig = {
+      ...obj.settings.notificationSettings.emailConfig,
+      hasSmtpPassword: Boolean(obj.settings.notificationSettings.emailConfig.smtpPassword),
+      smtpPassword: '',
+    };
+  }
+  return obj;
+};
+
     res.json({
       success: true,
       data: {
-        institution,
+        institution: sanitizeInstitution(institution),
         subscription: institution.subscription,
         enabledFeatures,
         usage: { currentUsers, maxUsers },
@@ -845,6 +858,12 @@ router.get('/admin/institutions', protect, authorize('super_admin'), async (req,
     const now = new Date();
     const enriched = institutions.map((inst) => {
       const obj = inst.toObject ? inst.toObject() : { ...inst };
+      if (obj?.settings?.notificationSettings?.emailConfig) {
+        obj.settings.notificationSettings.emailConfig.hasSmtpPassword = Boolean(
+          obj.settings.notificationSettings.emailConfig.smtpPassword
+        );
+        obj.settings.notificationSettings.emailConfig.smtpPassword = '';
+      }
       const sub = obj.subscription || {};
       const expiresAt = sub.expiresAt ? new Date(sub.expiresAt) : null;
       const remainingDays = expiresAt

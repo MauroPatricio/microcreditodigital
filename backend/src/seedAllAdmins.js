@@ -72,9 +72,18 @@ const seedAllAdmins = async () => {
             await institution.save();
         }
 
-        // 2. Criar / Atualizar Super Admin (mauro.patricio1@gmail.com)
-        const superAdminEmail = 'mauro.patricio1@gmail.com';
-        const superAdminPassword = 'Patrick2019#';
+        // 2. Criar / Atualizar Super Admin
+        const superAdminEmail = process.env.SEED_SUPERADMIN_EMAIL || 'superadmin@nhiquela.co.mz';
+        const superAdminPassword = process.env.SEED_SUPERADMIN_PASSWORD;
+        const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@example.com';
+        const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+        const ownerEmail = process.env.SEED_OWNER_EMAIL || 'owner@example.com';
+        const ownerPassword = process.env.SEED_OWNER_PASSWORD;
+
+        if (!superAdminPassword || !adminPassword || !ownerPassword) {
+            throw new Error('Defina SEED_SUPERADMIN_PASSWORD, SEED_ADMIN_PASSWORD e SEED_OWNER_PASSWORD antes de executar seedAllAdmins.');
+        }
+
         let superAdmin = await User.findOne({ email: superAdminEmail });
 
         if (superAdmin) {
@@ -106,9 +115,7 @@ const seedAllAdmins = async () => {
             console.log('Super Admin criado com sucesso!');
         }
 
-        // 3. Criar / Atualizar Admin Institucional (admin@example.com)
-        const adminEmail = 'admin@example.com';
-        const adminPassword = 'Patrick2019#';
+        // 3. Criar / Atualizar Admin Institucional
         let adminUser = await User.findOne({ email: adminEmail });
 
         if (adminUser) {
@@ -140,9 +147,7 @@ const seedAllAdmins = async () => {
             console.log('Admin criado com sucesso!');
         }
 
-        // 4. Criar / Atualizar Owner (owner@example.com)
-        const ownerEmail = 'owner@example.com';
-        const ownerPassword = 'Password123#';
+        // 4. Criar / Atualizar Owner
         let ownerUser = await User.findOne({ email: ownerEmail });
 
         if (ownerUser) {
@@ -183,18 +188,15 @@ const seedAllAdmins = async () => {
         console.log('---------------------------------------------------------');
         console.log(' 1. SUPER ADMIN');
         console.log(`    Login: ${superAdminEmail}`);
-        console.log(`    Senha: ${superAdminPassword}`);
         console.log(`    Role:  ${superAdmin.role}`);
         console.log('---------------------------------------------------------');
         console.log(' 2. ADMIN (Institucional)');
         console.log(`    Login: ${adminEmail}`);
-        console.log(`    Senha: ${adminPassword}`);
         console.log(`    Role:  ${adminUser.role}`);
         console.log(`    Inst.: ${institution.name}`);
         console.log('---------------------------------------------------------');
         console.log(' 3. OWNER (Proprietário)');
         console.log(`    Login: ${ownerEmail}`);
-        console.log(`    Senha: ${ownerPassword}`);
         console.log(`    Role:  ${ownerUser.role}`);
         console.log(`    Inst.: ${institution.name}`);
         console.log('=========================================================\n');

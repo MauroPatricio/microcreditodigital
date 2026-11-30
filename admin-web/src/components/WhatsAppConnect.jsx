@@ -30,9 +30,15 @@ const WhatsAppConnect = () => {
 
     useEffect(() => {
         fetchStatus();
-        const interval = setInterval(fetchStatus, 3000); // Poll every 3 seconds
-        return () => clearInterval(interval);
     }, []);
+
+    useEffect(() => {
+        if (status === 'READY' || status === 'AUTHENTICATED') {
+            return undefined;
+        }
+        const interval = setInterval(fetchStatus, 30000);
+        return () => clearInterval(interval);
+    }, [status]);
 
     const handleRestart = async () => {
         setRestarting(true);

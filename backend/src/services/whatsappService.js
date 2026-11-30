@@ -23,11 +23,18 @@ const formatPhoneForWhatsApp = (phone) => {
 };
 
 const initializeClient = async () => {
+    if (process.env.ENABLE_WHATSAPP === 'false') {
+        status = 'DISCONNECTED';
+        return;
+    }
     if (client) return;
 
     console.log('Initializing WhatsApp Client...');
     status = 'INITIALIZING';
     qrCodeDataUrl = null;
+
+    const protocolTimeout = Number(process.env.WHATSAPP_PROTOCOL_TIMEOUT_MS || 120000);
+    const launchTimeout = Number(process.env.WHATSAPP_LAUNCH_TIMEOUT_MS || 120000);
 
     try {
         client = new Client({
@@ -35,6 +42,8 @@ const initializeClient = async () => {
                 dataPath: './.wwebjs_auth'
             }),
             puppeteer: {
+                protocolTimeout,
+                timeout: launchTimeout,
                 args: [
                     '--no-sandbox',
                     '--disable-setuid-sandbox',
@@ -87,6 +96,9 @@ const initializeClient = async () => {
         console.error('Erro na inicialização do cliente WhatsApp:', err.message);
         if (err.message && err.message.includes('already in use')) {
             console.error('🚨 ATENÇÃO: Pasta .wwebjs_auth em uso. Tente reiniciar o serviço ou desconectar.');
+        }
+        if (client) {
+            await client.destroy().catch(() => {});
         }
         status = 'DISCONNECTED';
         client = null;

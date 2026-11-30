@@ -64,6 +64,14 @@ export default function CollectionsScreen() {
 
     if (loading) return <View style={styles.center}><ActivityIndicator size="large" color="#2563eb" /></View>;
 
+    const normalizedSearch = searchTerm.trim().toLowerCase();
+    const filteredCollections = normalizedSearch
+        ? collections.filter((item) =>
+            (item.client?.name || '').toLowerCase().includes(normalizedSearch) ||
+            (item.loanNumber || '').toLowerCase().includes(normalizedSearch)
+        )
+        : collections;
+
     return (
         <View style={styles.container}>
             <View style={styles.searchBar}>
@@ -76,7 +84,7 @@ export default function CollectionsScreen() {
             </View>
 
             <FlatList
-                data={collections}
+                data={filteredCollections}
                 keyExtractor={(item) => item._id}
                 renderItem={({ item }) => (
                     <View style={styles.card}>

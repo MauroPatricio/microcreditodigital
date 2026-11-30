@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
     FiArrowUpCircle, FiArrowDownCircle, FiDollarSign, FiPlus,
-    FiFilter, FiRefreshCw, FiX, FiEdit2, FiTrash2, FiTrendingUp
+    FiFilter, FiRefreshCw, FiX, FiRotateCcw, FiTrendingUp
 } from 'react-icons/fi';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../api';
@@ -84,14 +84,18 @@ const CashFlow = () => {
         setForm({ type: 'entrada', category: 'parcela', amount: '', description: '', paymentMethod: 'dinheiro', date: new Date().toISOString().split('T')[0], reference: '' });
         setShowModal(true);
     };
-    const openEdit = (tx) => {
+    const openReverse = (tx) => {
         setEditTx(tx);
-        setForm({ type: tx.type, category: tx.category, amount: tx.amount, description: tx.description || '', paymentMethod: tx.paymentMethod || 'dinheiro', date: tx.date?.split('T')[0] || '', reference: tx.reference || '' });
+        setForm({
+            type: tx.type === 'entrada' ? 'saida' : 'entrada',
+            category: 'outro',
+            amount: tx.amount,
+            description: `Estorno: ${tx.description || tx.category}`,
+            paymentMethod: tx.paymentMethod || 'dinheiro',
+            date: new Date().toISOString().split('T')[0],
+            reference: `EST-${String(tx._id || '').slice(-6)}`
+        });
         setShowModal(true);
-    };
-    const handleDelete = async (id) => {
-        if (!window.confirm('Eliminar esta transação?')) return;
-        try { await api.delete(`/cashflow/transaction/${id}`); load(); } catch (e) { console.error(e); }
     };
     const handleSavingBalance = async () => {
         setSavingBalance(true);
@@ -111,12 +115,16 @@ const CashFlow = () => {
         e.preventDefault();
         setSaving(true);
         try {
-            if (editTx) { await api.put(`/cashflow/transaction/${editTx._id}`, form); }
-            else { await api.post('/cashflow/transaction', form); }
+            await api.post('/cashflow/transaction', form);
             setShowModal(false);
+            setEditTx(null);
             load();
-        } catch (e) { console.error(e); }
-        finally { setSaving(false); }
+        } catch (e) {
+            console.error(e);
+            alert(e.response?.data?.message || 'Erro ao registar movimento de caixa.');
+        } finally {
+            setSaving(false);
+        }
     };
 
     const SummaryCard = ({ label, value, icon: Icon, color, sub }) => (
@@ -146,7 +154,7 @@ const CashFlow = () => {
                             {monthNames.map((n, i) => <option key={i} value={i + 1}>{n}</option>)}
                         </select>
                         <select value={year} onChange={e => setYear(Number(e.target.value))} style={inputStyle}>
-                            {[2023, 2024, 2025, 2026].map(y => <option key={y} value={y}>{y}</option>)}
+                            {Array.from({ length: 5 }, (_, idx) => new Date().getFullYear() - 3 + idx).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         <button onClick={load} style={{ ...btnStyle, background: 'var(--sidebar-hover-bg)' }}><FiRefreshCw size={16} /></button>
                         <button onClick={openCreate} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1.25rem' }}>
@@ -238,8 +246,14 @@ const CashFlow = () => {
                                         <td style={{ padding: '0.8rem 1rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>{new Date(tx.date).toLocaleDateString('pt-MZ')}</td>
                                         <td style={{ padding: '0.8rem 1rem' }}>
                                             <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                                <button onClick={() => openEdit(tx)} style={{ background: 'rgba(59,130,246,0.1)', color: '#3b82f6', border: 'none', padding: '0.35rem', borderRadius: '6px', cursor: 'pointer' }}><FiEdit2 size={13} /></button>
-                                                <button onClick={() => handleDelete(tx._id)} style={{ background: 'rgba(239,68,68,0.1)', color: '#ef4444', border: 'none', padding: '0.35rem', borderRadius: '6px', cursor: 'pointer' }}><FiTrash2 size={13} /></button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openReverse(tx)}
+                                                    title="Registar Estorno Compensatório"
+                                                    style={{ background: 'rgba(245,158,11,0.12)', color: '#f59e0b', border: 'none', padding: '0.35rem 0.6rem', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 600 }}
+                                                >
+                                                    <FiRotateCcw size={12} /> Estornar
+                                                </button>
                                             </div>
                                         </td>
                                     </tr>
@@ -287,7 +301,7 @@ const CashFlow = () => {
                     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                         <div className="glass" style={{ width: '90%', maxWidth: '500px', padding: '2rem', borderRadius: '20px', position: 'relative' }}>
                             <button onClick={() => setShowModal(false)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}><FiX size={20} /></button>
-                            <h2 style={{ fontWeight: 800, marginBottom: '1.5rem' }}>{editTx ? 'Editar Transação' : 'Nova Transação'}</h2>
+                            <h2 style={{ fontWeight: 800, marginBottom: '1.5rem' }}>{editTx ? 'Estornar Transação (Movimento Compensatório)' : 'Nova Transação'}</h2>
                             <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                                     <div>
@@ -335,7 +349,7 @@ const CashFlow = () => {
                                 </div>
                                 <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
                                     <button type="button" onClick={() => setShowModal(false)} style={{ flex: 1, padding: '0.75rem', borderRadius: '10px', background: 'var(--bg-main)', color: 'var(--text-muted)', border: 'none', cursor: 'pointer', fontWeight: 600 }}>Cancelar</button>
-                                    <button type="submit" className="btn-primary" style={{ flex: 2, padding: '0.75rem' }} disabled={saving}>{saving ? 'Guardando...' : editTx ? 'Guardar Alterações' : 'Registar Transação'}</button>
+                                    <button type="submit" className="btn-primary" style={{ flex: 2, padding: '0.75rem' }} disabled={saving}>{saving ? 'Guardando...' : editTx ? 'Registar Estorno' : 'Registar Transação'}</button>
                                 </div>
                             </form>
                         </div>

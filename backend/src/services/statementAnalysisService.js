@@ -145,9 +145,36 @@ export const analyzeStatement = async (filePath, options = {}) => {
         }
     }
 
-    // Se não encontrou movimentos estruturados (ex: PDF ou imagem escaneada), usar motor heurístico fundamentado
+    // Se não encontrou movimentos estruturados (ex: ficheiro ausente, PDF escaneado ou imagem),
+    // nunca fabricar movimentos sintéticos — retornar explícito para revisão manual.
     if (!transactions || transactions.length === 0) {
-        transactions = generateHeuristicMovements(declaredIncome, clientName);
+        return {
+            analyzed: false,
+            requiresManualReview: true,
+            analyzedAt: new Date(),
+            monthsAnalyzed: 0,
+            totalInflows: 0,
+            totalOutflows: 0,
+            netCashFlow: 0,
+            averageMonthlyIncome: 0,
+            monthlyIncome: 0,
+            estimatedReceptionPeriod: null,
+            typicalReceptionDays: [],
+            suggestedPaymentDay: null,
+            requestedAmount,
+            requestedTerm,
+            termInMonths: requestedTerm > 3 ? Math.max(1, Math.round(requestedTerm / 30) || 1) : Math.max(1, Number(requestedTerm) || 1),
+            estimatedMonthlyInstallment: 0,
+            debtToIncomeRatio: null,
+            prudentialLimit: 30,
+            isEligible: false,
+            riskLevel: 'HIGH',
+            maxRecommendedInstallment: 0,
+            maxRecommendedLoanAmount: 0,
+            recommendationMessage: 'Não foi possível extrair movimentos reais automaticamente (envie CSV/Excel estruturado ou efectue análise manual do extrato).',
+            monthlyBreakdown: [],
+            transactionCount: 0
+        };
     }
 
     // Separar entradas e saídas

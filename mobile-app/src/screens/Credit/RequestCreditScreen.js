@@ -17,7 +17,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { CreditCard, Smartphone, CheckCircle, AlertCircle, Shield, Camera, Trash2, Plus, X, Image as ImageIcon, Clock } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { creditService } from '../../services';
-import api from '../../services/api';
+import api, { API_URL } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 export default function RequestCreditScreen({ route, navigation }) {
@@ -292,7 +292,7 @@ export default function RequestCreditScreen({ route, navigation }) {
     const getFullImageUrl = (photoUrl) => {
         if (!photoUrl) return '';
         if (photoUrl.startsWith('http')) return photoUrl;
-        const apiBase = api.defaults.baseURL || 'http://localhost:4000/api';
+        const apiBase = api.defaults.baseURL || API_URL;
         const serverBase = apiBase.replace('/api', '');
         return `${serverBase}${photoUrl}`;
     };

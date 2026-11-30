@@ -5,6 +5,11 @@ const API_URL = 'http://localhost:4000/api';
 
 const seed = async () => {
     console.log('🚀 Iniciando geração de credenciais de teste...');
+    const defaultPassword = process.env.SEED_TEST_PASSWORD;
+    if (!defaultPassword || defaultPassword.length < 8) {
+        console.error('❌ Defina SEED_TEST_PASSWORD (mínimo 8 caracteres) antes de executar este script.');
+        process.exit(1);
+    }
 
     try {
         // 1. Registrar Instituição e Administrador (Owner)
@@ -13,7 +18,7 @@ const seed = async () => {
             name: 'Mauro Patrício',
             email: 'admin@credismart.com',
             phone: '840000001',
-            password: 'admin123',
+            password: defaultPassword,
             identityDocument: 'A000000001',
             dateOfBirth: '1990-01-01',
             address: {
@@ -25,10 +30,9 @@ const seed = async () => {
             institutionNuit: '400500600'
         };
 
-        const ownerRes = await axios.post(`${API_URL}/auth/register`, ownerData);
+        await axios.post(`${API_URL}/auth/register`, ownerData);
         console.log('✅ Administrador registrado com sucesso!');
         console.log('   Email: admin@credismart.com');
-        console.log('   Senha: admin123');
 
         // 2. Registrar um Cliente para teste
         console.log('\n--- Criando Cliente de Teste ---');
@@ -36,7 +40,7 @@ const seed = async () => {
             name: 'João Manuel',
             email: 'cliente@exemplo.com',
             phone: '820000001',
-            password: 'cliente123',
+            password: defaultPassword,
             identityDocument: 'B000000002',
             dateOfBirth: '1995-05-20',
             address: {
@@ -46,10 +50,9 @@ const seed = async () => {
             role: 'client'
         };
 
-        const clientRes = await axios.post(`${API_URL}/auth/register`, clientData);
+        await axios.post(`${API_URL}/auth/register`, clientData);
         console.log('✅ Cliente registrado com sucesso!');
         console.log('   Email: cliente@exemplo.com');
-        console.log('   Senha: cliente123');
 
     } catch (error) {
         console.error('\n❌ Erro ao gerar credenciais:');

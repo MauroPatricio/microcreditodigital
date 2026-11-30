@@ -62,6 +62,9 @@ contractSchema.index({ status: 1 });
 contractSchema.index({ client: 1 });
 contractSchema.index({ signatureId: 1 });
 
+contractSchema.index({ institution: 1, status: 1, createdAt: -1 });
+contractSchema.index({ credit: 1 });
+
 const Contract = mongoose.model('Contract', contractSchema);
 
 export default Contract;

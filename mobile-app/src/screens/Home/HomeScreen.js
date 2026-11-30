@@ -139,7 +139,7 @@ export default function HomeScreen({ navigation }) {
 
     const loadData = async () => {
         try {
-            if (user?.role === 'agent') {
+            if (['agent', 'representative', 'collector'].includes(user?.role)) {
                 const [creditsRes, notificationsRes, summaryRes] = await Promise.all([
                     api.get('/credits').catch(() => ({ data: { data: {} } })),
                     api.get('/notifications').catch(() => ({ data: { data: {} } })),
@@ -212,7 +212,7 @@ export default function HomeScreen({ navigation }) {
                         </View>
                     )}
                     <View>
-                        <Text style={styles.greeting}>Olá, {user?.name.split(' ')[0]}</Text>
+                        <Text style={styles.greeting}>Olá, {(user?.name || 'Agente').split(' ')[0]}</Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <Text style={styles.userName}>{user?.institution?.settings?.appearance?.headerTitle || 'Agente TaquiMola'}</Text>
                             {user?.isVerified && (
@@ -298,13 +298,13 @@ export default function HomeScreen({ navigation }) {
                             <Image source={{ uri: getLogoUrl() }} style={styles.headerLogo} />
                         ) : (
                             <View style={[styles.headerLogo, styles.placeholderLogo]}>
-                                <Text style={styles.placeholderLogoText}>CS</Text>
+                                <Text style={styles.placeholderLogoText}>TM</Text>
                             </View>
                         )}
                         <View>
                             <Text style={styles.greeting}>Bem-vindo de volta,</Text>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                <Text style={styles.userName}>{user?.name.split(' ')[0]}</Text>
+                                <Text style={styles.userName}>{(user?.name || 'Cliente').split(' ')[0]}</Text>
                                 {user?.isVerified && (
                                     <ShieldCheck size={18} color="#10b981" />
                                 )}
@@ -511,7 +511,7 @@ export default function HomeScreen({ navigation }) {
                 showsVerticalScrollIndicator={false}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3b82f6" />}
             >
-                {user?.role === 'agent' ? renderAgentHome() : renderClientHome()}
+                {['agent', 'representative', 'collector'].includes(user?.role) ? renderAgentHome() : renderClientHome()}
             </ScrollView>
 
             {/* Modal de Notificações */}

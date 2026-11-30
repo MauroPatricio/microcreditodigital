@@ -39,12 +39,12 @@ describe('Admin Web E2E Tests - Login Flow', () => {
   });
 
   it('Mostra o ecrã de login e permite inserir credenciais', () => {
-    cy.visit('/');
-    cy.contains('MicrocréditoDigital').should('be.visible');
+    cy.visit('/login');
+    cy.contains('MicrocreditoDigital').should('be.visible');
     
     // Inserir email
-    cy.get('input[type="email"]').type('admin@microcredito.com');
-    cy.get('input[type="email"]').should('have.value', 'admin@microcredito.com');
+    cy.get('input[type="text"]').type('admin@microcredito.com');
+    cy.get('input[type="text"]').should('have.value', 'admin@microcredito.com');
     
     // Inserir password
     cy.get('input[type="password"]').type('password123');
@@ -52,9 +52,9 @@ describe('Admin Web E2E Tests - Login Flow', () => {
   });
 
   it('Realiza login e navega para a dashboard', () => {
-    cy.visit('/');
+    cy.visit('/login');
     
-    cy.get('input[type="email"]').type('admin@microcredito.com');
+    cy.get('input[type="text"]').type('admin@microcredito.com');
     cy.get('input[type="password"]').type('password123');
     
     cy.get('button[type="submit"]').click();
@@ -75,9 +75,9 @@ describe('Admin Web E2E Tests - Login Flow', () => {
       }
     }).as('loginRequestFail');
 
-    cy.visit('/');
+    cy.visit('/login');
     
-    cy.get('input[type="email"]').type('admin@microcredito.com');
+    cy.get('input[type="text"]').type('admin@microcredito.com');
     cy.get('input[type="password"]').type('wrongpassword');
     cy.get('button[type="submit"]').click();
     

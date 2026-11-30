@@ -17,8 +17,11 @@ const seedSuperUser = async () => {
         await mongoose.connect(process.env.MONGODB_URI);
         console.log('Conexão ao MongoDB estabelecida com sucesso.');
 
-        const email = 'owner@example.com';
-        const password = 'Password123#';
+        const email = process.env.SEED_OWNER_EMAIL || 'owner@example.com';
+        const password = process.env.SEED_OWNER_PASSWORD;
+        if (!password || password.length < 8) {
+            throw new Error('Defina SEED_OWNER_PASSWORD (mínimo 8 caracteres) no ambiente antes de executar seedSuperUser.');
+        }
 
         // 1. Obter ou preparar utilizador
         let user = await User.findOne({ email });
@@ -103,7 +106,6 @@ const seedSuperUser = async () => {
         console.log('\n=============================================');
         console.log(' Credenciais do Super User (Owner) Criadas:');
         console.log(' Email: ' + email);
-        console.log(' Senha: ' + password);
         console.log(' Role: ' + user.role);
         console.log(' Instituição: ' + institution.name + ' (' + institution._id + ')');
         console.log(' Subscrição: ' + institution.subscription.plan + ' (' + institution.subscription.status + ')');

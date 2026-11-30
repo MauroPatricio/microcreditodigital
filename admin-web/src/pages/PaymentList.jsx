@@ -10,14 +10,20 @@ const PaymentList = () => {
     const [loading, setLoading] = useState(true);
     const [selectedPayment, setSelectedPayment] = useState(null);
     const [processing, setProcessing] = useState(false);
+    const [rejectionReason, setRejectionReason] = useState('');
+    const [receiptBlobUrl, setReceiptBlobUrl] = useState('');
+    const [receiptMime, setReceiptMime] = useState('');
+    const [page, setPage] = useState(1);
+    const [totalPages, setTotalPages] = useState(1);
     const [modal, setModal] = useState({ isOpen: false, title: '', message: '', type: 'error' });
 
-    const fetchPayments = async () => {
+    const fetchPayments = async (targetPage = page) => {
         setLoading(true);
         try {
-            const res = await api.get('/payments');
+            const res = await api.get('/payments', { params: { page: targetPage, limit: 20 } });
             if (res.data.success) {
-                setPayments(res.data.data.payments);
+                setPayments(res.data.data.payments || []);
+                setTotalPages(res.data.data.pagination?.pages || 1);
             }
         } catch (error) {
             console.error("Error fetching payments", error);
@@ -27,20 +33,89 @@ const PaymentList = () => {
     };
 
     useEffect(() => {
-        fetchPayments();
-    }, []);
+        fetchPayments(page);
+    }, [page]);
+
+    useEffect(() => {
+        let activeUrl = '';
+        let cancelled = false;
+
+        const loadReceipt = async () => {
+            if (!selectedPayment?._id || !selectedPayment?.receiptUrl) {
+                setReceiptBlobUrl('');
+                setReceiptMime('');
+                return;
+            }
+            try {
+                const res = await api.get(`/payments/${selectedPayment._id}/receipt`, { responseType: 'blob' });
+                if (!cancelled && res.data) {
+                    activeUrl = URL.createObjectURL(res.data);
+                    setReceiptBlobUrl(activeUrl);
+                    setReceiptMime(res.data.type || '');
+                }
+            } catch (error) {
+                console.error('Erro ao carregar comprovativo:', error);
+                if (!cancelled) {
+                    setReceiptBlobUrl('');
+                    setReceiptMime('');
+                }
+            }
+        };
+
+        setRejectionReason('');
+        loadReceipt();
+
+        return () => {
+            cancelled = true;
+            if (activeUrl) {
+                URL.revokeObjectURL(activeUrl);
+            }
+        };
+    }, [selectedPayment?._id, selectedPayment?.receiptUrl]);
+
+    const exportCSV = () => {
+        if (!payments.length) return;
+        const header = ['ID Transacao', 'Cliente', 'Valor (MT)', 'Metodo', 'Data', 'Status'];
+        const rows = payments.map((p) => [
+            p.transactionId || p._id,
+            (p.client?.name || 'N/A').replace(/;/g, ','),
+            p.amount || 0,
+            p.paymentMethod || '',
+            p.createdAt ? new Date(p.createdAt).toLocaleDateString('pt-MZ') : '',
+            p.status || ''
+        ]);
+        const csvContent = '\uFEFF' + [header, ...rows].map((r) => r.join(';')).join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `pagamentos_pagina_${page}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    };
 
     const handleReviewPayment = async (status) => {
         if (!selectedPayment) return;
+        const isConfirm = status === 'completed' || status === 'confirmed';
+        if (!isConfirm && !rejectionReason.trim()) {
+            setModal({
+                isOpen: true,
+                title: 'Motivo obrigatório',
+                message: 'Indique o motivo da rejeição antes de continuar.',
+                type: 'error'
+            });
+            return;
+        }
         setProcessing(true);
         try {
-            const isConfirm = status === 'completed' || status === 'confirmed';
             const res = isConfirm
                 ? await api.put(`/payments/${selectedPayment._id}/confirm`, {
                     notes: 'Pagamento confirmado com sucesso.'
                 })
                 : await api.put(`/payments/${selectedPayment._id}/reject`, {
-                    reason: 'Comprovativo inválido ou divergente.'
+                    reason: rejectionReason.trim()
                 });
 
             if (res.data.success) {
@@ -101,10 +176,16 @@ const PaymentList = () => {
                     </div>
                     <p style={{ color: 'var(--text-muted)' }}>Aprove ou rejeite pagamentos submetidos pelos clientes.</p>
                 </div>
-                <button style={{
-                    padding: '0.75rem 1.25rem', borderRadius: '8px', border: '1px solid var(--border-light)',
-                    background: 'var(--bg-main)', color: 'var(--text-main)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem'
-                }}>
+                <button
+                    type="button"
+                    onClick={exportCSV}
+                    disabled={!payments.length}
+                    style={{
+                        padding: '0.75rem 1.25rem', borderRadius: '8px', border: '1px solid var(--border-light)',
+                        background: 'var(--bg-main)', color: 'var(--text-main)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        cursor: payments.length ? 'pointer' : 'not-allowed', opacity: payments.length ? 1 : 0.6
+                    }}
+                >
                     <FiDownload /> Exportar CSV
                 </button>
             </div>
@@ -179,6 +260,19 @@ const PaymentList = () => {
                         </tbody>
                     </table>
                 </div>
+                {totalPages > 1 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem 1.5rem', borderTop: '1px solid var(--border-light)' }}>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Página {page} de {totalPages}</span>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                            <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                                Anterior
+                            </button>
+                            <button type="button" className="btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                                Próxima
+                            </button>
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* Review Payment Modal */}
@@ -214,31 +308,55 @@ const PaymentList = () => {
                             {selectedPayment.receiptUrl && (
                                 <div style={{ marginBottom: '1.5rem' }}>
                                     <p style={{ fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.5rem' }}>Comprovativo em Anexo:</p>
-                                    <img 
-                                        src={`${api.defaults.baseURL.replace('/api', '')}${selectedPayment.receiptUrl}`} 
-                                        alt="Comprovativo" 
-                                        style={{ width: '100%', borderRadius: '12px', border: '1px solid var(--border-light)', maxHeight: '300px', objectFit: 'contain', background: '#000' }}
-                                    />
+                                    {!receiptBlobUrl ? (
+                                        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>A carregar comprovativo seguro...</p>
+                                    ) : receiptMime.includes('pdf') ? (
+                                        <iframe
+                                            src={receiptBlobUrl}
+                                            title="Comprovativo PDF"
+                                            style={{ width: '100%', height: '320px', borderRadius: '12px', border: '1px solid var(--border-light)' }}
+                                        />
+                                    ) : (
+                                        <img
+                                            src={receiptBlobUrl}
+                                            alt="Comprovativo"
+                                            style={{ width: '100%', borderRadius: '12px', border: '1px solid var(--border-light)', maxHeight: '300px', objectFit: 'contain', background: '#000' }}
+                                        />
+                                    )}
                                 </div>
                             )}
 
                             {selectedPayment.status === 'pending' && (
-                                <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem' }}>
-                                    <button 
-                                        onClick={() => handleReviewPayment('rejected')}
-                                        disabled={processing}
-                                        style={{ flex: 1, padding: '1rem', borderRadius: '12px', border: 'none', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--error)', fontWeight: 700, cursor: 'pointer' }}
-                                    >
-                                        {processing ? 'Processando...' : 'Rejeitar Inválido'}
-                                    </button>
-                                    <button 
-                                        onClick={() => handleReviewPayment('completed')}
-                                        disabled={processing}
-                                        style={{ flex: 1, padding: '1rem', borderRadius: '12px', border: 'none', background: 'var(--success)', color: 'white', fontWeight: 700, cursor: 'pointer' }}
-                                    >
-                                        {processing ? 'Processando...' : 'Aprovar Pagamento'}
-                                    </button>
-                                </div>
+                                <>
+                                    <div style={{ marginTop: '1rem' }}>
+                                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.4rem', color: 'var(--text-muted)' }}>
+                                            Motivo da Rejeição (obrigatório caso rejeite)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={rejectionReason}
+                                            onChange={(e) => setRejectionReason(e.target.value)}
+                                            placeholder="Ex: Comprovativo ilegível ou referência não localizada"
+                                            style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: '1px solid var(--border-light)', background: 'var(--bg-main)', color: 'var(--text-main)' }}
+                                        />
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '1rem', marginTop: '1.25rem' }}>
+                                        <button
+                                            onClick={() => handleReviewPayment('rejected')}
+                                            disabled={processing}
+                                            style={{ flex: 1, padding: '1rem', borderRadius: '12px', border: 'none', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--error)', fontWeight: 700, cursor: 'pointer' }}
+                                        >
+                                            {processing ? 'Processando...' : 'Rejeitar Inválido'}
+                                        </button>
+                                        <button
+                                            onClick={() => handleReviewPayment('completed')}
+                                            disabled={processing}
+                                            style={{ flex: 1, padding: '1rem', borderRadius: '12px', border: 'none', background: 'var(--success)', color: 'white', fontWeight: 700, cursor: 'pointer' }}
+                                        >
+                                            {processing ? 'Processando...' : 'Aprovar Pagamento'}
+                                        </button>
+                                    </div>
+                                </>
                             )}
                         </div>
                     </div>

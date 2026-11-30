@@ -525,13 +525,25 @@ const CreditRequestPremium = () => {
                 ? `${purposeLabels[purpose] || purpose}: ${purposeDescription}`
                 : (purposeLabels[purpose] || purpose);
 
+            const normalizedPeriodicity = termUnit === 'days' ? 'daily' : periodicity;
+            const normalizedMonthlyRate = (termUnit !== 'days' && rateBase === 'annual')
+                ? Math.round((parseFloat(interestRate) / 12) * 10000) / 10000
+                : parseFloat(interestRate);
+            const normalizedAmortization = termUnit === 'days'
+                ? 'bullet'
+                : (amortizationType === 'sac' ? 'declining_balance' : amortizationType);
+
             const payload = {
                 clientId,
                 amount: simulationResult.principal,
-                term: termUnit === 'days' ? parseInt(term) : parseInt(term),
-                periodicity,
-                interestRate: parseFloat(interestRate),
-                amortizationType,
+                term: parseInt(term, 10),
+                periodicity: normalizedPeriodicity,
+                interestRate: normalizedMonthlyRate,
+                rateBase,
+                termUnit,
+                startDate,
+                firstDueDate,
+                amortizationType: normalizedAmortization,
                 purpose: fullPurpose,
                 collateral: collateral.map(c => ({
                     type: c.type,

@@ -90,6 +90,7 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 { name: 'Empréstimos', icon: <FiBriefcase />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans' },
                 { name: 'Modelos de Contratos', icon: <FiFileText />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
                 { name: 'Cobranças e Pagamentos', icon: <FiDollarSign />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
+                { name: 'Retenção na Fonte (e-SISTAFE)', icon: <FiFileText />, path: '/esistafe', roles: ['owner', 'manager', 'admin', 'financial', 'analyst', 'auditor', 'super_admin'], feature: 'esistafe_retention' },
                 { name: 'Gestão de Risco', icon: <FiShield />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'] },
             ]
         },

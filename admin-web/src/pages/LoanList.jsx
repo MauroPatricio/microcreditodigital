@@ -32,6 +32,8 @@ const LoanList = () => {
     const [loading, setLoading] = useState(true);
     const [statusFilter, setStatusFilter] = useState('');
     const [riskFilter, setRiskFilter] = useState('');
+    const [page, setPage] = useState(1);
+    const [totalPages, setTotalPages] = useState(1);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [clientSearch, setClientSearch] = useState('');
     const [clients, setClients] = useState([]);
@@ -62,16 +64,28 @@ const LoanList = () => {
         return () => clearTimeout(timer);
     }, [clientSearch, isModalOpen]);
 
-    const fetchLoans = async () => {
+    const getRemainingBalance = (loan) => {
+        if (!loan || loan.status === 'paid') return 0;
+        if (typeof loan.remainingBalance === 'number' && loan.remainingBalance > 0) {
+            return loan.remainingBalance;
+        }
+        return Math.max(0, (loan.totalPayable || 0) - (loan.totalPaid || 0));
+    };
+
+    const fetchLoans = async (targetPage = page) => {
+        setLoading(true);
         try {
             const res = await api.get('/credits', {
                 params: {
                     status: statusFilter,
-                    riskCategory: riskFilter
+                    riskCategory: riskFilter,
+                    page: targetPage,
+                    limit: 20
                 }
             });
             if (res.data.success) {
-                setLoans(res.data.data.credits);
+                setLoans(res.data.data.credits || []);
+                setTotalPages(res.data.data.pagination?.pages || 1);
             }
         } catch (error) {
             console.error("Error fetching loans", error);
@@ -81,8 +95,12 @@ const LoanList = () => {
     };
 
     useEffect(() => {
-        fetchLoans();
+        setPage(1);
     }, [statusFilter, riskFilter]);
+
+    useEffect(() => {
+        fetchLoans(page);
+    }, [statusFilter, riskFilter, page]);
 
     const getStatusStyle = (status) => {
         switch (status) {
@@ -132,7 +150,7 @@ const LoanList = () => {
             'Nº': l.loanNumber || 'N/A',
             'Cliente': l.client?.name,
             'Valor': l.amount,
-            'Saldo Devedor': l.remainingBalance ?? ((l.totalPayable || 0) - (l.totalPaid || 0)),
+            'Saldo Devedor': getRemainingBalance(l),
             'Valor Pago': l.totalPaid || 0,
             'Status': l.status,
             'Confiança': l.riskProfile?.label || 'N/A',
@@ -152,7 +170,7 @@ const LoanList = () => {
             l.loanNumber || l._id.substring(0, 8),
             l.client?.name,
             `${l.amount.toLocaleString()} MT`,
-            `${(l.remainingBalance ?? ((l.totalPayable || 0) - (l.totalPaid || 0))).toLocaleString()} MT`,
+            `${getRemainingBalance(l).toLocaleString()} MT`,
             `${(l.totalPaid || 0).toLocaleString()} MT`,
             l.status.toUpperCase(),
             new Date(l.createdAt).toLocaleDateString()
@@ -272,7 +290,7 @@ const LoanList = () => {
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
                                             <p style={{ fontWeight: 900, fontSize: '0.95rem', color: loan.status === 'overdue' ? 'var(--danger)' : 'var(--text-main)' }}>
-                                                {(loan.remainingBalance ?? ((loan.totalPayable || 0) - (loan.totalPaid || 0))).toLocaleString()} <span style={{ fontSize: '0.7rem' }}>MT</span>
+                                                {getRemainingBalance(loan).toLocaleString()} <span style={{ fontSize: '0.7rem' }}>MT</span>
                                             </p>
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
@@ -373,6 +391,19 @@ const LoanList = () => {
                         </tbody>
                     </table>
                 </div>
+                {totalPages > 1 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem 1.5rem', borderTop: '1px solid var(--border-light)' }}>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Página {page} de {totalPages}</span>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                            <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                                Anterior
+                            </button>
+                            <button type="button" className="btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                                Próxima
+                            </button>
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* Client Selection Modal */}

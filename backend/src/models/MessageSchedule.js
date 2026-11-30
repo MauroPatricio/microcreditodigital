@@ -21,7 +21,7 @@ const messageScheduleSchema = new mongoose.Schema({
     },
     channel: {
         type: String,
-        enum: ['sms', 'whatsapp'],
+        enum: ['sms', 'whatsapp', 'email'],
         required: true
     },
     message: {
@@ -35,12 +35,12 @@ const messageScheduleSchema = new mongoose.Schema({
     },
     type: {
         type: String,
-        enum: ['manual', 'auto_reminder', 'campaign'],
+        enum: ['manual', 'auto_reminder', 'campaign', 'reminder_pre_due', 'reminder_due', 'overdue_notice'],
         default: 'manual'
     },
     priority: {
         type: String,
-        enum: ['low', 'medium', 'high'],
+        enum: ['low', 'medium', 'high', 'critical'],
         default: 'medium'
     },
     scheduledFor: {

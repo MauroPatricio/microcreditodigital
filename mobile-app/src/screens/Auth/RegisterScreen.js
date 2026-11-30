@@ -169,23 +169,26 @@ export default function RegisterScreen({ navigation }) {
 
             let result;
             if (isAgent) {
-                result = await clientService.create({
+                const createPayload = {
                     name: formData.name,
                     email: formData.email,
                     phone: formData.phone,
                     identityDocument: formData.identityDocument,
                     dateOfBirth: formData.dateOfBirth ? formData.dateOfBirth.toISOString() : '1990-01-01',
-                    password: formData.password || '123456',
                     professionalInfo,
                     references,
                     guarantor
-                });
+                };
+                if (formData.password && formData.password.length >= 6) {
+                    createPayload.password = formData.password;
+                }
+                result = await clientService.create(createPayload);
                 
-                if (result.data?.success) {
+                if (result?.success || result?.data?.success) {
                     setSuccessMsg('Cliente registrado com sucesso');
                     setTimeout(() => navigation.goBack(), 1500);
                 } else {
-                    setErrorMsg('Falha ao registrar cliente');
+                    setErrorMsg(result?.message || result?.data?.message || 'Falha ao registrar cliente');
                 }
             } else {
                 const registerData = {

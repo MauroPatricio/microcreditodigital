@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Contract from '../models/Contract.js';
@@ -8,6 +9,57 @@ import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 
 const router = express.Router();
+
+// @route   POST /api/contracts/webhook/signature
+// @desc    Webhook para atualização de status de assinatura (protegido por assinatura HMAC)
+// @access  Webhook (HMAC verificada)
+router.post('/webhook/signature', async (req, res) => {
+    try {
+        const webhookSecret = process.env.SIGNATURE_WEBHOOK_SECRET;
+        if (!webhookSecret) {
+            return res.status(503).json({ success: false, message: 'Webhook de assinatura não configurado no servidor.' });
+        }
+
+        const providedSig = req.headers['x-signature-hmac'] || req.headers['x-webhook-signature'];
+        if (!providedSig || typeof providedSig !== 'string') {
+            return res.status(401).json({ success: false, message: 'Assinatura HMAC ausente.' });
+        }
+
+        const expectedSig = crypto
+            .createHmac('sha256', webhookSecret)
+            .update(JSON.stringify(req.body || {}))
+            .digest('hex');
+
+        const a = Buffer.from(providedSig);
+        const b = Buffer.from(expectedSig);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            return res.status(401).json({ success: false, message: 'Assinatura HMAC inválida.' });
+        }
+
+        const { signatureId, status, signedAt } = req.body;
+        if (!signatureId || typeof signatureId !== 'string') {
+            return res.status(400).json({ success: false, message: 'signatureId inválido.' });
+        }
+
+        const contract = await Contract.findOne({ signatureId: String(signatureId) });
+        if (!contract) {
+            return res.status(404).json({ success: false, message: 'Contrato não encontrado.' });
+        }
+
+        if (status === 'signed') {
+            contract.status = 'signed';
+            contract.signedAt = signedAt ? new Date(signedAt) : new Date();
+        } else if (status === 'declined') {
+            contract.status = 'canceled';
+        }
+
+        await contract.save();
+        res.json({ success: true });
+    } catch (error) {
+        res.status(500).json({ success: false });
+    }
+});
+
 router.use(protect, requireFeature('contracts'));
 
 // @route   POST /api/contracts/generate/:creditId
@@ -28,6 +80,13 @@ router.post('/generate/:creditId', protect, authorize('manager', 'owner', 'super
             return res.status(403).json({
                 success: false,
                 message: 'Acesso negado a este crédito'
+            });
+        }
+
+        if (req.user.role === 'client' && credit.client?.toString() !== req.user._id.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Acesso negado a contratos de outro cliente'
             });
         }
 
@@ -89,6 +148,13 @@ router.post('/:id/send-for-signature', protect, authorize('manager', 'owner', 's
             return res.status(404).json({
                 success: false,
                 message: 'Contrato não encontrado'
+            });
+        }
+
+        if (req.user.role !== 'super_admin' && contract.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Acesso negado a este contrato'
             });
         }
 
@@ -156,6 +222,13 @@ router.get('/credit/:creditId', protect, async (req, res) => {
             });
         }
 
+        if (req.user.role === 'client' && credit.client?.toString() !== req.user._id.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Acesso negado a contratos de outro cliente'
+            });
+        }
+
         let contract = await Contract.findOne({ credit: req.params.creditId })
             .populate('client', 'name email phone identityDocument');
 
@@ -213,6 +286,47 @@ router.get('/credit/:creditId', protect, async (req, res) => {
     }
 });
 
+// @route   GET /api/contracts/:id/file
+// @desc    Download/Visualização autenticada do ficheiro PDF do contrato
+// @access  Private
+router.get('/:id/file', protect, async (req, res) => {
+    try {
+        const contract = await Contract.findById(req.params.id);
+        if (!contract) {
+            return res.status(404).json({ success: false, message: 'Contrato não encontrado' });
+        }
+
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isSameInst = req.institutionId && contract.institution?.toString() === req.institutionId.toString();
+        const isOwner = contract.client?.toString() === req.user._id.toString();
+
+        if (!isSuperAdmin && (!isSameInst || (req.user.role === 'client' && !isOwner))) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+        const cleaned = (contract.fileUrl || '').replace(/^\/+/, '');
+        const resolved = path.resolve(process.cwd(), cleaned);
+
+        if (!resolved.startsWith(uploadsRoot + path.sep) || !fs.existsSync(resolved)) {
+            const pdfBuffer = await contractService.generateContractPDF(contract.credit);
+            res.set({
+                'Content-Type': 'application/pdf',
+                'Content-Disposition': `inline; filename="${contract.contractNumber || 'contrato'}.pdf"`,
+                'X-Content-Type-Options': 'nosniff'
+            });
+            return res.send(pdfBuffer);
+        }
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${contract.contractNumber || 'contrato'}.pdf"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(resolved);
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao carregar PDF do contrato', error: error.message });
+    }
+});
+
 // @route   POST /api/contracts/:id/agent-sign
 // @desc    Receber assinatura digital feita no ecrã do Agente
 // @access  Private (Manager/Owner/Agent)
@@ -223,6 +337,10 @@ router.post('/:id/agent-sign', protect, authorize('manager', 'owner', 'super_adm
 
         if (!contract) {
             return res.status(404).json({ success: false, message: 'Contrato não encontrado' });
+        }
+
+        if (req.user.role !== 'super_admin' && contract.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
         }
 
         if (!signatureImage) {
@@ -268,34 +386,6 @@ router.post('/:id/agent-sign', protect, authorize('manager', 'owner', 'super_adm
             message: 'Erro ao assinar contrato',
             error: error.message
         });
-    }
-});
-
-// @route   POST /api/contracts/webhook/signature
-// @desc    Webhook para atualização de status de assinatura
-// @access  Public
-router.post('/webhook/signature', async (req, res) => {
-    try {
-        const { signatureId, status, signedAt } = req.body;
-
-        const contract = await Contract.findOne({ signatureId });
-
-        if (!contract) {
-            return res.status(404).json({ success: false });
-        }
-
-        if (status === 'signed') {
-            contract.status = 'signed';
-            contract.signedAt = signedAt || new Date();
-        } else if (status === 'declined') {
-            contract.status = 'canceled';
-        }
-
-        await contract.save();
-
-        res.json({ success: true });
-    } catch (error) {
-        res.status(500).json({ success: false });
     }
 });
 

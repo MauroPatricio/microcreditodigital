@@ -238,7 +238,7 @@ router.get('/my', protect, async (req, res) => {
 });
 
 // @route   PUT /api/institutions/my
-// @desc    Atualizar minha instituição
+// @desc    Atualizar minha instituição (allowlist estrita: nunca altera subscription/owner/isActive)
 // @access  Private (Owner/Admin)
 router.put('/my', protect, authorize('owner', 'admin'), auditAction('Institution', 'update', 'medium'), async (req, res) => {
     try {
@@ -248,7 +248,13 @@ router.put('/my', protect, authorize('owner', 'admin'), auditAction('Institution
             return res.status(404).json({ success: false, message: 'Instituição não encontrada' });
         }
 
-        const payload = { ...req.body };
+        const ALLOWED_INSTITUTION_FIELDS = ['name', 'email', 'phone', 'address', 'nuit', 'settings'];
+        const payload = {};
+        for (const key of ALLOWED_INSTITUTION_FIELDS) {
+            if (req.body[key] !== undefined) {
+                payload[key] = req.body[key];
+            }
+        }
 
         // Não permitir valores negativos nas taxas de juro, gestão e multas
         if (payload.settings?.interestRates) {
@@ -302,6 +308,16 @@ router.put('/my', protect, authorize('owner', 'admin'), auditAction('Institution
     }
 });
 
+// Helper anti-SSRF para validar smtpHost antes de testar ligação externa
+const isPrivateOrLocalHost = (host) => {
+    if (!host || typeof host !== 'string') return false;
+    const h = host.trim().toLowerCase();
+    if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+    if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    return false;
+};
+
 // @route   POST /api/institutions/my/test-email
 // @desc    Testar configuração de email da instituição (recepção e envio)
 // @access  Private (Owner/Admin)
@@ -314,6 +330,12 @@ router.post('/my/test-email', protect, authorize('owner', 'admin'), async (req, 
         }
 
         const { to, emailConfig } = req.body || {};
+        if (emailConfig?.smtpHost && isPrivateOrLocalHost(emailConfig.smtpHost)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Host SMTP inválido ou reservado à rede interna.'
+            });
+        }
         const prevCfg = current.settings?.notificationSettings?.emailConfig?.toObject?.()
             || current.settings?.notificationSettings?.emailConfig
             || {};
@@ -555,18 +577,20 @@ router.get('/stats/global', protect, authorize('owner', 'super_admin'), async (r
             volumeMap[v._id.toString()] = v.totalValue;
         });
 
-        // Agrupar créditos e parcelas por cliente para cálculo real de confiança
+        // Mapear crédito -> cliente (pois Installment referencia credit, não client)
+        const creditClientMap = {};
         const creditsByClient = {};
         credits.forEach(c => {
             const cid = c.client?.toString();
             if (!cid) return;
+            creditClientMap[c._id.toString()] = cid;
             if (!creditsByClient[cid]) creditsByClient[cid] = [];
             creditsByClient[cid].push(c);
         });
 
         const installmentsByClient = {};
         installments.forEach(inst => {
-            const cid = inst.client?.toString();
+            const cid = inst.client?.toString() || creditClientMap[inst.credit?.toString()];
             if (!cid) return;
             if (!installmentsByClient[cid]) installmentsByClient[cid] = [];
             installmentsByClient[cid].push(inst);
@@ -837,7 +861,7 @@ router.put('/:id/status', protect, authorize('super_admin'), async (req, res) =>
     }
 });
 
-// Remover múltiplas instituições em lote (Super Admin)
+// Remover múltiplas instituições em lote (Super Admin — soft-archive se tiver histórico financeiro)
 router.post('/batch-delete', protect, authorize('super_admin'), async (req, res) => {
     try {
         const { institutionIds } = req.body;
@@ -845,31 +869,58 @@ router.post('/batch-delete', protect, authorize('super_admin'), async (req, res)
             return res.status(400).json({ success: false, message: 'Nenhuma instituição selecionada para remoção.' });
         }
 
-        // Remover instituições
-        const delResult = await Institution.deleteMany({ _id: { $in: institutionIds } });
+        let archivedCount = 0;
+        let deletedCount = 0;
+        let affectedUsers = 0;
 
-        // Remover todos os utilizadores vinculados a estas instituições
-        const userDelResult = await User.deleteMany({ institution: { $in: institutionIds } });
+        for (const id of institutionIds) {
+            const hasCredits = await Credit.countDocuments({ institution: id });
+            if (hasCredits > 0) {
+                await Institution.findByIdAndUpdate(id, { isActive: false, 'subscription.status': 'cancelled' });
+                const uRes = await User.updateMany({ institution: id }, { isBlocked: true });
+                affectedUsers += uRes.modifiedCount || 0;
+                archivedCount++;
+            } else {
+                const del = await Institution.findByIdAndDelete(id);
+                if (del) deletedCount++;
+                const uRes = await User.deleteMany({ institution: id });
+                affectedUsers += uRes.deletedCount || 0;
+            }
+        }
 
         res.json({
             success: true,
-            message: `${delResult.deletedCount || institutionIds.length} instituição(ões) e ${userDelResult.deletedCount || 0} utilizador(es) removidos com sucesso.`,
-            deletedCount: delResult.deletedCount
+            message: `${deletedCount} instituição(ões) removida(s) e ${archivedCount} arquivada(s) por possuírem histórico financeiro (${affectedUsers} utilizador(es) afectados).`,
+            deletedCount,
+            archivedCount
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
 });
 
-// Remover instituição individual (Super Admin)
+// Remover instituição individual (Super Admin — preserva histórico financeiro via arquivo)
 router.delete('/:id', protect, authorize('super_admin'), async (req, res) => {
     try {
-        const inst = await Institution.findByIdAndDelete(req.params.id);
+        const inst = await Institution.findById(req.params.id);
         if (!inst) {
             return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
         }
 
-        // Remover utilizadores associados
+        const hasCredits = await Credit.countDocuments({ institution: inst._id });
+        if (hasCredits > 0) {
+            inst.isActive = false;
+            if (inst.subscription) inst.subscription.status = 'cancelled';
+            await inst.save();
+            const blockRes = await User.updateMany({ institution: inst._id }, { isBlocked: true });
+            return res.json({
+                success: true,
+                archived: true,
+                message: `Instituição "${inst.name}" possui ${hasCredits} crédito(s) no histórico; foi arquivada/desactivada e ${blockRes.modifiedCount || 0} utilizador(es) foram bloqueados para preservar a integridade financeira.`
+            });
+        }
+
+        await Institution.findByIdAndDelete(req.params.id);
         const userDelResult = await User.deleteMany({ institution: req.params.id });
 
         res.json({

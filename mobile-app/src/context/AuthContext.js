@@ -1,6 +1,7 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { authService } from '../services';
+import { setOnAuthExpired } from '../services/api';
 import { registerForPushNotificationsAsync, updatePushTokenOnServer } from '../services/pushNotificationService';
 
 const AuthContext = createContext({});
@@ -12,7 +13,12 @@ export const AuthProvider = ({ children }) => {
 
     // Load user from storage on app start
     useEffect(() => {
+        setOnAuthExpired(() => {
+            setUser(null);
+            setIsAuthenticated(false);
+        });
         loadUser();
+        return () => setOnAuthExpired(null);
     }, []);
 
     const handlePushTokenRegistration = async () => {
@@ -49,6 +55,9 @@ export const AuthProvider = ({ children }) => {
     const login = async (email, password) => {
         try {
             const response = await authService.login(email, password);
+            if (response.data?.require2FA) {
+                return { success: true, require2FA: true, tempToken: response.data.tempToken };
+            }
             const { user: userData, token, refreshToken } = response.data;
 
             await AsyncStorage.multiSet([
@@ -144,13 +153,12 @@ export const AuthProvider = ({ children }) => {
     const deleteAccount = async () => {
         try {
             await authService.deleteAccount();
-        } catch (error) {
-            console.error('Delete account error:', error);
-            throw error;
-        } finally {
             await AsyncStorage.multiRemove(['token', 'refreshToken', 'user']);
             setUser(null);
             setIsAuthenticated(false);
+        } catch (error) {
+            console.error('Delete account error:', error);
+            throw error;
         }
     };
 

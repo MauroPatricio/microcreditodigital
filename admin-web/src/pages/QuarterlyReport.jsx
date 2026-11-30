@@ -74,7 +74,7 @@ const QuarterlyReport = () => {
                                 {[1, 2, 3, 4].map(q => <option key={q} value={q}>{QUARTER_NAMES[q]}</option>)}
                             </select>
                             <select value={year} onChange={e => setYear(Number(e.target.value))} style={selStyle}>
-                                {[2023, 2024, 2025, 2026].map(y => <option key={y} value={y}>{y}</option>)}
+                                {Array.from({ length: 5 }, (_, idx) => new Date().getFullYear() - 3 + idx).map(y => <option key={y} value={y}>{y}</option>)}
                             </select>
                         </div>
                         <button onClick={exportPDF} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1rem', borderRadius: '10px', background: 'rgba(239,68,68,0.1)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.2)', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem' }}>

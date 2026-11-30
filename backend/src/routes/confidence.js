@@ -22,12 +22,16 @@ router.post('/calculate/:clientId', protect, authorize('manager', 'owner', 'agen
         if (!user) {
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
+        if (req.user.role !== 'super_admin' && user.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
 
-        // Buscar histórico de créditos e parcelas
-        const [credits, installments] = await Promise.all([
-            Credit.find({ client: clientId }),
-            Installment.find({ client: clientId })
-        ]);
+        // Buscar histórico de créditos e parcelas do cliente (Installment referencia credit, não client)
+        const credits = await Credit.find({ client: clientId });
+        const creditIds = credits.map((c) => c._id);
+        const installments = creditIds.length > 0
+            ? await Installment.find({ credit: { $in: creditIds } })
+            : [];
 
         // Calcular Confiança
         const confidenceResult = await calculateConfidence(user, credits, installments);
@@ -79,13 +83,17 @@ router.get('/:clientId', protect, authorize('manager', 'owner', 'agent'), async 
         if (!user) {
             return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
         }
+        if (req.user.role !== 'super_admin' && user.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
 
         let confidenceData;
         if (!user.riskProfile?.lastCalculated) {
-            const [credits, installments] = await Promise.all([
-                Credit.find({ client: user._id }),
-                Installment.find({ client: user._id })
-            ]);
+            const credits = await Credit.find({ client: user._id });
+            const creditIds = credits.map((c) => c._id);
+            const installments = creditIds.length > 0
+                ? await Installment.find({ credit: { $in: creditIds } })
+                : [];
             const liveConfidence = await calculateConfidence(user, credits, installments);
             confidenceData = {
                 ...liveConfidence,

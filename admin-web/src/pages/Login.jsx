@@ -84,8 +84,8 @@ const Login = () => {
             return;
         }
 
-        if (newPassword === 'Password123') {
-            setChangeError('A nova palavra-passe não pode ser a senha padrão "Password123". Escolha uma senha pessoal forte.');
+        if (newPassword === password) {
+            setChangeError('A nova palavra-passe deve ser diferente da senha provisória utilizada.');
             return;
         }
 
@@ -257,7 +257,7 @@ const Login = () => {
                                 <div className="field-input-box">
                                     <FiMail className="field-leading-icon" />
                                     <input
-                                        type="email"
+                                        type="text"
                                         placeholder="admin@instituicao.com ou operador"
                                         value={email}
                                         onChange={(e) => setEmail(e.target.value)}
@@ -376,7 +376,7 @@ const Login = () => {
                     }}>
                         <FiKey size={18} style={{ color: '#d97706', flexShrink: 0, marginTop: '2px' }} />
                         <div>
-                            A sua palavra-passe foi redefinida para o padrão provisório (<strong>Password123</strong>). Por motivos de segurança, defina e confirme a sua nova senha pessoal antes de entrar.
+                            A sua palavra-passe actual é provisória. Por motivos de segurança, defina e confirme uma nova senha pessoal forte antes de entrar.
                         </div>
                     </div>
 
@@ -469,8 +469,8 @@ const Login = () => {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: newPassword.length >= 6 ? '#059669' : '#94a3b8', fontWeight: newPassword.length >= 6 ? 600 : 400 }}>
                                 <FiCheckCircle size={14} /> Pelo menos 6 caracteres
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: (newPassword && newPassword !== 'Password123') ? '#059669' : '#94a3b8', fontWeight: (newPassword && newPassword !== 'Password123') ? 600 : 400 }}>
-                                <FiCheckCircle size={14} /> Diferente da senha padrão "Password123"
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: (newPassword && newPassword !== password) ? '#059669' : '#94a3b8', fontWeight: (newPassword && newPassword !== password) ? 600 : 400 }}>
+                                <FiCheckCircle size={14} /> Diferente da senha provisória atribuída
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: (confirmPassword && newPassword === confirmPassword) ? '#059669' : '#94a3b8', fontWeight: (confirmPassword && newPassword === confirmPassword) ? 600 : 400 }}>
                                 <FiCheckCircle size={14} /> Confirmação coincide perfeitamente
@@ -489,13 +489,13 @@ const Login = () => {
                             </button>
                             <button
                                 type="submit"
-                                disabled={changingPassword || !newPassword || !confirmPassword || newPassword.length < 6 || newPassword === 'Password123' || newPassword !== confirmPassword}
+                                disabled={changingPassword || !newPassword || !confirmPassword || newPassword.length < 6 || newPassword === password || newPassword !== confirmPassword}
                                 className="btn-institutional-submit"
                                 style={{
                                     marginTop: 0,
                                     width: 'auto',
                                     padding: '0.75rem 1.4rem',
-                                    opacity: (!newPassword || !confirmPassword || newPassword.length < 6 || newPassword === 'Password123' || newPassword !== confirmPassword) ? 0.6 : 1
+                                    opacity: (!newPassword || !confirmPassword || newPassword.length < 6 || newPassword === password || newPassword !== confirmPassword) ? 0.6 : 1
                                 }}
                             >
                                 {changingPassword ? 'A guardar...' : 'Guardar e Entrar'}

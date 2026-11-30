@@ -49,8 +49,12 @@ const creditSchema = new mongoose.Schema({
     },
     amortizationType: {
         type: String,
-        enum: ['price', 'sac', 'simples', 'composto', 'flat'],
+        enum: ['price', 'sac', 'declining_balance', 'simples', 'composto', 'flat', 'bullet'],
         default: 'price'
+    },
+    isPEP: {
+        type: Boolean,
+        default: false
     },
     interestType: {
         type: String,
@@ -191,6 +195,15 @@ const creditSchema = new mongoose.Schema({
         default: 0
     },
     accountingEntryId: String,
+    repaymentChannel: {
+        type: String,
+        enum: ['standard', 'esistafe_payroll'],
+        default: 'standard'
+    },
+    discountFixationRequested: {
+        type: Boolean,
+        default: false
+    },
     lastSmsSent: Date,
     lastWhatsappSent: Date,
     communicationStatus: String,
@@ -350,6 +363,9 @@ creditSchema.pre('save', function (next) {
             if (simulation.summary.totalInterest !== undefined) {
                 this.totalInterest = simulation.summary.totalInterest;
             }
+            if (!this.isModified('remainingBalance')) {
+                this.remainingBalance = Math.max(0, Math.round(((this.totalPayable || 0) - (this.totalPaid || 0)) * 100) / 100);
+            }
             if (!this.isModified('endDate')) {
                 this.endDate = simulation.summary.endDate;
             }
@@ -358,14 +374,17 @@ creditSchema.pre('save', function (next) {
     next();
 });
 
-// Indexes para otimização de performance
+// Indexes para otimização de performance e isolamento multi-tenant
 creditSchema.index({ client: 1 });
+creditSchema.index({ institution: 1, status: 1 });
+creditSchema.index({ institution: 1, client: 1 });
+creditSchema.index({ institution: 1, createdAt: -1 });
 creditSchema.index({ status: 1 });
-creditSchema.index({ currentStage: 1 }); // New index for workflow
+creditSchema.index({ currentStage: 1 });
 creditSchema.index({ requestedAt: -1 });
 creditSchema.index({ approvedAt: -1 });
-creditSchema.index({ client: 1, status: 1 }); // Compound index
-creditSchema.index({ status: 1, requestedAt: -1 }); // Compound index
+creditSchema.index({ client: 1, status: 1 });
+creditSchema.index({ status: 1, requestedAt: -1 });
 
 const Credit = mongoose.model('Credit', creditSchema);
 

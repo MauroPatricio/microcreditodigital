@@ -51,6 +51,11 @@ router.get('/:id/pdf', protect, asyncHandler(async (req, res) => {
         throw new Error('Simulação não encontrada');
     }
 
+    const simInstId = simulation.institution?._id?.toString() || simulation.institution?.toString();
+    if (req.user.role !== 'super_admin' && simInstId !== req.institutionId?.toString()) {
+        return res.status(403).json({ success: false, message: 'Acesso negado a esta simulação' });
+    }
+
     const pdfBuffer = await contractService.generateSimulationPDF(simulation, req.user);
 
     res.set({
@@ -73,6 +78,11 @@ router.post('/:id/send', protect, asyncHandler(async (req, res) => {
     if (!simulation) {
         res.status(404);
         throw new Error('Simulação não encontrada');
+    }
+
+    const simInstId = simulation.institution?._id?.toString() || simulation.institution?.toString();
+    if (req.user.role !== 'super_admin' && simInstId !== req.institutionId?.toString()) {
+        return res.status(403).json({ success: false, message: 'Acesso negado a esta simulação' });
     }
 
     if (!simulation.phone) {

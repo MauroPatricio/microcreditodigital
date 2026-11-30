@@ -27,7 +27,7 @@ const paymentSchema = new mongoose.Schema({
     },
     paymentMethod: {
         type: String,
-        enum: ['mpesa', 'emola', 'bank_transfer', 'cash'],
+        enum: ['mpesa', 'emola', 'bank_transfer', 'cash', 'esistafe_payroll'],
         required: true
     },
     transactionId: {
@@ -66,6 +66,9 @@ const paymentSchema = new mongoose.Schema({
 
 // Índice para busca rápida por transactionId
 paymentSchema.index({ transactionId: 1 });
+
+paymentSchema.index({ institution: 1, status: 1, createdAt: -1 });
+paymentSchema.index({ credit: 1, status: 1 });
 
 const Payment = mongoose.model('Payment', paymentSchema);
 

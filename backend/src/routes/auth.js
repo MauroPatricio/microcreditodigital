@@ -1,12 +1,14 @@
 import express from 'express';
+import crypto from 'crypto';
 import User from '../models/User.js';
 import Institution from '../models/Institution.js';
+import Credit from '../models/Credit.js';
 import { protect, authorize, generateToken, generateRefreshToken, verifyRefreshToken } from '../middleware/auth.js';
 import { registerValidation, loginValidation, validate } from '../middleware/validation.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import multer from 'multer';
 import upload from '../middleware/uploadMiddleware.js';
-import emailService from '../services/emailService.js';
+import emailService, { escapeHtml } from '../services/emailService.js';
 
 const router = express.Router();
 
@@ -46,10 +48,17 @@ router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high
             dateOfBirth, address, role, institutionId,
             institutionName, institutionNuit, // Apenas para Owners
             nuit, professionalInfo, businessInfo, references, onboardingStep,
-            guarantor
+            guarantor, termsAccepted, termsVersion
         } = req.body;
 
         const userRole = role === 'owner' ? 'owner' : 'client';
+
+        if (userRole === 'owner' && process.env.ALLOW_PUBLIC_OWNER_REGISTER === 'false') {
+            return res.status(403).json({
+                success: false,
+                message: 'O registo público de instituições encontra-se desactivado. Contacte a administração.'
+            });
+        }
 
         // Verificar se usuário já existe
         if (email) {
@@ -97,7 +106,12 @@ router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high
             businessInfo,
             references,
             guarantor,
-            onboardingStep: onboardingStep || 1
+            onboardingStep: onboardingStep || 1,
+            ...(termsAccepted !== undefined ? {
+                termsAccepted: Boolean(termsAccepted),
+                termsAcceptedAt: termsAccepted ? new Date() : null,
+                termsVersion: termsVersion || '1.0'
+            } : {})
         });
 
         // Se for Owner, criar instituição
@@ -171,8 +185,8 @@ router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high
         await user.populate('activeInstitution');
 
         // Gerar tokens
-        const token = generateToken(user._id);
-        const refreshToken = generateRefreshToken(user._id);
+        const token = generateToken(user._id, user.tokenVersion || 0);
+        const refreshToken = generateRefreshToken(user._id, user.tokenVersion || 0);
 
         res.status(201).json({
             success: true,
@@ -199,13 +213,22 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
     try {
         const { email, password, isMobile, twoFactorToken } = req.body;
 
-        // Buscar usuário com senha (por email ou por telefone)
+        if (typeof email !== 'string' || typeof password !== 'string') {
+            return res.status(400).json({
+                success: false,
+                message: 'Credenciais inválidas'
+            });
+        }
+
+        const loginIdentifier = email.trim();
+
+        // Buscar usuário com senha e segredo 2FA (por email ou por telefone)
         const user = await User.findOne({
             $or: [
-                { email: email.toLowerCase() },
-                { phone: email }
+                { email: loginIdentifier.toLowerCase() },
+                { phone: loginIdentifier }
             ]
-        }).select('+password').populate('institution').populate('activeInstitution').populate('customRole');
+        }).select('+password +twoFactorSecret').populate('institution').populate('activeInstitution').populate('customRole');
 
         if (!user) {
             return res.status(401).json({
@@ -280,8 +303,8 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
         await user.save();
 
         // Gerar tokens
-        const token = generateToken(user._id);
-        const refreshToken = generateRefreshToken(user._id);
+        const token = generateToken(user._id, user.tokenVersion || 0);
+        const refreshToken = generateRefreshToken(user._id, user.tokenVersion || 0);
 
         const userData = user.toJSON();
         if (user.role === 'super_admin') {
@@ -320,7 +343,7 @@ router.post('/refresh', async (req, res) => {
     try {
         const { refreshToken } = req.body;
 
-        if (!refreshToken) {
+        if (!refreshToken || typeof refreshToken !== 'string') {
             return res.status(400).json({
                 success: false,
                 message: 'Refresh token não fornecido'
@@ -337,8 +360,23 @@ router.post('/refresh', async (req, res) => {
             });
         }
 
+        const user = await User.findById(decoded.id);
+        if (!user || user.isBlocked) {
+            return res.status(401).json({
+                success: false,
+                message: 'Utilizador inválido ou bloqueado'
+            });
+        }
+
+        if (decoded.tv !== undefined && (user.tokenVersion || 0) !== decoded.tv) {
+            return res.status(401).json({
+                success: false,
+                message: 'Sessão revogada. Faça login novamente.'
+            });
+        }
+
         // Gerar novo access token
-        const token = generateToken(decoded.id);
+        const token = generateToken(user._id, user.tokenVersion || 0);
 
         res.json({
             success: true,
@@ -409,16 +447,41 @@ router.get('/me', protect, async (req, res) => {
 // @access  Private
 router.delete('/me', protect, auditAction('User', 'delete_account', 'critical'), async (req, res) => {
     try {
-        const user = await User.findById(req.user._id);
+        const { password } = req.body || {};
+        const user = await User.findById(req.user._id).select('+password');
         if (!user) {
             return res.status(404).json({ success: false, message: 'Usuário não encontrado' });
         }
-        
-        // Soft delete: set isActive to false or isBlocked to true
-        // If the schema uses `isActive`, we'll set it to false, otherwise isBlocked to true.
-        // The User model has `isBlocked`, let's set it to true to disable login
+
+        if (!password) {
+            return res.status(400).json({
+                success: false,
+                message: 'É obrigatório confirmar a sua senha actual para desactivar a conta.'
+            });
+        }
+
+        const isMatch = await user.comparePassword(password);
+        if (!isMatch) {
+            return res.status(401).json({
+                success: false,
+                message: 'Senha incorrecta.'
+            });
+        }
+
+        const blockingCredits = await Credit.countDocuments({
+            client: user._id,
+            status: { $in: ['pending', 'submitted', 'under_analysis', 'under_review', 'approved', 'active', 'overdue', 'defaulted'] }
+        });
+
+        if (blockingCredits > 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Não é possível desactivar a conta enquanto existirem pedidos em curso ou créditos activos/em atraso.'
+            });
+        }
+
         user.isBlocked = true;
-        // Optionally add a deactivated flag if the schema has it, but isBlocked prevents login
+        user.tokenVersion = (user.tokenVersion || 0) + 1;
         await user.save();
 
         res.json({
@@ -429,7 +492,7 @@ router.delete('/me', protect, auditAction('User', 'delete_account', 'critical'),
         res.status(500).json({
             success: false,
             message: 'Erro ao desativar conta',
-            error: error.message
+            error: process.env.NODE_ENV === 'production' ? undefined : error.message
         });
     }
 });
@@ -441,14 +504,15 @@ router.post('/forgot-password', async (req, res) => {
     try {
         const { email } = req.body;
 
-        if (!email) {
+        if (!email || typeof email !== 'string') {
             return res.status(400).json({
                 success: false,
                 message: 'Email é obrigatório'
             });
         }
 
-        const user = await User.findOne({ email });
+        const cleanEmail = email.trim().toLowerCase();
+        const user = await User.findOne({ email: cleanEmail });
 
         if (!user) {
             // Por segurança, não revelar se o usuário existe
@@ -458,11 +522,11 @@ router.post('/forgot-password', async (req, res) => {
             });
         }
 
-        // Gerar token de reset (simples para desenvolvimento)
-        const crypto = await import('crypto');
-        const resetToken = crypto.default.randomBytes(32).toString('hex');
+        // Gerar token de reset aleatório e armazenar apenas o hash SHA-256 na BD
+        const resetToken = crypto.randomBytes(32).toString('hex');
+        const resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
 
-        user.resetPasswordToken = resetToken;
+        user.resetPasswordToken = resetTokenHash;
         user.resetPasswordExpires = Date.now() + 3600000; // 1 hora
         await user.save();
 
@@ -475,7 +539,7 @@ router.post('/forgot-password', async (req, res) => {
                 user.email,
                 'Recuperação de Palavra-passe - Microcrédito Digital',
                 `
-                <h2>Olá, ${user.name}</h2>
+                <h2>Olá, ${escapeHtml(user.name)}</h2>
                 <p>Recebemos um pedido para redefinir a palavra-passe da sua conta.</p>
                 <p>Clique no botão ou link abaixo para prosseguir:</p>
                 <p style="margin: 20px 0;">
@@ -491,22 +555,18 @@ router.post('/forgot-password', async (req, res) => {
                 `
             );
         } catch (emailErr) {
-            console.error('Erro ao enviar email de reset de senha:', emailErr);
+            console.error('Erro ao enviar email de reset de senha:', emailErr.message);
         }
-
-        console.log(`Password reset token for ${email}: ${resetToken}`);
-        console.log(`Reset link: ${resetLink}`);
 
         res.json({
             success: true,
-            message: 'Se o email existir, você receberá instruções para redefinir a senha',
-            ...(process.env.NODE_ENV === 'development' && { token: resetToken })
+            message: 'Se o email existir, você receberá instruções para redefinir a senha'
         });
     } catch (error) {
         res.status(500).json({
             success: false,
             message: 'Erro ao processar solicitação',
-            error: error.message
+            error: process.env.NODE_ENV === 'production' ? undefined : error.message
         });
     }
 });
@@ -519,7 +579,7 @@ router.post('/reset-password/:token', async (req, res) => {
         const { token } = req.params;
         const { password } = req.body;
 
-        if (!password) {
+        if (!password || typeof password !== 'string') {
             return res.status(400).json({
                 success: false,
                 message: 'Nova senha é obrigatória'
@@ -533,11 +593,16 @@ router.post('/reset-password/:token', async (req, res) => {
             });
         }
 
-        // Buscar usuário com token válido
+        const hashedToken = crypto.createHash('sha256').update(String(token)).digest('hex');
+
+        // Buscar usuário com token válido (com suporte a hash e fallback legado)
         const user = await User.findOne({
-            resetPasswordToken: token,
+            $or: [
+                { resetPasswordToken: hashedToken },
+                { resetPasswordToken: String(token) }
+            ],
             resetPasswordExpires: { $gt: Date.now() }
-        }).select('+password');
+        }).select('+password +resetPasswordToken');
 
         if (!user) {
             return res.status(400).json({
@@ -546,10 +611,12 @@ router.post('/reset-password/:token', async (req, res) => {
             });
         }
 
-        // Atualizar senha
+        // Atualizar senha e revogar tokens anteriores
         user.password = password;
         user.resetPasswordToken = null;
         user.resetPasswordExpires = null;
+        user.mustChangePassword = false;
+        user.tokenVersion = (user.tokenVersion || 0) + 1;
         await user.save();
 
         res.json({
@@ -560,7 +627,7 @@ router.post('/reset-password/:token', async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Erro ao redefinir senha',
-            error: error.message
+            error: process.env.NODE_ENV === 'production' ? undefined : error.message
         });
     }
 });
@@ -611,11 +678,12 @@ router.post('/first-access-change-password', protect, async (req, res) => {
         // Atualizar senha e remover obrigatoriedade de troca
         user.password = newPassword;
         user.mustChangePassword = false;
+        user.tokenVersion = (user.tokenVersion || 0) + 1;
         await user.save();
 
         // Gerar novos tokens
-        const token = generateToken(user._id);
-        const refreshToken = generateRefreshToken(user._id);
+        const token = generateToken(user._id, user.tokenVersion);
+        const refreshToken = generateRefreshToken(user._id, user.tokenVersion);
 
         const userData = user.toJSON();
         userData.mustChangePassword = false;
@@ -661,7 +729,7 @@ router.post('/first-access-change-password', protect, async (req, res) => {
 // @access  Private
 router.post('/logout', protect, async (req, res) => {
     try {
-        // Em produção, você pode adicionar o token a uma blacklist
+        await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } });
         res.json({
             success: true,
             message: 'Logout realizado com sucesso'
@@ -742,15 +810,25 @@ router.put('/push-token', protect, async (req, res) => {
 // @access  Private
 router.get('/2fa/generate', protect, async (req, res) => {
     try {
+        const user = await User.findById(req.user._id);
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'Utilizador não encontrado' });
+        }
+        if (user.isTwoFactorEnabled) {
+            return res.status(400).json({
+                success: false,
+                message: 'A autenticação 2FA já está activa. Desactive-a primeiro antes de gerar um novo segredo.'
+            });
+        }
+
         const speakeasy = await import('speakeasy');
         const qrcode = await import('qrcode');
 
         const secret = speakeasy.default.generateSecret({
-            name: `MicrocreditoDigital (${req.user.email})`
+            name: `MicrocreditoDigital (${req.user.email || req.user.phone})`
         });
 
         // Atualiza o secret no user temporariamente, ainda não ativo
-        const user = await User.findById(req.user._id);
         user.twoFactorSecret = secret.base32;
         await user.save();
 
@@ -779,7 +857,7 @@ router.get('/2fa/generate', protect, async (req, res) => {
 router.post('/2fa/enable', protect, async (req, res) => {
     try {
         const { token } = req.body;
-        const user = await User.findById(req.user._id);
+        const user = await User.findById(req.user._id).select('+twoFactorSecret');
 
         if (!user.twoFactorSecret) {
             return res.status(400).json({ success: false, message: '2FA não foi gerado' });
@@ -814,7 +892,7 @@ router.post('/2fa/enable', protect, async (req, res) => {
 router.post('/2fa/disable', protect, async (req, res) => {
     try {
         const { token, password } = req.body;
-        const user = await User.findById(req.user._id).select('+password');
+        const user = await User.findById(req.user._id).select('+password +twoFactorSecret');
 
         // Requer password para desativar
         const isMatch = await user.comparePassword(password);

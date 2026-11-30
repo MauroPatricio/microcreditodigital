@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'path';
 import Payment from '../models/Payment.js';
 import Installment from '../models/Installment.js';
 import Credit from '../models/Credit.js';
@@ -7,7 +8,7 @@ import User from '../models/User.js';
 import Institution from '../models/Institution.js';
 import smsService from '../services/sms.js';
 import emailService from '../services/emailService.js';
-import CashTransaction from '../models/CashTransaction.js';
+import cashflowService from '../services/cashflowService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -18,55 +19,71 @@ import fs from 'fs';
 const router = express.Router();
 router.use(protect, requireFeature('payments'));
 
+const handlePaymentReceiptUpload = (req, res, next) => {
+    uploadPaymentReceipt.single('receipt')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, message: err.message || 'Erro no upload do comprovativo.' });
+        }
+        next();
+    });
+};
+
 // @route   POST /api/payments
 // @desc    Registrar pagamento com comprovativo
-// @access  Private (Client)
-router.post('/', protect, uploadPaymentReceipt.single('receipt'), async (req, res) => {
+// @access  Private (Client / Staff)
+router.post('/', protect, handlePaymentReceiptUpload, paymentValidation, validate, async (req, res) => {
     try {
         const { creditId, installmentId, amount, paymentMethod, transactionId } = req.body;
-        
-        // Verifica se há ficheiro
+        const numAmount = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
+
         const receiptUrl = req.file ? `/uploads/receipts/${req.file.filename}` : null;
 
         // Verificar se crédito existe
         const credit = await Credit.findById(creditId);
 
         if (!credit) {
-            if (req.file) fs.unlinkSync(req.file.path);
+            if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         }
 
-        if (credit.institution.toString() !== req.institution._id.toString() || 
+        const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+        const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+
+        if ((req.user.role !== 'super_admin' && creditInstId !== currentInstId) ||
            (req.user.role === 'client' && credit.client.toString() !== req.user._id.toString())) {
-            if (req.file) fs.unlinkSync(req.file.path);
+            if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(403).json({ success: false, message: 'Acesso negado' });
+        }
+
+        if (!['approved', 'active', 'overdue', 'disbursed', 'restructured'].includes(credit.status)) {
+            if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: 'Não é possível registar pagamentos para um crédito neste estado.' });
         }
 
         let installment = null;
         if (installmentId) {
             installment = await Installment.findById(installmentId);
-            if (!installment || installment.credit.toString() !== creditId) {
-                if (req.file) fs.unlinkSync(req.file.path);
+            if (!installment || installment.credit.toString() !== String(creditId)) {
+                if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
                 return res.status(404).json({ success: false, message: 'Parcela não encontrada' });
             }
-            
+
             // Alterar estado da parcela para indicar que está em análise
             installment.status = 'in_analysis';
             await installment.save();
         }
 
-        // Determinar o ID do cliente mutuário (se o staff/agente registrar, usa o credit.client)
         const effectiveClientId = req.user.role === 'client' ? req.user._id : (credit.client || req.body.clientId || req.user._id);
+        const paymentInstitution = credit.institution?._id || credit.institution || req.institution?._id || req.institutionId;
 
-        // Criar pagamento como pendente (com rastreio do operador registrador nos metadados)
         const payment = await Payment.create({
             credit: creditId,
-            institution: req.institution._id,
+            institution: paymentInstitution,
             installment: installmentId || null,
             client: effectiveClientId,
-            amount: Number(amount),
+            amount: numAmount,
             paymentMethod,
-            transactionId: transactionId || `PAY-${Date.now()}`,
+            transactionId: transactionId || `PAY-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             status: 'pending',
             receiptUrl,
             metadata: {
@@ -78,9 +95,9 @@ router.post('/', protect, uploadPaymentReceipt.single('receipt'), async (req, re
 
         // Notificar gestores, admins e equipa financeira da instituição (in-app + email configurado)
         const [institutionDoc, staffRecipients] = await Promise.all([
-            Institution.findById(req.institution._id),
+            Institution.findById(paymentInstitution),
             User.find({
-                institution: req.institution._id,
+                institution: paymentInstitution,
                 role: { $in: ['owner', 'admin', 'manager', 'financial', 'collector'] },
                 isBlocked: { $ne: true },
             }).select('_id email name paymentNotificationEmail receivePaymentEmails'),
@@ -94,16 +111,15 @@ router.post('/', protect, uploadPaymentReceipt.single('receipt'), async (req, re
             Array.from(notifyUserIds).map((uid) =>
                 Notification.create({
                     user: uid,
-                    institution: req.institution._id,
+                    institution: paymentInstitution,
                     type: 'payment_submitted',
                     title: 'Novo pagamento recebido',
-                    message: `${clientDisplayName} submeteu um pagamento de ${Number(amount).toLocaleString()} MT (${payment.transactionId}) pendente de confirmação.`,
-                    metadata: { paymentId: payment._id, creditId: credit._id, amount: Number(amount), link: '/payments' }
+                    message: `${clientDisplayName} submeteu um pagamento de ${numAmount.toLocaleString()} MT (${payment.transactionId}) pendente de confirmação.`,
+                    metadata: { paymentId: payment._id, creditId: credit._id, amount: numAmount, link: '/payments' }
                 }).catch(() => {})
             )
         );
 
-        // Enviar alerta por email para os destinatários configurados na instituição e nos utilizadores elegíveis
         const adminStaffEmails = staffRecipients
             .filter((u) => u.receivePaymentEmails !== false)
             .map((u) => u.paymentNotificationEmail || u.email)
@@ -121,7 +137,7 @@ router.post('/', protect, uploadPaymentReceipt.single('receipt'), async (req, re
             data: { payment }
         });
     } catch (error) {
-        if (req.file) fs.unlinkSync(req.file.path);
+        if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
         res.status(500).json({ success: false, message: 'Erro ao registrar pagamento', error: error.message });
     }
 });
@@ -148,39 +164,107 @@ router.get('/pending', protect, authorize('admin', 'manager', 'owner', 'financia
 });
 
 // @route   PUT /api/payments/:id/confirm
-// @desc    Confirmar pagamento
+// @desc    Confirmar pagamento com lock atómico (idempotência) e alocação multa -> juros -> capital
 // @access  Private (Admin/Manager/Financial/Super Admin)
 router.put('/:id/confirm', protect, authorize('admin', 'manager', 'owner', 'financial', 'super_admin'), auditAction('Payment', 'confirm', 'high'), async (req, res) => {
+    let lockedPayment = null;
     try {
+        const round2 = (v) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
         const query = req.user?.role === 'super_admin' && !req.institution
             ? { _id: req.params.id }
             : { _id: req.params.id, institution: req.institution?._id || req.institutionId };
 
-        const payment = await Payment.findOne(query);
+        const existing = await Payment.findOne(query);
+        if (!existing) return res.status(404).json({ success: false, message: 'Pagamento não encontrado' });
+        if (existing.status !== 'pending') {
+            return res.status(400).json({ success: false, message: 'Pagamento não está pendente ou já foi processado' });
+        }
 
-        if (!payment) return res.status(404).json({ success: false, message: 'Pagamento não encontrado' });
-        if (payment.status !== 'pending') return res.status(400).json({ success: false, message: 'Pagamento não está pendente' });
+        // Lock condicional atómico (evita dupla confirmação concorrente)
+        if (typeof Payment.findOneAndUpdate === 'function') {
+            lockedPayment = await Payment.findOneAndUpdate(
+                { ...query, status: 'pending' },
+                { $set: { status: 'in_analysis' } },
+                { new: true }
+            );
+            if (!lockedPayment) {
+                return res.status(409).json({ success: false, message: 'Pagamento já está a ser confirmado por outro pedido.' });
+            }
+        } else {
+            lockedPayment = existing;
+        }
 
+        const payment = lockedPayment;
         const credit = await Credit.findById(payment.credit);
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Crédito associado não encontrado' });
+        }
+
+        const instId = payment.institution || credit.institution || req.institution?._id || req.institutionId;
         let installment = null;
+        let lateFeePaid = 0;
+        let interestPaid = 0;
+        let principalPaid = payment.amount;
 
         if (payment.installment) {
             installment = await Installment.findById(payment.installment);
-            installment.paidAmount += payment.amount;
-            installment.payments.push(payment._id);
+            if (installment) {
+                const prevPaid = Number(installment.paidAmount || 0);
+                const instLate = Number(installment.lateFee || 0);
+                const instInterest = Number(installment.interest || 0);
+                const instPrincipal = Number(installment.principal || 0);
 
-            if (installment.paidAmount >= installment.totalAmount) {
-                installment.status = 'paid';
-                installment.paidAt = new Date();
-            } else {
-                installment.status = 'partially_paid';
+                // Determinar quanto já havia sido alocado anteriormente
+                let remPrev = prevPaid;
+                const prevLatePaid = Math.min(instLate, remPrev); remPrev = Math.max(0, remPrev - prevLatePaid);
+                const prevIntPaid = Math.min(instInterest, remPrev); remPrev = Math.max(0, remPrev - prevIntPaid);
+                const prevCapPaid = Math.min(instPrincipal, remPrev);
+
+                const dueLate = Math.max(0, round2(instLate - prevLatePaid));
+                const dueInt = Math.max(0, round2(instInterest - prevIntPaid));
+                const dueCap = Math.max(0, round2(instPrincipal - prevCapPaid));
+
+                let remainingPay = Number(payment.amount || 0);
+                lateFeePaid = round2(Math.min(remainingPay, dueLate));
+                remainingPay = round2(Math.max(0, remainingPay - lateFeePaid));
+
+                interestPaid = round2(Math.min(remainingPay, dueInt));
+                remainingPay = round2(Math.max(0, remainingPay - interestPaid));
+
+                principalPaid = round2(Math.min(remainingPay, dueCap));
+                const surplus = round2(Math.max(0, remainingPay - principalPaid));
+                principalPaid = round2(principalPaid + surplus);
+
+                installment.paidAmount = round2(prevPaid + payment.amount);
+                if (!Array.isArray(installment.payments)) installment.payments = [];
+                installment.payments.push(payment._id);
+
+                if (installment.paidAmount >= installment.totalAmount) {
+                    installment.status = 'paid';
+                    installment.paidAt = new Date();
+                } else {
+                    installment.status = 'partially_paid';
+                }
+                await installment.save();
             }
-            await installment.save();
         }
 
-        credit.totalPaid += payment.amount;
-        if (credit.totalPaid >= credit.totalPayable) {
+        credit.totalPaid = round2((credit.totalPaid || 0) + payment.amount);
+        credit.lastPaymentDate = new Date();
+        credit.remainingBalance = Math.max(0, round2((credit.totalPayable || credit.approvedAmount || credit.amount) - credit.totalPaid));
+
+        if (credit.totalPaid >= (credit.totalPayable || credit.approvedAmount || credit.amount)) {
             credit.status = 'paid';
+            credit.remainingBalance = 0;
+        } else if (credit.status === 'overdue') {
+            const remainingOverdue = await Installment.countDocuments({
+                credit: credit._id,
+                status: 'overdue'
+            });
+            if (remainingOverdue === 0) {
+                credit.status = 'active';
+                credit.overdueDays = 0;
+            }
         }
         await credit.save();
 
@@ -192,17 +276,16 @@ router.put('/:id/confirm', protect, authorize('admin', 'manager', 'owner', 'fina
         // Notificar cliente
         await Notification.create({
             user: payment.client,
-            institution: req.institution._id,
+            institution: instId,
             type: 'payment_confirmed',
             title: 'Pagamento Confirmado',
             message: `O seu pagamento de ${payment.amount} MT foi confirmado com sucesso.`,
             metadata: { paymentId: payment._id }
         });
 
-        // Registrar no Fluxo de Caixa (Cash Flow)
         const [creditClient, institutionDoc] = await Promise.all([
             User.findById(credit.client),
-            Institution.findById(req.institution._id),
+            Institution.findById(instId),
         ]);
         const clientName = creditClient ? creditClient.name : 'Cliente';
 
@@ -212,35 +295,27 @@ router.put('/:id/confirm', protect, authorize('admin', 'manager', 'owner', 'fina
             client: creditClient,
             confirmed: true,
         }).catch(() => {});
-        const isFullLiquidation = credit.totalPaid >= credit.totalPayable;
-        const txDescription = isFullLiquidation 
+
+        const isFullLiquidation = credit.status === 'paid';
+        const txDescription = isFullLiquidation
             ? `Liquidação do empréstimo de ${clientName}`
             : `Pagamento de parcela do empréstimo de ${clientName}${installment ? ` (Parcela ${installment.installmentNumber})` : ''}`;
 
-        let principalPaid = payment.amount;
-        let interestPaid = 0;
-
-        if (installment) {
-            const unpaidInterest = Math.max(0, installment.interest - (installment.paidAmount - payment.amount));
-            interestPaid = Math.min(payment.amount, unpaidInterest);
-            principalPaid = payment.amount - interestPaid;
-        }
-
         const cashMethodMap = {
-            'bank_transfer': 'transferencia',
-            'cash': 'dinheiro',
-            'mpesa': 'mpesa',
-            'emola': 'emola',
+            bank_transfer: 'transferencia',
+            cash: 'dinheiro',
+            mpesa: 'mpesa',
+            emola: 'emola',
         };
         const cashMethod = cashMethodMap[payment.paymentMethod] || payment.paymentMethod || 'outro';
 
-        if (principalPaid > 0) {
-            await CashTransaction.create({
-                institution: req.institution._id,
+        if (lateFeePaid > 0) {
+            await cashflowService.registerTransaction({
+                institution: instId,
                 type: 'entrada',
-                category: 'reembolso_emprestimo',
-                amount: principalPaid,
-                description: txDescription + ' (Capital)',
+                category: 'multa',
+                amount: lateFeePaid,
+                description: txDescription + ' (Multa de Mora)',
                 reference: credit.loanNumber || credit._id.toString(),
                 paymentMethod: cashMethod,
                 date: new Date(),
@@ -249,8 +324,8 @@ router.put('/:id/confirm', protect, authorize('admin', 'manager', 'owner', 'fina
         }
 
         if (interestPaid > 0) {
-            await CashTransaction.create({
-                institution: req.institution._id,
+            await cashflowService.registerTransaction({
+                institution: instId,
                 type: 'entrada',
                 category: 'juros',
                 amount: interestPaid,
@@ -262,8 +337,25 @@ router.put('/:id/confirm', protect, authorize('admin', 'manager', 'owner', 'fina
             });
         }
 
+        if (principalPaid > 0) {
+            await cashflowService.registerTransaction({
+                institution: instId,
+                type: 'entrada',
+                category: 'reembolso_emprestimo',
+                amount: principalPaid,
+                description: txDescription + ' (Capital)',
+                reference: credit.loanNumber || credit._id.toString(),
+                paymentMethod: cashMethod,
+                date: new Date(),
+                createdBy: req.user._id
+            });
+        }
+
         res.json({ success: true, message: 'Pagamento confirmado com sucesso', data: { payment } });
     } catch (error) {
+        if (lockedPayment && lockedPayment.status === 'in_analysis') {
+            await Payment.findByIdAndUpdate(lockedPayment._id, { $set: { status: 'pending' } }).catch(() => {});
+        }
         res.status(500).json({ success: false, message: 'Erro ao confirmar pagamento', error: error.message });
     }
 });
@@ -306,10 +398,10 @@ router.put('/:id/reject', protect, authorize('admin', 'manager', 'owner', 'finan
             }
         }
 
-        // Notificar cliente
+        const instId = payment.institution || req.institution?._id || req.institutionId;
         await Notification.create({
             user: payment.client,
-            institution: req.institution._id,
+            institution: instId,
             type: 'payment_rejected',
             title: 'Pagamento Rejeitado',
             message: `O seu pagamento de ${payment.amount} MT não foi confirmado. Motivo: ${reason}`,
@@ -318,7 +410,7 @@ router.put('/:id/reject', protect, authorize('admin', 'manager', 'owner', 'finan
 
         Promise.all([
             User.findById(payment.client),
-            Institution.findById(req.institution._id),
+            Institution.findById(instId),
         ]).then(([creditClient, institutionDoc]) =>
             emailService.sendPaymentConfirmedReceipt({
                 institution: institutionDoc || req.institution,
@@ -375,6 +467,42 @@ router.get('/', protect, async (req, res) => {
     }
 });
 
+// @route   GET /api/payments/:id/receipt
+// @desc    Download/visualização autenticada do comprovativo do pagamento
+// @access  Private
+router.get('/:id/receipt', protect, async (req, res) => {
+    try {
+        const payment = await Payment.findById(req.params.id);
+        if (!payment) return res.status(404).json({ success: false, message: 'Pagamento não encontrado' });
+
+        const currentInstId = (req.institutionId || req.institution?._id || '').toString();
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isSameInst = Boolean(payment.institution && currentInstId && payment.institution.toString() === currentInstId);
+        const isOwn = payment.client?.toString() === req.user._id.toString();
+
+        if (!isSuperAdmin && (!isSameInst || (req.user.role === 'client' && !isOwn))) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este comprovativo' });
+        }
+
+        if (!payment.receiptUrl) {
+            return res.status(404).json({ success: false, message: 'Este pagamento não possui comprovativo anexado' });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+        const cleaned = payment.receiptUrl.replace(/^\/+/, '');
+        const resolved = path.resolve(process.cwd(), cleaned);
+
+        if (!resolved.startsWith(uploadsRoot + path.sep) || !fs.existsSync(resolved)) {
+            return res.status(404).json({ success: false, message: 'Ficheiro do comprovativo não encontrado no servidor' });
+        }
+
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(resolved);
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao carregar comprovativo', error: error.message });
+    }
+});
+
 // @route   GET /api/payments/:id
 // @desc    Obter detalhes de pagamento
 // @access  Private
@@ -386,9 +514,10 @@ router.get('/:id', protect, async (req, res) => {
             .populate('installment');
 
         if (!payment) return res.status(404).json({ success: false, message: 'Pagamento não encontrado' });
-        
-        const isSameInst = payment.institution?.toString() === req.institution?._id.toString();
-        const isOwn = payment.client._id.toString() === req.user._id.toString();
+
+        const currentInstId = (req.institutionId || req.institution?._id || '').toString();
+        const isSameInst = req.user.role === 'super_admin' || (payment.institution?.toString() === currentInstId);
+        const isOwn = payment.client?._id?.toString() === req.user._id.toString();
 
         if (!isSameInst || (req.user.role === 'client' && !isOwn)) {
             return res.status(403).json({ success: false, message: 'Acesso negado' });

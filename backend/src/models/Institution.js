@@ -140,6 +140,20 @@ const institutionSchema = new mongoose.Schema({
             requireEmergencyContact: { type: Boolean, default: true },
             requireProfessionalInfo: { type: Boolean, default: true },
             requiredDocuments: [{ type: String }]
+        },
+        esistafeConfig: {
+            enabled: { type: Boolean, default: false },
+            mode: { type: String, enum: ['sandbox', 'production'], default: 'sandbox' },
+            deductionCode: { type: String, trim: true, default: '527' },
+            referencePrefix: { type: String, trim: true, uppercase: true, default: 'MCR' },
+            transactionCode: { type: String, trim: true, default: '001' },
+            authUrl: { type: String, trim: true, default: '' },
+            requestUrl: { type: String, trim: true, default: '' },
+            responseUrl: { type: String, trim: true, default: '' },
+            authKey: { type: String, default: '', select: false },
+            scvdBaseUrl: { type: String, trim: true, default: '' },
+            mexEarningsBaseUrl: { type: String, trim: true, default: '' },
+            timeoutMs: { type: Number, default: 30000 }
         }
     },
     subscription: {

@@ -1,19 +1,31 @@
 import admin from 'firebase-admin';
+import { Expo } from 'expo-server-sdk';
 
 /**
- * Serviço de notificações push via Firebase Cloud Messaging
+ * Serviço unificado de notificações push via Expo Push API e Firebase Cloud Messaging (FCM v1)
  */
+const serializeFcmData = (metadata = {}) => {
+    const out = {};
+    if (!metadata || typeof metadata !== 'object') return out;
+    for (const [k, v] of Object.entries(metadata)) {
+        if (v !== undefined && v !== null) {
+            out[k] = typeof v === 'string' ? v : JSON.stringify(v);
+        }
+    }
+    return out;
+};
 
 class PushNotificationService {
     constructor() {
         this.initialized = false;
+        this.expo = new Expo();
         this.initializeFirebase();
     }
 
     initializeFirebase() {
         try {
             if (!process.env.FIREBASE_PROJECT_ID) {
-                console.warn('⚠️  Firebase não configurado. Push notifications desabilitadas.');
+                console.warn('⚠️  Firebase não configurado. Apenas tokens Expo serão encaminhados via Expo Push Service.');
                 return;
             }
 
@@ -38,13 +50,44 @@ class PushNotificationService {
         }
     }
 
+    async sendViaExpo(tokens, notification) {
+        const validTokens = tokens.filter((t) => Expo.isExpoPushToken(t));
+        if (validTokens.length === 0) {
+            return { success: false, error: 'Nenhum token Expo válido' };
+        }
+        const messages = validTokens.map((to) => ({
+            to,
+            sound: 'default',
+            title: notification.title,
+            body: notification.message,
+            data: notification.metadata || {}
+        }));
+        const chunks = this.expo.chunkPushNotifications(messages);
+        const tickets = [];
+        for (const chunk of chunks) {
+            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            tickets.push(...ticketChunk);
+        }
+        return { success: true, tickets };
+    }
+
     /**
-     * Enviar notificação push para um dispositivo
-     * @param {string} token - Token FCM do dispositivo
-     * @param {Object} notification - Dados da notificação
-     * @returns {Promise<Object>} - Resultado do envio
+     * Enviar notificação push para um dispositivo (Expo Push Token ou FCM)
      */
     async sendToDevice(token, notification) {
+        if (!token) {
+            return { success: false, error: 'Token de dispositivo ausente' };
+        }
+
+        if (Expo.isExpoPushToken(token)) {
+            try {
+                return await this.sendViaExpo([token], notification);
+            } catch (error) {
+                console.error('Erro ao enviar push via Expo:', error.message);
+                return { success: false, error: error.message };
+            }
+        }
+
         if (!this.initialized) {
             return { success: false, error: 'Firebase não inicializado' };
         }
@@ -55,8 +98,8 @@ class PushNotificationService {
                     title: notification.title,
                     body: notification.message
                 },
-                data: notification.metadata || {},
-                token: token
+                data: serializeFcmData(notification.metadata),
+                token
             };
 
             const response = await admin.messaging().send(message);
@@ -76,47 +119,53 @@ class PushNotificationService {
 
     /**
      * Enviar notificação para múltiplos dispositivos
-     * @param {Array<string>} tokens - Array de tokens FCM
-     * @param {Object} notification - Dados da notificação
-     * @returns {Promise<Object>} - Resultado do envio
      */
-    async sendToMultipleDevices(tokens, notification) {
-        if (!this.initialized) {
-            return { success: false, error: 'Firebase não inicializado' };
+    async sendToMultipleDevices(tokens = [], notification) {
+        const expoTokens = tokens.filter((t) => Expo.isExpoPushToken(t));
+        const fcmTokens = tokens.filter((t) => t && !Expo.isExpoPushToken(t));
+
+        const results = { success: true, expo: null, fcm: null };
+
+        if (expoTokens.length > 0) {
+            try {
+                results.expo = await this.sendViaExpo(expoTokens, notification);
+            } catch (error) {
+                results.expo = { success: false, error: error.message };
+            }
         }
 
-        try {
-            const message = {
-                notification: {
-                    title: notification.title,
-                    body: notification.message
-                },
-                data: notification.metadata || {},
-                tokens: tokens
-            };
-
-            const response = await admin.messaging().sendMulticast(message);
-
-            return {
-                success: true,
-                successCount: response.successCount,
-                failureCount: response.failureCount,
-                responses: response.responses
-            };
-        } catch (error) {
-            console.error('Erro ao enviar push notifications:', error.message);
-            return {
-                success: false,
-                error: error.message
-            };
+        if (fcmTokens.length > 0) {
+            if (!this.initialized) {
+                results.fcm = { success: false, error: 'Firebase não inicializado' };
+            } else {
+                try {
+                    const message = {
+                        notification: {
+                            title: notification.title,
+                            body: notification.message
+                        },
+                        data: serializeFcmData(notification.metadata),
+                        tokens: fcmTokens
+                    };
+                    const response = await admin.messaging().sendEachForMulticast(message);
+                    results.fcm = {
+                        success: true,
+                        successCount: response.successCount,
+                        failureCount: response.failureCount,
+                        responses: response.responses
+                    };
+                } catch (error) {
+                    console.error('Erro ao enviar push notifications:', error.message);
+                    results.fcm = { success: false, error: error.message };
+                }
+            }
         }
+
+        return results;
     }
 
     /**
      * Enviar notificação para um tópico
-     * @param {string} topic - Nome do tópico
-     * @param {Object} notification - Dados da notificação
-     * @returns {Promise<Object>} - Resultado do envio
      */
     async sendToTopic(topic, notification) {
         if (!this.initialized) {
@@ -129,8 +178,8 @@ class PushNotificationService {
                     title: notification.title,
                     body: notification.message
                 },
-                data: notification.metadata || {},
-                topic: topic
+                data: serializeFcmData(notification.metadata),
+                topic
             };
 
             const response = await admin.messaging().send(message);

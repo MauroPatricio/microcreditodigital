@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import User from '../models/User.js';
 import Institution from '../models/Institution.js';
@@ -7,7 +8,7 @@ import Credit from '../models/Credit.js';
 import Notification from '../models/Notification.js';
 import emailService from '../services/emailService.js';
 import { protect, authorize } from '../middleware/auth.js';
-import { requireFeature } from '../middleware/rbac.js';
+import { requireFeature, requirePermission } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import { clientValidation, validate } from '../middleware/validation.js';
 import multer from 'multer';
@@ -37,11 +38,11 @@ const upload = multer({
         fileSize: parseInt(process.env.MAX_FILE_SIZE) || 5242880 // 5MB
     },
     fileFilter: function (req, file, cb) {
-        const allowedTypes = /jpeg|jpg|png|pdf/;
-        const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-        const mimetype = allowedTypes.test(file.mimetype);
+        const allowedExts = ['.jpeg', '.jpg', '.png', '.pdf'];
+        const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+        const ext = path.extname(file.originalname || '').toLowerCase();
 
-        if (mimetype && extname) {
+        if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
             return cb(null, true);
         } else {
             cb(new Error('Apenas arquivos JPEG, PNG e PDF são permitidos'));
@@ -56,7 +57,8 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
     try {
         const {
             name, email, phone, password, identityDocument,
-            dateOfBirth, address, nuit
+            dateOfBirth, address, nuit,
+            professionalInfo, businessInfo, references, isPEP
         } = req.body;
 
         // Limpar campos opcionais para evitar conflitos de string vazia em índices únicos (sparse)
@@ -93,18 +95,27 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
             });
         }
 
+        const generatedTempPassword = (!password || String(password).trim() === '')
+            ? crypto.randomBytes(8).toString('base64url')
+            : password;
+
         const client = new User({
             name,
             email: cleanEmail,
             nuit: cleanNuit,
             phone,
-            password: password || '123456', // Senha padrão para ser alterada
+            password: generatedTempPassword,
+            mustChangePassword: !password || String(password).trim() === '',
             identityDocument,
             dateOfBirth,
             address,
+            ...(professionalInfo ? { professionalInfo } : {}),
+            ...(businessInfo ? { businessInfo } : {}),
+            ...(Array.isArray(references) ? { references } : {}),
+            ...(isPEP !== undefined ? { isPEP: Boolean(isPEP) } : {}),
             role: 'client',
             institution: req.institutionId,
-            registeredBy: req.user.role === 'agent' ? req.user._id : null,
+            registeredBy: ['agent', 'representative'].includes(req.user.role) ? req.user._id : req.user._id,
             isVerified: false
         });
 
@@ -232,7 +243,7 @@ router.get('/:id', protect, async (req, res) => {
         const isSameInstitution = req.institutionId && client.institution?.toString() === req.institutionId.toString();
         const isOwnProfile = client._id.toString() === req.user._id.toString();
 
-        if (!isSuperAdmin && !isSameInstitution && !isOwnProfile) {
+        if (!isSuperAdmin && (req.user.role === 'client' ? !isOwnProfile : !isSameInstitution)) {
             return res.status(403).json({
                 success: false,
                 message: 'Acesso negado'
@@ -262,7 +273,10 @@ router.get('/:id', protect, async (req, res) => {
 // @route   PUT /api/clients/:id
 // @desc    Atualizar perfil de cliente
 // @access  Private
-router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req, res) => {
+router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req, res, next) => {
+    if (req.user.role === 'client') return next();
+    return requirePermission('clientes.edit')(req, res, next);
+}, async (req, res) => {
     try {
         if (!req.params.id.match(/^[0-9a-fA-F]{24}$/)) {
             return res.status(404).json({
@@ -284,6 +298,10 @@ router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req,
                 success: false,
                 message: 'Cliente não encontrado'
             });
+        }
+
+        if (req.user.role !== 'super_admin' && client.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
         }
 
         const isSuperAdmin = req.user.role === 'super_admin';
@@ -399,6 +417,7 @@ router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req,
         }
 
         if (collateralType !== undefined) client.collateralType = collateralType;
+        if (req.body.isPEP !== undefined && req.user.role !== 'client') client.isPEP = Boolean(req.body.isPEP);
         if (paymentNotificationEmail !== undefined) client.paymentNotificationEmail = String(paymentNotificationEmail).trim().toLowerCase();
         if (receivePaymentEmails !== undefined) client.receivePaymentEmails = Boolean(receivePaymentEmails);
 
@@ -425,6 +444,7 @@ router.put('/:id', protect, auditAction('User', 'update', 'medium'), async (req,
 router.post('/:id/documents', protect, upload.single('document'), async (req, res) => {
     try {
         const { type } = req.body;
+        const normalizedType = type === 'proof_of_address' ? 'residence_proof' : (type || 'other');
 
         if (!req.file) {
             return res.status(400).json({
@@ -433,7 +453,18 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
             });
         }
 
-        if (req.user.role === 'client' && req.params.id !== req.user._id.toString()) {
+        const targetClient = await User.findById(req.params.id);
+        if (!targetClient) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
+        }
+
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isSameInst = req.institutionId && targetClient.institution?.toString() === req.institutionId.toString();
+        const isOwn = targetClient._id.toString() === req.user._id.toString();
+
+        if (!isSuperAdmin && (req.user.role === 'client' ? !isOwn : !isSameInst)) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(403).json({
                 success: false,
                 message: 'Acesso negado'
@@ -441,9 +472,9 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
         }
 
         const document = await Document.create({
-            client: req.params.id,
-            institution: req.user.institution ? req.user.institution._id : undefined,
-            type: type || 'other',
+            client: targetClient._id,
+            institution: targetClient.institution || req.institutionId,
+            type: normalizedType,
             fileUrl: req.file.path,
             fileName: req.file.originalname,
             fileType: req.file.mimetype,
@@ -533,6 +564,10 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
             });
         }
 
+        if (req.user.role !== 'super_admin' && client.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
+
         const { isVerified = true } = req.body;
         client.isVerified = isVerified;
         if (isVerified) {
@@ -586,7 +621,14 @@ router.put('/:id/block', protect, authorize('manager', 'owner', 'super_admin'), 
             });
         }
 
+        if (req.user.role !== 'super_admin' && client.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
+
         client.isBlocked = isBlocked;
+        if (isBlocked) {
+            client.tokenVersion = (client.tokenVersion || 0) + 1;
+        }
         await client.save();
 
         res.json({
@@ -617,6 +659,10 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
                 success: false,
                 message: 'Documento não encontrado'
             });
+        }
+
+        if (req.user.role !== 'super_admin' && document.institution?.toString() !== req.institutionId?.toString()) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a documento de outra instituição' });
         }
 
         document.isVerified = isVerified;

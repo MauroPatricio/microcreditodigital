@@ -91,7 +91,8 @@ installmentSchema.methods.calculateDaysPastDue = function () {
 };
 
 // Indexes para otimização de performance
-installmentSchema.index({ credit: 1 });
+installmentSchema.index({ credit: 1, installmentNumber: 1 }, { unique: true });
+installmentSchema.index({ institution: 1, status: 1, dueDate: 1 });
 installmentSchema.index({ dueDate: 1 });
 installmentSchema.index({ status: 1 });
 installmentSchema.index({ credit: 1, dueDate: 1 });

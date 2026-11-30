@@ -12,12 +12,51 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
     const [generating, setGenerating] = useState(false);
     const [isSignModalOpen, setIsSignModalOpen] = useState(false);
     const [cacheKey, setCacheKey] = useState(Date.now());
+    const [pdfBlobUrl, setPdfBlobUrl] = useState('');
+    const [pdfLoading, setPdfLoading] = useState(false);
 
     useEffect(() => {
         if (creditId) {
             fetchContract();
         }
     }, [creditId]);
+
+    useEffect(() => {
+        let activeUrl = '';
+        let cancelled = false;
+
+        const loadPdfBlob = async () => {
+            if (!contract?._id || !contract?.fileUrl) {
+                setPdfBlobUrl('');
+                return;
+            }
+            setPdfLoading(true);
+            try {
+                const res = await api.get(`/contracts/${contract._id}/file`, {
+                    params: { v: cacheKey },
+                    responseType: 'blob'
+                });
+                if (!cancelled && res.data) {
+                    activeUrl = URL.createObjectURL(res.data);
+                    setPdfBlobUrl(activeUrl);
+                }
+            } catch (error) {
+                console.error('Erro ao carregar PDF autenticado:', error);
+                if (!cancelled) setPdfBlobUrl('');
+            } finally {
+                if (!cancelled) setPdfLoading(false);
+            }
+        };
+
+        loadPdfBlob();
+
+        return () => {
+            cancelled = true;
+            if (activeUrl) {
+                URL.revokeObjectURL(activeUrl);
+            }
+        };
+    }, [contract?._id, contract?.fileUrl, cacheKey]);
 
     const fetchContract = async () => {
         setLoading(true);
@@ -112,13 +151,6 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
         }
     };
 
-    const getFullUrl = (url) => {
-        if (!url) return '';
-        if (url.startsWith('http')) return url;
-        const baseUrl = (api.defaults.baseURL || '').replace(/\/api\/?$/, '');
-        return `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
-    };
-
     if (loading) {
         return (
             <div className={embedded ? '' : 'card'} style={{ color: 'var(--blue-highlight, #38bdf8)', padding: '2rem', textAlign: 'center', fontWeight: 600 }}>
@@ -177,8 +209,6 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
     }
 
     const statusInfo = getStatusInfo(contract.status);
-    const pdfFullUrl = getFullUrl(contract.fileUrl);
-    const pdfPreviewUrl = pdfFullUrl ? `${pdfFullUrl}${pdfFullUrl.includes('?') ? '&' : '?'}v=${cacheKey}` : '';
 
     return (
         <div className={embedded ? '' : 'card'} style={{ padding: '0' }}>
@@ -235,10 +265,14 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                     flexDirection: 'column',
                     overflow: 'hidden'
                 }}>
-                    {pdfPreviewUrl ? (
+                    {pdfLoading ? (
+                        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                            A carregar documento PDF seguro...
+                        </div>
+                    ) : pdfBlobUrl ? (
                         <iframe
                             key={cacheKey}
-                            src={pdfPreviewUrl}
+                            src={pdfBlobUrl}
                             style={{ width: '100%', height: '100%', border: 'none' }}
                             title="Visualizador de Contrato PDF"
                         />
@@ -250,10 +284,10 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '0.75rem', marginTop: '1.25rem' }}>
-                    {pdfFullUrl && (
+                    {pdfBlobUrl && (
                         <>
                             <a
-                                href={pdfPreviewUrl}
+                                href={pdfBlobUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="btn-secondary"
@@ -262,7 +296,7 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                                 <FiExternalLink size={15} /> Abrir PDF
                             </a>
                             <a
-                                href={pdfPreviewUrl}
+                                href={pdfBlobUrl}
                                 download={`${contract.contractNumber || 'contrato'}.pdf`}
                                 className="btn-secondary"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', textDecoration: 'none' }}

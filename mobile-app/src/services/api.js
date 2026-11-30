@@ -3,22 +3,40 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-// Configure base URL dynamically
-let API_URL = 'http://192.168.0.6:4000/api';
+const DEFAULT_PROD_API_URL = 'https://api.microcreditodigital.co.mz/api';
 
-const debuggerHost = Constants.expoConfig?.hostUri;
-if (debuggerHost) {
-    API_URL = `http://${debuggerHost.split(':')[0]}:4000/api`;
-} else if (Platform.OS === 'android') {
-    API_URL = 'http://10.0.2.2:4000/api';
-} else {
-    API_URL = 'http://localhost:4000/api';
+export function resolveApiUrl({
+    envUrl = process.env.EXPO_PUBLIC_API_URL,
+    hostUri = Constants.expoConfig?.hostUri,
+    platformOs = Platform.OS,
+    isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production',
+} = {}) {
+    if (envUrl && String(envUrl).trim()) {
+        return String(envUrl).trim().replace(/\/+$/, '');
+    }
+    if (!isDev) {
+        return DEFAULT_PROD_API_URL;
+    }
+    if (hostUri) {
+        return `http://${String(hostUri).split(':')[0]}:4000/api`;
+    }
+    if (platformOs === 'android') {
+        return 'http://10.0.2.2:4000/api';
+    }
+    return 'http://localhost:4000/api';
 }
+
+export const API_URL = resolveApiUrl();
+
+let onAuthExpired = null;
+export const setOnAuthExpired = (callback) => {
+    onAuthExpired = typeof callback === 'function' ? callback : null;
+};
 
 // Create axios instance
 const api = axios.create({
     baseURL: API_URL,
-    timeout: 10000,
+    timeout: 30000,
     headers: {
         'Content-Type': 'application/json',
     },
@@ -38,34 +56,53 @@ api.interceptors.request.use(
     }
 );
 
+let refreshPromise = null;
+
 // Response interceptor to handle token refresh
 api.interceptors.response.use(
     (response) => response,
     async (error) => {
         const originalRequest = error.config;
+        const reqUrl = originalRequest?.url || '';
+        const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/refresh');
 
         // If token expired, try to refresh
         if (
             error.response?.status === 401 &&
+            originalRequest &&
             !originalRequest._retry &&
-            !originalRequest.url.includes('/auth/login')
+            !isAuthEndpoint
         ) {
             originalRequest._retry = true;
 
             try {
                 const refreshToken = await AsyncStorage.getItem('refreshToken');
-                const response = await axios.post(`${API_URL}/auth/refresh`, {
-                    refreshToken,
-                });
+                if (!refreshToken) {
+                    throw new Error('No refresh token available');
+                }
 
-                const { token } = response.data.data;
-                await AsyncStorage.setItem('token', token);
+                if (!refreshPromise) {
+                    refreshPromise = axios
+                        .post(`${API_URL}/auth/refresh`, { refreshToken }, { timeout: 15000 })
+                        .then(async (response) => {
+                            const { token } = response.data.data;
+                            await AsyncStorage.setItem('token', token);
+                            return token;
+                        })
+                        .finally(() => {
+                            refreshPromise = null;
+                        });
+                }
 
+                const token = await refreshPromise;
                 originalRequest.headers.Authorization = `Bearer ${token}`;
                 return api(originalRequest);
             } catch (refreshError) {
                 // Refresh failed, logout user
                 await AsyncStorage.multiRemove(['token', 'refreshToken', 'user']);
+                if (onAuthExpired) {
+                    onAuthExpired();
+                }
                 return Promise.reject(refreshError);
             }
         }

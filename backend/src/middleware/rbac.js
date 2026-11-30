@@ -380,7 +380,10 @@ export const requireFeature = (featureCode) => {
 
             const inst = req.institution || req.user.activeInstitution || req.user.institution;
             if (!inst) {
-                return next();
+                return res.status(403).json({
+                    success: false,
+                    message: 'Instituição não identificada ou não associada a este utilizador.'
+                });
             }
 
             const sub = inst.subscription || {};

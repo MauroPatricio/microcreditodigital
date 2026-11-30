@@ -27,6 +27,8 @@ const notificationSchema = new mongoose.Schema({
             'overdue_notice',
             'late_fee_applied',
             'document_update',
+            'account_verified',
+            'bonus_received',
             'general'
         ],
         required: true
@@ -66,33 +68,40 @@ const notificationSchema = new mongoose.Schema({
     timestamps: true
 });
 
-// Índice para busca rápida por usuário e status de leitura
+// Índices para busca rápida por usuário, leitura e instituição
 notificationSchema.index({ user: 1, isRead: 1 });
+notificationSchema.index({ institution: 1, createdAt: -1 });
 
-// Disparar Push Notification automaticamente após salvar a notificação
-notificationSchema.post('save', async function (doc, next) {
-    try {
-        // Obter o utilizador e o seu token de push
-        const User = mongoose.model('User');
-        const user = await User.findById(doc.user).select('pushToken');
-        
-        if (user && user.pushToken) {
-            // Import dinâmico para evitar problemas de dependência circular
-            const { default: pushService } = await import('../services/pushNotification.js');
-            
-            const result = await pushService.sendToDevice(user.pushToken, {
-                title: doc.title,
-                message: doc.message,
-                metadata: doc.metadata
-            });
+notificationSchema.pre('save', function (next) {
+    this.$locals = this.$locals || {};
+    this.$locals.wasNew = this.isNew;
+    next();
+});
 
-            if (result.success) {
-                // Opcional: Atualizar a notificação para indicar que foi enviada (sem acionar save repetido)
-                await mongoose.model('Notification').updateOne({ _id: doc._id }, { sent: true, sentAt: new Date() });
+// Disparar Push Notification automaticamente apenas na criação (não ao marcar como lida)
+notificationSchema.post('save', function (doc, next) {
+    if (doc.$locals?.wasNew) {
+        (async () => {
+            try {
+                const User = mongoose.model('User');
+                const user = await User.findById(doc.user).select('pushToken');
+
+                if (user && user.pushToken) {
+                    const { default: pushService } = await import('../services/pushNotification.js');
+                    const result = await pushService.sendToDevice(user.pushToken, {
+                        title: doc.title,
+                        message: doc.message,
+                        metadata: doc.metadata
+                    });
+
+                    if (result.success) {
+                        await mongoose.model('Notification').updateOne({ _id: doc._id }, { sent: true, sentAt: new Date() });
+                    }
+                }
+            } catch (error) {
+                console.error('Erro no hook post save de Notification:', error.message);
             }
-        }
-    } catch (error) {
-        console.error('Erro no hook post save de Notification:', error.message);
+        })();
     }
     next();
 });

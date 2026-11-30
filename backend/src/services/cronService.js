@@ -1,8 +1,10 @@
 import cron from 'node-cron';
 import Installment from '../models/Installment.js';
+import Credit from '../models/Credit.js';
 import Institution from '../models/Institution.js';
 import User from '../models/User.js';
 import CommunicationTemplate from '../models/CommunicationTemplate.js';
+import MessageSchedule from '../models/MessageSchedule.js';
 import communicationService from './communicationService.js';
 import { differenceInDays, startOfDay } from 'date-fns';
 
@@ -42,36 +44,51 @@ class CronService {
 
     async processDailyCollectionRules() {
         const now = startOfDay(new Date());
-        
-        // Buscar todas as parcelas "pendentes" ou "atrasadas" que não estão pagas
-        const activeInstallments = await Installment.find({ status: { $in: ['pending', 'overdue'] } })
+        const todayStart = new Date(now);
+        const tomorrowStart = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
+
+        // Buscar apenas parcelas de créditos efectivamente desembolsados (active / overdue)
+        const activeInstallments = await Installment.find({ status: { $in: ['pending', 'overdue', 'partially_paid'] } })
             .populate({ path: 'credit', populate: { path: 'client institution' } });
 
+        const overdueCreditsToUpdate = new Map();
+
         for (const inst of activeInstallments) {
-            if (!inst.credit || !inst.credit.client || !inst.credit.client.phone) continue;
+            if (!inst.credit || !['active', 'overdue', 'disbursed'].includes(inst.credit.status)) continue;
+            if (!inst.credit.client) continue;
 
             const client = inst.credit.client;
             const dueDate = startOfDay(new Date(inst.dueDate));
             const diffDays = differenceInDays(dueDate, now);
 
-            // Cálculo de Multas Automáticas (Agravamento diário de 100 MT)
-            let updated = false;
+            const simSettings = inst.credit?.institution?.settings?.creditSimulator || {};
+            const graceDays = Math.max(0, Number(simSettings.gracePeriodDays) || 0);
+
+            // Cálculo de Multas Automáticas respeitando período de carência (mesmo sem telefone registado)
             if (diffDays < 0) {
                 const daysPastDue = Math.abs(diffDays);
-                // Cobrança diária por atraso: 100 MT diário até à data de liquidação
-                const dailyPenalty = inst.credit?.institution?.settings?.creditSimulator?.dailyLateFee || 100;
-                const newLateFee = dailyPenalty * daysPastDue;
-                
-                if (inst.lateFee !== newLateFee || inst.status !== 'overdue') {
+                const billableDays = Math.max(0, daysPastDue - graceDays);
+                const dailyPenalty = Number(simSettings.dailyLateFee) || 100;
+                const newLateFee = Math.round(dailyPenalty * billableDays * 100) / 100;
+
+                if (inst.lateFee !== newLateFee || inst.status !== 'overdue' || inst.daysPastDue !== daysPastDue) {
                     inst.lateFee = newLateFee;
                     inst.status = 'overdue';
                     inst.daysPastDue = daysPastDue;
-                    await inst.save(); // A trigger pre-save do modelo vai recalcular o totalAmount
-                    updated = true;
+                    await inst.save();
                 }
+
+                const cid = inst.credit._id.toString();
+                const prev = overdueCreditsToUpdate.get(cid) || { maxDays: 0, totalLateFee: 0 };
+                overdueCreditsToUpdate.set(cid, {
+                    maxDays: Math.max(prev.maxDays, daysPastDue),
+                    totalLateFee: Math.round((prev.totalLateFee + newLateFee) * 100) / 100
+                });
             }
 
-            const amountLeft = (inst.totalAmount - (inst.paidAmount || 0)).toFixed(2);
+            if (!client.phone) continue;
+
+            const amountLeft = Math.max(0, (inst.totalAmount || 0) - (inst.paidAmount || 0)).toFixed(2);
             const templateData = {
                 name: client.name,
                 amount: `${amountLeft} MT`,
@@ -83,8 +100,7 @@ class CronService {
             let templateType = null;
             let priority = 'medium';
 
-            // Regras de Negócio baseadas nas configurações da Instituição
-            const notificationSettings = inst.credit.institution.settings?.notificationSettings || {
+            const notificationSettings = inst.credit.institution?.settings?.notificationSettings || {
                 remindersBeforeDue: [7, 3, 1],
                 remindOnDueDate: true,
                 remindAfterDue: true,
@@ -99,7 +115,6 @@ class CronService {
                 templateType = 'reminder_due';
                 priority = 'high';
             } else if (diffDays < 0 && notificationSettings.remindAfterDue) {
-                // Notificar em certos intervalos após atraso
                 if (diffDays === -1 || diffDays === -3 || diffDays === -7) {
                     templateType = 'overdue_notice';
                     priority = 'critical';
@@ -107,8 +122,34 @@ class CronService {
             }
 
             if (templateType) {
-                await this.dispatchMessage(inst.credit, client, templateType, templateData, priority, notificationSettings.channels);
+                // Deduplicação diária por crédito, tipo e parcela
+                const alreadyScheduled = await MessageSchedule.findOne({
+                    credit: inst.credit._id,
+                    type: templateType,
+                    'metadata.installmentId': String(inst._id),
+                    createdAt: { $gte: todayStart, $lt: tomorrowStart }
+                });
+                if (!alreadyScheduled) {
+                    await this.dispatchMessage(
+                        inst.credit,
+                        client,
+                        templateType,
+                        templateData,
+                        priority,
+                        notificationSettings.channels,
+                        { installmentId: String(inst._id), ruleDiffDays: diffDays }
+                    );
+                }
             }
+        }
+
+        // Actualizar estado/dias de atraso dos créditos afectos
+        for (const [creditId, stats] of overdueCreditsToUpdate.entries()) {
+            await Credit.findByIdAndUpdate(creditId, {
+                status: 'overdue',
+                overdueDays: stats.maxDays,
+                lateFee: stats.totalLateFee
+            }).catch(() => {});
         }
     }
 
@@ -136,7 +177,7 @@ class CronService {
         }
     }
 
-    async dispatchMessage(credit, client, templateType, data, priority, channels) {
+    async dispatchMessage(credit, client, templateType, data, priority, channels, metadata = {}) {
         // Encontra o template mais adequado para a instituição e o tipo
         let template = await CommunicationTemplate.findOne({ 
             institution: credit.institution._id, 
@@ -185,7 +226,8 @@ class CronService {
             message: messageContent,
             type: templateType,
             scheduledFor: new Date(),
-            priority: priority
+            priority: priority,
+            metadata
         });
     }
 }

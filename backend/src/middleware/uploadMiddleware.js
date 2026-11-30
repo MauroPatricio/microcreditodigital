@@ -21,16 +21,16 @@ const storage = multer.diskStorage({
     }
 });
 
-// Filtro para aceitar apenas formatos de imagem válidos
+// Filtro estrito para imagens seguras (sem SVG/HTML)
 const fileFilter = (req, file, cb) => {
-    const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/svg+xml', 'image/gif'];
-    const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif'];
-    const ext = path.extname(file.originalname).toLowerCase();
+    const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+    const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+    const ext = path.extname(file.originalname || '').toLowerCase();
 
-    if (allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('image/') || allowedExts.includes(ext)) {
+    if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
         cb(null, true);
     } else {
-        cb(new Error(`Formato de imagem inválido (${ext || file.mimetype}). Use formatos válidos: PNG, JPG, JPEG, WEBP ou SVG.`), false);
+        cb(new Error(`Formato de imagem inválido (${ext || file.mimetype}). Use formatos válidos: PNG, JPG, JPEG, WEBP ou GIF.`), false);
     }
 };
 

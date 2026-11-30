@@ -18,12 +18,17 @@ const seedSuperAdmin = async () => {
         await mongoose.connect(process.env.MONGODB_URI);
         console.log('Conexão ao MongoDB estabelecida com sucesso.');
 
-        const adminEmail = 'mauro.patricio1@gmail.com';
+        const adminEmail = process.env.SEED_SUPERADMIN_EMAIL || 'superadmin@nhiquela.co.mz';
+        const adminPassword = process.env.SEED_SUPERADMIN_PASSWORD;
+        if (!adminPassword || adminPassword.length < 8) {
+            throw new Error('Defina SEED_SUPERADMIN_PASSWORD (mínimo 8 caracteres) no ambiente antes de executar este script.');
+        }
+
         const adminData = {
-            name: 'Mauro Patrício',
+            name: 'Super Administrador',
             email: adminEmail,
-            phone: '+258 84 999 9999',
-            password: 'Patrick2019#',
+            phone: process.env.SEED_SUPERADMIN_PHONE || '+258 84 999 9999',
+            password: adminPassword,
             role: 'super_admin',
             identityDocument: '123456789X',
             dateOfBirth: new Date('1990-01-01')

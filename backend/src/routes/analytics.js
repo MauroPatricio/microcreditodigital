@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import Credit from '../models/Credit.js';
 import Payment from '../models/Payment.js';
 import User from '../models/User.js';
@@ -11,38 +12,44 @@ import { requireFeature } from '../middleware/rbac.js';
 const router = express.Router();
 router.use(protect, requireFeature('dashboard'));
 
+const toObjectId = (id) => (id && mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id);
+
 // @route   GET /api/analytics/dashboard
 // @desc    Métricas do dashboard
-// @access  Private (Manager/Owner)
-router.get('/dashboard', protect, authorize('manager', 'owner', 'super_admin'), async (req, res) => {
+// @access  Private (Manager/Owner/Admin/Financial/Auditor/SuperAdmin)
+router.get('/dashboard', protect, authorize('manager', 'owner', 'admin', 'financial', 'auditor', 'super_admin'), async (req, res) => {
     try {
-        const institutionId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const rawInstId = req.institutionId || req.user.institution?._id || req.user.institution;
+        const institutionId = toObjectId(rawInstId);
 
         // Total de clientes
         const totalClients = await User.countDocuments({ role: 'client', institution: institutionId });
         const verifiedClients = await User.countDocuments({ role: 'client', isVerified: true, institution: institutionId });
 
-        // Créditos ativos
-        const activeCredits = await Credit.find({ status: 'active', institution: institutionId });
-        const totalActiveAmount = activeCredits.reduce((sum, credit) => sum + credit.approvedAmount, 0);
+        // Créditos activos / desembolsados (incluindo em atraso na exposição activa)
+        const activeCredits = await Credit.find({ status: { $in: ['active', 'overdue', 'disbursed'] }, institution: institutionId });
+        const totalActiveAmount = activeCredits.reduce((sum, credit) => sum + (credit.approvedAmount || credit.amount || 0), 0);
 
         // Créditos em atraso
         const overdueInstallments = await Installment.find({
             status: 'overdue',
             institution: institutionId
-        }).populate('credit');
+        });
 
-        const overdueAmount = overdueInstallments.reduce((sum, inst) => sum + (inst.totalAmount - inst.paidAmount), 0);
+        const overdueAmount = overdueInstallments.reduce((sum, inst) => sum + Math.max(0, (inst.totalAmount || 0) - (inst.paidAmount || 0)), 0);
 
-        // Taxa de incumprimento (Non-Performing Loans - Créditos com atraso)
+        // Taxa de incumprimento (Créditos com parcelas vencidas / carteira desembolsada)
         const overdueCreditsIds = await Installment.distinct('credit', {
             status: { $ne: 'paid' },
             dueDate: { $lt: new Date() },
             institution: institutionId
         });
         const defaultedCredits = overdueCreditsIds.length;
-        const totalActiveCreditsCount = await Credit.countDocuments({ status: 'active', institution: institutionId });
-        const defaultRate = totalActiveCreditsCount > 0 ? (defaultedCredits / totalActiveCreditsCount) * 100 : 0;
+        const totalDisbursedCreditsCount = await Credit.countDocuments({
+            status: { $in: ['active', 'overdue', 'paid', 'defaulted', 'disbursed'] },
+            institution: institutionId
+        });
+        const defaultRate = totalDisbursedCreditsCount > 0 ? (defaultedCredits / totalDisbursedCreditsCount) * 100 : 0;
 
         // Receita total (juros recebidos) via CashTransaction
         const jurosTxs = await CashTransaction.find({ category: 'juros', institution: institutionId });
@@ -68,14 +75,14 @@ router.get('/dashboard', protect, authorize('manager', 'owner', 'super_admin'), 
         const paymentsThisMonth = await Payment.find({
             institution: institutionId,
             createdAt: { $gte: startOfMonth },
-            status: 'completed'
+            status: { $in: ['confirmed', 'completed'] }
         });
 
         const revenueThisMonth = paymentsThisMonth.reduce((sum, payment) => sum + payment.amount, 0);
 
         // Calcular PAR (Portfolio At Risk)
-        const totalActiveBalance = activeCredits.reduce((sum, credit) => sum + (credit.totalPayable - credit.totalPaid), 0);
-        const par = totalActiveBalance > 0 ? (overdueAmount / totalActiveBalance) * 100 : 0;
+        const totalActiveBalance = activeCredits.reduce((sum, credit) => sum + Math.max(0, (credit.totalPayable || credit.approvedAmount || 0) - (credit.totalPaid || 0)), 0);
+        const par = totalActiveBalance > 0 ? Math.min(100, (overdueAmount / totalActiveBalance) * 100) : 0;
 
         // Total recuperado (Global)
         const totalRecoveredRes = await Credit.aggregate([
@@ -253,7 +260,7 @@ router.get('/revenue', protect, authorize('manager', 'owner', 'super_admin'), as
 
         const payments = await Payment.find({
             ...(req.institutionId || req.user.institution?._id ? { institution: req.institutionId || req.user.institution._id } : {}),
-            status: 'completed',
+            status: { $in: ['confirmed', 'completed'] },
             createdAt: { $gte: monthsAgo }
         });
 
@@ -324,7 +331,7 @@ router.get('/global', protect, authorize('owner', 'super_admin'), async (req, re
             const activeValue = activeCredits.reduce((sum, c) => sum + c.approvedAmount, 0);
 
             // Receita
-            const payments = await Payment.find({ status: 'completed', institution: instId });
+            const payments = await Payment.find({ status: { $in: ['confirmed', 'completed'] }, institution: instId });
             const revenue = payments.reduce((sum, p) => sum + p.amount, 0);
 
             // Inadimplência

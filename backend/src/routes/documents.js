@@ -24,12 +24,18 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
             ]
         };
 
-        const instId = req.user.institution?._id || req.user.institution || req.user.activeInstitution;
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution || req.user.activeInstitution;
         if (instId && req.user.role !== 'super_admin') {
             query.institution = instId;
+        } else if (req.user.role !== 'super_admin') {
+            return res.status(403).json({ success: false, message: 'Instituição não identificada' });
         }
 
-        const documents = await Document.find(query).populate('client', 'name email phone identityDocument');
+        const documents = await Document.find(query)
+            .populate('client', 'name email phone identityDocument')
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
 
         res.json({ success: true, data: documents });
     } catch (error) {
@@ -48,6 +54,12 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
         const document = await Document.findById(req.params.id).populate('client');
         if (!document) {
             return res.status(404).json({ success: false, message: 'Documento não encontrado' });
+        }
+
+        const currentInstId = (req.institutionId || req.user.institution?._id || req.user.institution || '').toString();
+        const docInstId = (document.institution?._id || document.institution || document.client?.institution || '').toString();
+        if (req.user.role !== 'super_admin' && (!docInstId || docInstId !== currentInstId)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este documento' });
         }
 
         document.isVerified = isApproved;
@@ -94,6 +106,23 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
     }
 });
 
+// Helper para resolver e confinar ficheiros dentro de uploads/
+const resolveSafeUploadPath = (fileUrl) => {
+    if (!fileUrl || typeof fileUrl !== 'string') return null;
+    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    const cleaned = fileUrl.replace(/^\/+/, '');
+    const candidates = [
+        path.resolve(process.cwd(), cleaned),
+        path.resolve(fileUrl)
+    ];
+    for (const candidate of candidates) {
+        if ((candidate.startsWith(uploadsRoot + path.sep) || candidate === uploadsRoot) && fs.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return null;
+};
+
 // @route   GET /api/documents/:id/download
 // @desc    Download seguro de documento
 router.get('/:id/download', protect, async (req, res) => {
@@ -103,25 +132,24 @@ router.get('/:id/download', protect, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Documento não encontrado' });
         }
 
-        // Verificar permissão
-        const isStaff = ['owner', 'manager', 'agent', 'super_admin', 'admin', 'supervisor'].includes(req.user.role);
+        const currentInstId = (req.institutionId || req.user.institution?._id || req.user.institution || '').toString();
+        const docInstId = (document.institution?._id || document.institution || '').toString();
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isSameInstitution = Boolean(docInstId && currentInstId && docInstId === currentInstId);
+        const isStaff = ['owner', 'manager', 'agent', 'super_admin', 'admin', 'supervisor', 'analyst', 'representative', 'auditor'].includes(req.user.role);
         const isOwnerOfDoc = document.client && document.client.toString() === req.user._id.toString();
 
-        if (!isStaff && !isOwnerOfDoc) {
+        if (!isSuperAdmin && (!isSameInstitution || (!isStaff && !isOwnerOfDoc))) {
             return res.status(403).json({ success: false, message: 'Sem permissão para baixar este arquivo' });
         }
 
-        let filePath = path.resolve(document.fileUrl);
-        if (!fs.existsSync(filePath)) {
-            // Tentar relativo à raiz do projeto ou pasta uploads
-            filePath = path.resolve(process.cwd(), document.fileUrl);
-        }
-
-        if (!fs.existsSync(filePath)) {
+        const filePath = resolveSafeUploadPath(document.fileUrl);
+        if (!filePath) {
             return res.status(404).json({ success: false, message: 'Arquivo físico não encontrado no servidor' });
         }
 
-        res.download(filePath, document.fileName || 'documento');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.download(filePath, path.basename(document.fileName || 'documento'));
     } catch (error) {
         console.error('Erro ao baixar documento:', error);
         res.status(500).json({ success: false, message: error.message });
@@ -137,23 +165,23 @@ router.get('/:id/view', protect, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Documento não encontrado' });
         }
 
-        // Verificar permissão
-        const isStaff = ['owner', 'manager', 'agent', 'super_admin', 'admin', 'supervisor'].includes(req.user.role);
+        const currentInstId = (req.institutionId || req.user.institution?._id || req.user.institution || '').toString();
+        const docInstId = (document.institution?._id || document.institution || '').toString();
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isSameInstitution = Boolean(docInstId && currentInstId && docInstId === currentInstId);
+        const isStaff = ['owner', 'manager', 'agent', 'super_admin', 'admin', 'supervisor', 'analyst', 'representative', 'auditor'].includes(req.user.role);
         const isOwnerOfDoc = document.client && document.client.toString() === req.user._id.toString();
 
-        if (!isStaff && !isOwnerOfDoc) {
+        if (!isSuperAdmin && (!isSameInstitution || (!isStaff && !isOwnerOfDoc))) {
             return res.status(403).json({ success: false, message: 'Sem permissão para visualizar este arquivo' });
         }
 
-        let filePath = path.resolve(document.fileUrl);
-        if (!fs.existsSync(filePath)) {
-            filePath = path.resolve(process.cwd(), document.fileUrl);
-        }
-
-        if (!fs.existsSync(filePath)) {
+        const filePath = resolveSafeUploadPath(document.fileUrl);
+        if (!filePath) {
             return res.status(404).json({ success: false, message: 'Arquivo físico não encontrado no servidor' });
         }
 
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.sendFile(filePath);
     } catch (error) {
         console.error('Erro ao visualizar documento:', error);

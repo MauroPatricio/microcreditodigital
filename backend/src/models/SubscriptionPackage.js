@@ -111,7 +111,7 @@ export const seedDefaultPackages = async () => {
     {
       name: 'Premium',
       slug: 'premium',
-      description: 'Suite completa até 5 utilizadores com App Mobile, WhatsApp automático e Multi-Instituição.',
+      description: 'Suite completa até 5 utilizadores com Retenção na Fonte (e-SISTAFE), App Mobile, WhatsApp automático e Multi-Instituição.',
       price: 5000,
       currency: 'MT',
       durationDays: 30,

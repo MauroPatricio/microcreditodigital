@@ -1,0 +1,381 @@
+import { jest } from '@jest/globals';
+
+process.env.JWT_SECRET = 'test_secret_esistafe_987';
+process.env.JWT_REFRESH_SECRET = 'test_refresh_esistafe_987';
+
+const { default: express } = await import('express');
+const { default: request } = await import('supertest');
+const { default: jwt } = await import('jsonwebtoken');
+
+const { default: User } = await import('../src/models/User.js');
+const { default: Institution } = await import('../src/models/Institution.js');
+const { default: SubscriptionPackage } = await import('../src/models/SubscriptionPackage.js');
+const { default: Credit } = await import('../src/models/Credit.js');
+const { default: Installment } = await import('../src/models/Installment.js');
+const { default: Payment } = await import('../src/models/Payment.js');
+const { default: AuditLog } = await import('../src/models/AuditLog.js');
+const { default: DiscountFixationRequest } = await import('../src/models/DiscountFixationRequest.js');
+const { default: PayrollDeductionAccomplished } = await import('../src/models/PayrollDeductionAccomplished.js');
+const { default: cashflowService } = await import('../src/services/cashflowService.js');
+const { DEFAULT_FEATURES_BY_LEGACY_PLAN, ALL_FEATURE_CODES } = await import('../src/config/packageFeatures.js');
+const { default: esistafeRoutes } = await import('../src/routes/esistafe.js');
+
+const wrapQuery = (value) => {
+  const q = {
+    select: () => q,
+    populate: () => q,
+    sort: () => q,
+    skip: () => q,
+    limit: () => q,
+    lean: async () => value,
+    then: (resolve, reject) => Promise.resolve(value).then(resolve, reject),
+  };
+  return q;
+};
+
+describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => {
+  let trialInst;
+  let premiumInst;
+  let trialOwner;
+  let premiumOwner;
+  let clientUser;
+  let creditDoc;
+  let installmentDoc;
+  let fixationsStore;
+  let accomplishedStore;
+  let paymentsStore;
+  let registerTxSpy;
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/esistafe', esistafeRoutes);
+
+  const makeToken = (u) => jwt.sign({ id: u._id, tv: u.tokenVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+
+    const futureDate = new Date(Date.now() + 20 * 86400000);
+    trialInst = {
+      _id: 'inst_trial_1',
+      name: 'Instituição Trial',
+      nuit: '400000001',
+      subscription: {
+        plan: 'trial',
+        packageName: 'Período Experimental (7 Dias)',
+        status: 'active',
+        expiresAt: futureDate,
+        enabledFeatures: DEFAULT_FEATURES_BY_LEGACY_PLAN.trial,
+      },
+      settings: { esistafeConfig: { mode: 'sandbox', deductionCode: '527', referencePrefix: 'MCR' } },
+      save: async function () { return this; },
+    };
+
+    premiumInst = {
+      _id: 'inst_prem_1',
+      name: 'Instituição Premium',
+      nuit: '400000002',
+      subscription: {
+        plan: 'premium',
+        packageName: 'Premium',
+        status: 'active',
+        expiresAt: futureDate,
+        enabledFeatures: DEFAULT_FEATURES_BY_LEGACY_PLAN.premium,
+      },
+      settings: { esistafeConfig: { mode: 'sandbox', deductionCode: '527', referencePrefix: 'MCR', authKey: '' } },
+      save: async function () { return this; },
+    };
+
+    trialOwner = {
+      _id: 'usr_trial_owner',
+      name: 'Trial Owner',
+      role: 'owner',
+      tokenVersion: 0,
+      isBlocked: false,
+      institution: trialInst,
+      activeInstitution: trialInst,
+      effectivePermissions: ['*'],
+    };
+
+    premiumOwner = {
+      _id: 'usr_prem_owner',
+      name: 'Premium Owner',
+      role: 'owner',
+      tokenVersion: 0,
+      isBlocked: false,
+      institution: premiumInst,
+      activeInstitution: premiumInst,
+      effectivePermissions: ['*'],
+    };
+
+    clientUser = {
+      _id: 'usr_client_fae',
+      name: 'Funcionário Público FAE',
+      role: 'client',
+      nuit: '112233445',
+      publicEmployee: { isPublicEmployee: true, nuit: '112233445', organicCode: '27A001141' },
+    };
+
+    creditDoc = {
+      _id: 'cred_fae_1',
+      loanNumber: 'CR-2026-001',
+      institution: 'inst_prem_1',
+      client: clientUser,
+      amount: 12000,
+      approvedAmount: 12000,
+      totalPayable: 14400,
+      totalPaid: 0,
+      remainingBalance: 14400,
+      installmentAmount: 2400,
+      term: 6,
+      periodicity: 'monthly',
+      status: 'active',
+      repaymentChannel: 'standard',
+      discountFixationRequested: false,
+      save: async function () { return this; },
+    };
+
+    installmentDoc = {
+      _id: 'instm_1',
+      credit: 'cred_fae_1',
+      institution: 'inst_prem_1',
+      installmentNumber: 1,
+      amount: 2400,
+      lateFee: 0,
+      paidAmount: 0,
+      status: 'pending',
+      payments: [],
+      save: async function () { return this; },
+    };
+
+    fixationsStore = [];
+    accomplishedStore = [];
+    paymentsStore = [];
+
+    jest.spyOn(User, 'findById').mockImplementation((id) => {
+      const u = id === 'usr_trial_owner' ? trialOwner : (id === 'usr_prem_owner' ? premiumOwner : clientUser);
+      return wrapQuery(u);
+    });
+    jest.spyOn(User, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+
+    jest.spyOn(Institution, 'findById').mockImplementation((id) => {
+      const inst = String(id) === 'inst_trial_1' ? trialInst : premiumInst;
+      return wrapQuery(inst);
+    });
+    jest.spyOn(SubscriptionPackage, 'findById').mockImplementation(() => wrapQuery(null));
+    jest.spyOn(SubscriptionPackage, 'findOne').mockImplementation(() => wrapQuery(null));
+    jest.spyOn(AuditLog, 'create').mockResolvedValue({});
+
+    jest.spyOn(Credit, 'findOne').mockImplementation((q) => {
+      if (String(q?._id) === 'cred_fae_1' && String(q?.institution) === 'inst_prem_1') {
+        return wrapQuery(creditDoc);
+      }
+      return wrapQuery(null);
+    });
+    jest.spyOn(Installment, 'find').mockImplementation(() => wrapQuery([installmentDoc]));
+    jest.spyOn(Installment, 'countDocuments').mockResolvedValue(0);
+
+    jest.spyOn(DiscountFixationRequest, 'find').mockImplementation((filter = {}) => {
+      const matched = fixationsStore.filter((f) => {
+        if (filter.institution && f.institution !== filter.institution) return false;
+        if (filter.fixationStatus === null && f.fixationStatus !== null) return false;
+        if (filter.employeeNuit && f.employeeNuit !== filter.employeeNuit) return false;
+        return true;
+      });
+      return wrapQuery(matched);
+    });
+    jest.spyOn(DiscountFixationRequest, 'countDocuments').mockImplementation(async () => fixationsStore.length);
+    jest.spyOn(DiscountFixationRequest, 'findOne').mockImplementation((q = {}) => {
+      const found = fixationsStore.slice().reverse().find((f) => {
+        if (q._id && f._id !== q._id) return false;
+        if (q.institution && f.institution !== q.institution) return false;
+        if (q.bankReference && f.bankReference !== q.bankReference) return false;
+        return true;
+      }) || null;
+      return wrapQuery(found);
+    });
+    jest.spyOn(DiscountFixationRequest, 'create').mockImplementation(async (data) => {
+      const doc = {
+        ...data,
+        _id: `fix_${fixationsStore.length + 1}`,
+        createdAt: new Date(),
+        save: async function () { return this; },
+      };
+      fixationsStore.push(doc);
+      return doc;
+    });
+
+    jest.spyOn(Payment, 'create').mockImplementation(async (data) => {
+      const p = { ...data, _id: `pay_esf_${paymentsStore.length + 1}` };
+      paymentsStore.push(p);
+      return p;
+    });
+
+    jest.spyOn(PayrollDeductionAccomplished, 'findOne').mockImplementation((q = {}) => {
+      const found = accomplishedStore.find((a) =>
+        a.institution === q.institution &&
+        a.bankReference === q.bankReference &&
+        a.referenceYear === q.referenceYear &&
+        a.referenceMonth === q.referenceMonth
+      ) || null;
+      return wrapQuery(found);
+    });
+    jest.spyOn(PayrollDeductionAccomplished, 'find').mockImplementation(() => wrapQuery(accomplishedStore));
+    jest.spyOn(PayrollDeductionAccomplished, 'create').mockImplementation(async (data) => {
+      const doc = { ...data, _id: `acc_${accomplishedStore.length + 1}` };
+      accomplishedStore.push(doc);
+      return doc;
+    });
+
+    registerTxSpy = jest.spyOn(cashflowService, 'registerTransaction').mockResolvedValue({ _id: 'tx_esf_1' });
+  });
+
+  test('1. Funcionalidade esclusiva Premium: trial e standard não têm access_retention e recebem 403', async () => {
+    expect(ALL_FEATURE_CODES).toContain('esistafe_retention');
+    expect(DEFAULT_FEATURES_BY_LEGACY_PLAN.trial).not.toContain('esistafe_retention');
+    expect(DEFAULT_FEATURES_BY_LEGACY_PLAN.standard).not.toContain('esistafe_retention');
+    expect(DEFAULT_FEATURES_BY_LEGACY_PLAN.premium).toContain('esistafe_retention');
+
+    const res = await request(app)
+      .get('/api/esistafe/fixations')
+      .set('Authorization', `Bearer ${makeToken(trialOwner)}`);
+
+    expect(res.status).toBe(403);
+    expect(res.body.featureBlocked).toBe(true);
+    expect(res.body.requiredFeature).toBe('esistafe_retention');
+  });
+
+  test('2. Configuração mascarada + Fluxo completo C -> Sync(100) -> U -> D -> Export CSV -> Reconciliação', async () => {
+    const token = makeToken(premiumOwner);
+
+    // Configurar e-SISTAFE com authKey e confirmar mascaramento no GET
+    const putCfg = await request(app)
+      .put('/api/esistafe/config')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ mode: 'sandbox', deductionCode: '527', referencePrefix: 'NHQ', authKey: 'c2VjcmV0X2tleQ==' });
+    expect(putCfg.status).toBe(200);
+    expect(putCfg.body.data.hasAuthKey).toBe(true);
+    expect(putCfg.body.data.authKey).toBeUndefined();
+
+    const getCfg = await request(app)
+      .get('/api/esistafe/config')
+      .set('Authorization', `Bearer ${token}`);
+    expect(getCfg.status).toBe(200);
+    expect(getCfg.body.data.referencePrefix).toBe('NHQ');
+    expect(getCfg.body.data.authKey).toBeUndefined();
+
+    // Criar Fixação (C) associada ao crédito
+    const createFix = await request(app)
+      .post('/api/esistafe/fixations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        creditId: 'cred_fae_1',
+        employeeNuit: '112233445',
+        organicCode: '27A001141',
+        discountValue: 2400,
+        startDate: '2026-12',
+        endDate: '2027-05',
+      });
+    expect(createFix.status).toBe(201);
+    const created = createFix.body.data;
+    expect(created.operatingType).toBe('C');
+    expect(created.bankReference).toMatch(/^NHQ112233445CR\d{2}001$/);
+    expect(created.deductionCode).toBe('527');
+    expect(creditDoc.repaymentChannel).toBe('esistafe_payroll');
+    expect(creditDoc.discountFixationRequested).toBe(true);
+
+    // Sincronizar API Gateway (Sandbox promove pendentes a '100')
+    const syncRes = await request(app)
+      .post('/api/esistafe/fixations/sync')
+      .set('Authorization', `Bearer ${token}`);
+    expect(syncRes.status).toBe(200);
+    expect(syncRes.body.data.updatedCount).toBe(1);
+    expect(fixationsStore[0].fixationStatus).toBe('100');
+
+    // Alterar (U)
+    const updRes = await request(app)
+      .put(`/api/esistafe/fixations/${created._id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ discountValue: 2600 });
+    expect(updRes.status).toBe(200);
+    expect(updRes.body.data.operatingType).toBe('U');
+    expect(updRes.body.data.discountValue).toBe(2600);
+
+    // Exportar CSV Oficial PEDIDORT527...
+    const csvRes = await request(app)
+      .get('/api/esistafe/fixations/export-csv')
+      .set('Authorization', `Bearer ${token}`);
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.text).toContain('"527",');
+    expect(csvRes.text).toContain('NUIT,ORGANICO,REFERENCIA,VALOR,DATA_INICIO,DATA_FIM,OPERACAO,ESTADO,MOTIVO');
+    expect(csvRes.text).toContain(created.bankReference);
+
+    // Reconciliar Realizado Mensal + proteção anti-duplicação
+    const recRes = await request(app)
+      .post('/api/esistafe/accomplished/reconcile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        bankReference: created.bankReference,
+        employeeNuit: '112233445',
+        amount: 2400,
+        referenceMonth: 12,
+        referenceYear: 2026,
+      });
+    expect(recRes.status).toBe(201);
+    expect(recRes.body.data.matchedCount).toBe(1);
+    expect(installmentDoc.status).toBe('paid');
+    expect(creditDoc.totalPaid).toBe(2400);
+    expect(creditDoc.remainingBalance).toBe(12000);
+    expect(registerTxSpy).toHaveBeenCalledTimes(1);
+
+    const dupRec = await request(app)
+      .post('/api/esistafe/accomplished/reconcile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        bankReference: created.bankReference,
+        amount: 2400,
+        referenceMonth: 12,
+        referenceYear: 2026,
+      });
+    expect(dupRec.status).toBe(201);
+    expect(dupRec.body.data.duplicateCount).toBe(1);
+
+    // Cancelar (D)
+    const cancelRes = await request(app)
+      .post(`/api/esistafe/fixations/${created._id}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ remarks: 'Liquidação antecipada' });
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.data.operatingType).toBe('D');
+  });
+
+  test('3. Fluxo de erro [SIMULATE_ERROR] e reprocessamento de fixação', async () => {
+    const token = makeToken(premiumOwner);
+
+    const errFix = await request(app)
+      .post('/api/esistafe/fixations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        employeeNuit: '998877665',
+        organicCode: '27A001141',
+        discountValue: 1500,
+        startDate: '2026-12',
+        endDate: '2027-06',
+        remarks: 'Teste [SIMULATE_ERROR]',
+      });
+    expect(errFix.status).toBe(201);
+
+    await request(app)
+      .post('/api/esistafe/fixations/sync')
+      .set('Authorization', `Bearer ${token}`);
+    expect(fixationsStore[0].fixationStatus).toBe('402');
+
+    const repRes = await request(app)
+      .post(`/api/esistafe/fixations/${errFix.body.data._id}/reprocess`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({});
+    expect(repRes.status).toBe(201);
+    expect(fixationsStore[0].reprocessed).toBe(true);
+    expect(repRes.body.data.parentRequest).toBe(errFix.body.data._id);
+  });
+});

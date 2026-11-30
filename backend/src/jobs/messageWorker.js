@@ -17,7 +17,7 @@ const messageQueueJob = cron.schedule('* * * * *', async () => {
     } catch (error) {
         console.error('❌ Erro no processamento da fila:', error.message);
     }
-});
+}, { scheduled: false });
 
 /**
  * Job to generate automated reminders
@@ -97,6 +97,6 @@ const automatedRemindersJob = cron.schedule('0 9 * * *', async () => {
     } catch (error) {
         console.error('❌ Erro na geração de lembretes:', error.message);
     }
-});
+}, { scheduled: false });
 
 export { messageQueueJob, automatedRemindersJob };
