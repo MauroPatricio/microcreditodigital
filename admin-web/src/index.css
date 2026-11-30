@@ -247,6 +247,37 @@ button {
   color: #7f1d1d;
 }
 
+.btn-icon-premium {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-icon-premium:hover {
+  background: var(--primary-glow);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.btn-icon-premium.danger {
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--danger);
+  border-color: rgba(244, 63, 94, 0.28);
+}
+
+.btn-icon-premium.danger:hover {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: var(--danger);
+}
+
 /* ===== INPUTS & SELECTS ===== */
 label {
   display: block;

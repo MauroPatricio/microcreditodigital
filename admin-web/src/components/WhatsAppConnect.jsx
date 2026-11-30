@@ -98,25 +98,25 @@ const WhatsAppConnect = () => {
 
     const getStatusBadge = () => {
         if (isConnected) {
-            return { text: 'CONECTADO', bg: 'rgba(16, 185, 129, 0.2)', color: '#10b981' };
+            return { text: 'CONECTADO', bg: 'rgba(16, 185, 129, 0.14)', color: 'var(--success)', border: 'rgba(16, 185, 129, 0.3)' };
         }
         if (status === 'QR_READY' || qrCode) {
-            return { text: 'AGUARDANDO SCAN', bg: 'rgba(234, 179, 8, 0.2)', color: '#eab308' };
+            return { text: 'AGUARDANDO SCAN', bg: 'rgba(245, 158, 11, 0.14)', color: 'var(--warning)', border: 'rgba(245, 158, 11, 0.3)' };
         }
         if (status === 'INITIALIZING') {
-            return { text: 'INICIALIZANDO...', bg: 'rgba(59, 130, 246, 0.2)', color: '#3b82f6' };
+            return { text: 'INICIALIZANDO...', bg: 'var(--primary-glow)', color: 'var(--primary)', border: 'var(--border-color)' };
         }
-        return { text: 'DESCONECTADO', bg: 'rgba(239, 68, 68, 0.2)', color: '#ef4444' };
+        return { text: 'DESCONECTADO', bg: 'rgba(244, 63, 94, 0.14)', color: 'var(--danger)', border: 'rgba(244, 63, 94, 0.3)' };
     };
 
     const badge = getStatusBadge();
 
     return (
-        <div className="card glass" style={{ padding: '2rem', borderRadius: '24px', border: '1px solid var(--border-light)' }}>
+        <div className="card glass" style={{ padding: '2rem', borderRadius: '24px', background: 'var(--bg-card)', border: '1px solid var(--border-light)', boxShadow: 'var(--shadow-sm)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
                 <div>
-                    <h3 style={{ fontSize: '1.3rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text-main)' }}>
-                        <FiSmartphone style={{ color: isConnected ? '#10b981' : 'var(--accent)' }} size={24} />
+                    <h3 style={{ fontSize: '1.3rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text-heading)' }}>
+                        <FiSmartphone style={{ color: isConnected ? 'var(--success)' : 'var(--primary)' }} size={24} />
                         Conexão WhatsApp Web (QR Code)
                     </h3>
                     <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
@@ -130,6 +130,7 @@ const WhatsAppConnect = () => {
                     borderRadius: '20px',
                     background: badge.bg,
                     color: badge.color,
+                    border: `1px solid ${badge.border}`,
                     letterSpacing: '0.5px'
                 }}>
                     {badge.text}
@@ -138,7 +139,7 @@ const WhatsAppConnect = () => {
 
             {loading ? (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '4rem' }}>
-                    <div className="spinner" style={{ width: '40px', height: '40px', border: '3px solid var(--accent)', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
+                    <div className="spinner" style={{ width: '40px', height: '40px', border: '3px solid var(--primary)', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
                     <p style={{ marginTop: '1rem', color: 'var(--text-muted)' }}>Verificando status do serviço...</p>
                 </div>
             ) : isConnected ? (
@@ -149,14 +150,14 @@ const WhatsAppConnect = () => {
                         gap: '2rem',
                         alignItems: 'center'
                     }}>
-                        <div style={{ textAlign: 'center', padding: '2rem', background: 'rgba(16, 185, 129, 0.05)', borderRadius: '24px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
+                        <div style={{ textAlign: 'center', padding: '2rem', background: 'rgba(16, 185, 129, 0.08)', borderRadius: '24px', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
                             <div style={{
-                                width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.15)',
+                                width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.16)',
                                 display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem'
                             }}>
-                                <FiCheckCircle size={40} color="#10b981" />
+                                <FiCheckCircle size={40} color="var(--success)" />
                             </div>
-                            <h4 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-main)' }}>WhatsApp Conectado</h4>
+                            <h4 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-heading)' }}>WhatsApp Conectado</h4>
                             <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: '1.6' }}>
                                 O dispositivo está emparelhado com sucesso. O sistema enviará notificações de cobrança e alertas automaticamente.
                             </p>
@@ -164,8 +165,8 @@ const WhatsAppConnect = () => {
 
                         {/* Form de Mensagem de Teste */}
                         <div style={{ padding: '1.5rem', background: 'var(--bg-main)', borderRadius: '20px', border: '1px solid var(--border-light)' }}>
-                            <h4 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-main)' }}>
-                                <FiSend color="var(--accent)" /> Enviar Mensagem de Teste
+                            <h4 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-heading)' }}>
+                                <FiSend color="var(--primary)" /> Enviar Mensagem de Teste
                             </h4>
                             <form onSubmit={handleSendTest} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                 <div>
@@ -233,8 +234,9 @@ const WhatsAppConnect = () => {
                                         borderRadius: '10px',
                                         fontSize: '0.85rem',
                                         fontWeight: 600,
-                                        background: testResult.success ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                                        color: testResult.success ? '#10b981' : '#ef4444'
+                                        background: testResult.success ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                                        color: testResult.success ? 'var(--success)' : 'var(--danger)',
+                                        border: `1px solid ${testResult.success ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`
                                     }}>
                                         {testResult.message}
                                     </div>
@@ -258,20 +260,20 @@ const WhatsAppConnect = () => {
                                     background: '#ffffff',
                                     padding: '1.25rem',
                                     borderRadius: '24px',
-                                    boxShadow: '0 20px 40px rgba(0,0,0,0.5)',
+                                    boxShadow: 'var(--shadow-lg)',
                                     display: 'inline-block',
                                     marginBottom: '1rem',
-                                    border: '4px solid var(--accent)'
+                                    border: '3px solid var(--primary)'
                                 }}>
                                     <img src={qrCode} alt="WhatsApp QR Code" style={{ width: '220px', height: '220px', display: 'block' }} />
                                 </div>
-                                <p style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-main)' }}>Escaneie para Conectar</p>
+                                <p style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-heading)' }}>Escaneie para Conectar</p>
                                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>O código atualiza automaticamente</p>
                             </div>
                         ) : (
                             <div style={{ textAlign: 'center', padding: '3rem 1.5rem', background: 'var(--bg-main)', borderRadius: '24px', width: '100%', border: '1px solid var(--border-light)' }}>
-                                <FiAlertCircle size={48} style={{ color: 'var(--warning)', marginBottom: '1rem', opacity: 0.8 }} />
-                                <h4 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '0.5rem' }}>Aguardando QR Code</h4>
+                                <FiAlertCircle size={48} style={{ color: 'var(--warning)', marginBottom: '1rem', opacity: 0.9 }} />
+                                <h4 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-heading)' }}>Aguardando QR Code</h4>
                                 <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', maxWidth: '300px', margin: '0 auto' }}>
                                     O serviço de WhatsApp está a ser inicializado no servidor. O QR Code aparecerá em poucos segundos.
                                 </p>
@@ -281,16 +283,16 @@ const WhatsAppConnect = () => {
 
                     {/* Instruções de Scan */}
                     <div style={{ background: 'var(--bg-main)', padding: '2rem', borderRadius: '24px', border: '1px solid var(--border-light)' }}>
-                        <h4 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-main)' }}>
-                            <FiHelpCircle color="var(--accent)" size={20} />
+                        <h4 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-heading)' }}>
+                            <FiHelpCircle color="var(--primary)" size={20} />
                             Como conectar o WhatsApp:
                         </h4>
                         <ol style={{ paddingLeft: '1.25rem', margin: 0, display: 'flex', flexDirection: 'column', gap: '1rem', color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: '1.5' }}>
-                            <li>Abra a aplicação do <strong>WhatsApp</strong> no seu telemóvel.</li>
-                            <li>Toque em <strong>Menu (⋮)</strong> no Android ou em <strong>Definições (⚙️)</strong> no iPhone.</li>
-                            <li>Selecione a opção <strong>Dispositivos Conectados</strong>.</li>
-                            <li>Toque em <strong>Conectar um Dispositivo</strong>.</li>
-                            <li>Aponte a câmara do seu telemóvel para este ecrã e digitalize o <strong>QR Code</strong>.</li>
+                            <li>Abra a aplicação do <strong style={{ color: 'var(--text-main)' }}>WhatsApp</strong> no seu telemóvel.</li>
+                            <li>Toque em <strong style={{ color: 'var(--text-main)' }}>Menu (⋮)</strong> no Android ou em <strong style={{ color: 'var(--text-main)' }}>Definições (⚙️)</strong> no iPhone.</li>
+                            <li>Selecione a opção <strong style={{ color: 'var(--text-main)' }}>Dispositivos Conectados</strong>.</li>
+                            <li>Toque em <strong style={{ color: 'var(--text-main)' }}>Conectar um Dispositivo</strong>.</li>
+                            <li>Aponte a câmara do seu telemóvel para este ecrã e digitalize o <strong style={{ color: 'var(--text-main)' }}>QR Code</strong>.</li>
                         </ol>
                     </div>
                 </div>
@@ -298,7 +300,7 @@ const WhatsAppConnect = () => {
 
             <div style={{ marginTop: '2.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
                 <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Provider: <strong>whatsapp-web.js (Puppeteer)</strong>
+                    Provider: <strong style={{ color: 'var(--text-main)' }}>whatsapp-web.js (Puppeteer)</strong>
                 </span>
                 <div style={{ display: 'flex', gap: '0.75rem' }}>
                     <button
@@ -325,9 +327,9 @@ const WhatsAppConnect = () => {
                             fontSize: '0.85rem',
                             padding: '0.65rem 1.25rem',
                             borderRadius: '12px',
-                            background: 'rgba(239, 68, 68, 0.15)',
-                            color: '#ef4444',
-                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            background: 'rgba(244, 63, 94, 0.12)',
+                            color: 'var(--danger)',
+                            border: '1px solid rgba(244, 63, 94, 0.28)',
                             fontWeight: 700,
                             display: 'flex',
                             alignItems: 'center',
