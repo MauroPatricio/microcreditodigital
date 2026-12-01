@@ -107,11 +107,10 @@ const authLimiter = rateLimit({
     message: { success: false, message: 'Demasiadas tentativas de autenticação, tente novamente mais tarde.' }
 });
 
-app.use(globalLimiter);
-
-// Middleware
+// Middleware (CORS antes do rate limiter para preservar headers em 429 e evitar bloqueio de preflights)
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
+app.use(globalLimiter);
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
