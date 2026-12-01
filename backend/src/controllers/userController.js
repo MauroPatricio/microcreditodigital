@@ -407,3 +407,59 @@ export const deleteUsersBatch = async (req, res) => {
         });
     }
 };
+
+// @desc    Resetar password de um utilizador para a senha padrão ('password123')
+// @route   POST /api/users/:id/reset-password
+// @access  Private (Admin/Owner/SuperAdmin)
+export const resetUserPassword = async (req, res) => {
+    const DEFAULT_RESET_PASSWORD = 'password123';
+    try {
+        const user = await User.findById(req.params.id).select('+password');
+
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'Utilizador não encontrado' });
+        }
+
+        const userInstId = user.institution?._id || user.institution;
+        if (req.user.role !== 'super_admin' && String(userInstId) !== String(req.institutionId)) {
+            return res.status(403).json({ success: false, message: 'Sem permissão' });
+        }
+
+        if (user._id.toString() === req.user._id.toString()) {
+            return res.status(400).json({ success: false, message: 'Não pode resetar a sua própria password por esta ação.' });
+        }
+
+        if (req.user.role !== 'super_admin' && user.role === 'super_admin') {
+            return res.status(403).json({ success: false, message: 'Sem permissão para resetar a password deste utilizador' });
+        }
+
+        if (req.user.role === 'admin' && user.role === 'owner') {
+            return res.status(403).json({ success: false, message: 'Sem permissão para resetar a password do proprietário' });
+        }
+
+        user.password = DEFAULT_RESET_PASSWORD;
+        user.mustChangePassword = true;
+        user.tokenVersion = (user.tokenVersion || 0) + 1;
+        user.resetPasswordToken = null;
+        user.resetPasswordExpires = null;
+        await user.save();
+
+        res.json({
+            success: true,
+            message: `Password de "${user.name}" redefinida com sucesso para "${DEFAULT_RESET_PASSWORD}". No próximo acesso será solicitada a alteração da senha.`,
+            defaultPassword: DEFAULT_RESET_PASSWORD,
+            user: {
+                _id: user._id,
+                name: user.name,
+                email: user.email,
+                mustChangePassword: true
+            }
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao resetar password do utilizador',
+            error: error.message
+        });
+    }
+};

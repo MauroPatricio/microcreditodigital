@@ -30,10 +30,12 @@ const GlobalDashboard = () => {
         </Layout>
     );
 
-    const data = stats?.institutions.map(inst => ({
-        name: inst.name,
-        value: inst.value || 0
-    })) || [];
+    const data = (stats?.institutions || [])
+        .filter(inst => inst.isActive !== false && (!inst.status || inst.status === 'Ativa'))
+        .map(inst => ({
+            name: inst.name,
+            value: inst.value || 0
+        }));
 
     const COLORS = ['#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#a78bfa'];
 
@@ -136,62 +138,68 @@ const GlobalDashboard = () => {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3rem' }}>
                             <div>
                                 <h3 style={{ fontSize: '1.5rem', fontWeight: 900, letterSpacing: '-0.5px' }}>Performance por Instituição</h3>
-                                <p style={{ color: 'var(--text-muted)' }}>Métricas de adesão e volume financeiro comparado.</p>
+                                <p style={{ color: 'var(--text-muted)' }}>Métricas de adesão e volume financeiro comparado (apenas microcréditos ativos).</p>
                             </div>
                         </div>
 
                         <div style={{ height: '350px', width: '100%', minWidth: 0 }}>
-                            <ResponsiveContainer width="100%" height={350} minWidth={0}>
-                                <BarChart data={data} margin={{ top: 28, right: 30, left: 10, bottom: 20 }}>
-                                    <defs>
-                                        <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="5%" stopColor="var(--blue-highlight)" stopOpacity={0.9} />
-                                            <stop offset="95%" stopColor="var(--blue-highlight)" stopOpacity={0.3} />
-                                        </linearGradient>
-                                    </defs>
-                                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.16)" />
-                                    <XAxis
-                                        dataKey="name"
-                                        axisLine={false}
-                                        tickLine={false}
-                                        tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
-                                        dy={10}
-                                    />
-                                    <YAxis
-                                        width={72}
-                                        axisLine={false}
-                                        tickLine={false}
-                                        tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
-                                        tickFormatter={(v) => Number(v).toLocaleString('pt-MZ')}
-                                    />
-                                    <Tooltip
-                                        cursor={{ fill: 'rgba(56, 189, 248, 0.08)' }}
-                                        content={({ active, payload }) => {
-                                            if (active && payload && payload.length) {
-                                                return (
-                                                    <div style={{
-                                                        background: 'var(--bg-card-solid)',
-                                                        border: '1px solid var(--blue-highlight)',
-                                                        padding: '0.9rem 1.1rem',
-                                                        borderRadius: '12px',
-                                                        boxShadow: '0 12px 24px rgba(0, 0, 0, 0.45)'
-                                                    }}>
-                                                        <p style={{ color: 'var(--text-heading)', fontSize: '0.92rem', fontWeight: 800, margin: '0 0 0.25rem' }}>{payload[0].payload.name}</p>
-                                                        <p style={{ color: 'var(--blue-highlight)', fontSize: '1.08rem', fontWeight: 900, margin: 0 }}>Volume: {formatMT(payload[0].value)}</p>
-                                                    </div>
-                                                );
-                                            }
-                                            return null;
-                                        }}
-                                    />
-                                    <Bar dataKey="value" radius={[12, 12, 0, 0]} barSize={40}>
-                                        {data.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} opacity={0.95} />
-                                        ))}
-                                        <LabelList dataKey="value" position="top" formatter={(v) => formatMT(v)} style={{ fill: 'var(--text-heading)', fontSize: '12px', fontWeight: 700 }} />
-                                    </Bar>
-                                </BarChart>
-                            </ResponsiveContainer>
+                            {data.length > 0 ? (
+                                <ResponsiveContainer width="100%" height={350} minWidth={0}>
+                                    <BarChart data={data} margin={{ top: 28, right: 30, left: 10, bottom: 20 }}>
+                                        <defs>
+                                            <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%" stopColor="var(--blue-highlight)" stopOpacity={0.9} />
+                                                <stop offset="95%" stopColor="var(--blue-highlight)" stopOpacity={0.3} />
+                                            </linearGradient>
+                                        </defs>
+                                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.16)" />
+                                        <XAxis
+                                            dataKey="name"
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
+                                            dy={10}
+                                        />
+                                        <YAxis
+                                            width={72}
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tick={{ fill: 'var(--text-main)', fontSize: 13, fontWeight: 600 }}
+                                            tickFormatter={(v) => Number(v).toLocaleString('pt-MZ')}
+                                        />
+                                        <Tooltip
+                                            cursor={{ fill: 'rgba(56, 189, 248, 0.08)' }}
+                                            content={({ active, payload }) => {
+                                                if (active && payload && payload.length) {
+                                                    return (
+                                                        <div style={{
+                                                            background: 'var(--bg-card-solid)',
+                                                            border: '1px solid var(--blue-highlight)',
+                                                            padding: '0.9rem 1.1rem',
+                                                            borderRadius: '12px',
+                                                            boxShadow: '0 12px 24px rgba(0, 0, 0, 0.45)'
+                                                        }}>
+                                                            <p style={{ color: 'var(--text-heading)', fontSize: '0.92rem', fontWeight: 800, margin: '0 0 0.25rem' }}>{payload[0].payload.name}</p>
+                                                            <p style={{ color: 'var(--blue-highlight)', fontSize: '1.08rem', fontWeight: 900, margin: 0 }}>Volume: {formatMT(payload[0].value)}</p>
+                                                        </div>
+                                                    );
+                                                }
+                                                return null;
+                                            }}
+                                        />
+                                        <Bar dataKey="value" radius={[12, 12, 0, 0]} barSize={40}>
+                                            {data.map((entry, index) => (
+                                                <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} opacity={0.95} />
+                                            ))}
+                                            <LabelList dataKey="value" position="top" formatter={(v) => formatMT(v)} style={{ fill: 'var(--text-heading)', fontSize: '12px', fontWeight: 700 }} />
+                                        </Bar>
+                                    </BarChart>
+                                </ResponsiveContainer>
+                            ) : (
+                                <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '0.95rem' }}>
+                                    Nenhum microcrédito ativo encontrado.
+                                </div>
+                            )}
                         </div>
                     </div>
 

@@ -696,12 +696,15 @@ router.get('/stats/global', protect, authorize('owner', 'super_admin'), async (r
                     overdueCreditsCount,
                     overdueInstallmentsCount
                 },
-                institutions: institutions.map(i => ({
-                    id: i._id,
-                    name: i.name,
-                    status: i.isActive ? 'Ativa' : 'Inativa',
-                    value: volumeMap[i._id.toString()] || 0
-                }))
+                institutions: institutions
+                    .filter(i => i.isActive)
+                    .map(i => ({
+                        id: i._id,
+                        name: i.name,
+                        isActive: true,
+                        status: 'Ativa',
+                        value: volumeMap[i._id.toString()] || 0
+                    }))
             }
         });
     } catch (error) {

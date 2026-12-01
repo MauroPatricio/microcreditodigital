@@ -5,7 +5,7 @@ import Modal from '../components/Modal';
 import api from '../api';
 import {
     FiSearch, FiUserPlus, FiEdit, FiTrash2, FiCheckCircle, FiXCircle,
-    FiX, FiAlertTriangle, FiCheckSquare, FiSquare
+    FiX, FiAlertTriangle, FiCheckSquare, FiSquare, FiKey
 } from 'react-icons/fi';
 import { Link } from 'react-router-dom';
 
@@ -21,6 +21,8 @@ const UserList = () => {
     const [batchModal, setBatchModal] = useState({ open: false, isAll: false });
     const [singleDeleteModal, setSingleDeleteModal] = useState({ open: false, user: null });
     const [deleting, setDeleting] = useState(false);
+    const [resetPasswordModal, setResetPasswordModal] = useState({ open: false, user: null });
+    const [resettingPassword, setResettingPassword] = useState(false);
 
     const { user: currentUser } = useAuth();
 
@@ -73,6 +75,32 @@ const UserList = () => {
     // Confirmar eliminação de utilizador individual
     const openSingleDeleteModal = (user) => {
         setSingleDeleteModal({ open: true, user });
+    };
+
+    const openResetPasswordModal = (user) => {
+        setResetPasswordModal({ open: true, user });
+    };
+
+    const handleConfirmResetPassword = async () => {
+        if (!resetPasswordModal.user) return;
+        setResettingPassword(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await api.post(`/users/${resetPasswordModal.user._id}/reset-password`);
+            setFeedback({
+                type: 'success',
+                text: res.data.message || `Password de ${resetPasswordModal.user.name} redefinida para password123!`
+            });
+            setResetPasswordModal({ open: false, user: null });
+        } catch (error) {
+            setFeedback({
+                type: 'error',
+                text: error.response?.data?.message || 'Erro ao resetar password do utilizador'
+            });
+            setResetPasswordModal({ open: false, user: null });
+        } finally {
+            setResettingPassword(false);
+        }
     };
 
     const handleConfirmSingleDelete = async () => {
@@ -368,6 +396,9 @@ const UserList = () => {
                                 filteredUsers.map(user => {
                                     const isSelected = selectedUserIds.includes(user._id);
                                     const isMe = user._id === currentUser?._id;
+                                    const canResetPassword = !isMe
+                                        && !(currentUser?.role !== 'super_admin' && user.role === 'super_admin')
+                                        && !(currentUser?.role === 'admin' && user.role === 'owner');
 
                                     return (
                                         <tr
@@ -445,6 +476,27 @@ const UserList = () => {
                                                                 <FiEdit size={16} />
                                                             </button>
                                                         </Link>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openResetPasswordModal(user)}
+                                                            disabled={!canResetPassword}
+                                                            style={{
+                                                                padding: '0.4rem',
+                                                                background: canResetPassword ? 'rgba(245, 158, 11, 0.14)' : '#f3f4f6',
+                                                                color: canResetPassword ? '#d97706' : '#9ca3af',
+                                                                borderRadius: '6px',
+                                                                cursor: canResetPassword ? 'pointer' : 'not-allowed'
+                                                            }}
+                                                            title={
+                                                                isMe
+                                                                    ? "Não pode resetar a sua própria password por aqui"
+                                                                    : !canResetPassword
+                                                                        ? "Sem permissão para resetar a password deste utilizador"
+                                                                        : "Resetar password para password123"
+                                                            }
+                                                        >
+                                                            <FiKey size={16} />
+                                                        </button>
                                                         <button
                                                             onClick={() => openSingleDeleteModal(user)}
                                                             disabled={isMe}
@@ -573,6 +625,71 @@ const UserList = () => {
                             }}
                         >
                             <FiTrash2 /> {deleting ? 'A eliminar...' : 'Sim, Eliminar'}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Modal de Confirmação de Reset de Password */}
+            <Modal
+                isOpen={resetPasswordModal.open}
+                onClose={() => !resettingPassword && setResetPasswordModal({ open: false, user: null })}
+                title="Resetar Password"
+                type="info"
+            >
+                <div style={{ textAlign: 'left', marginTop: '0.5rem' }}>
+                    <p style={{ fontSize: '0.92rem', color: 'var(--text-muted)', marginBottom: '0.85rem', lineHeight: 1.6 }}>
+                        Tem a certeza de que deseja resetar a password do utilizador <strong>{resetPasswordModal.user?.name}</strong> ({resetPasswordModal.user?.email || resetPasswordModal.user?.phone})?
+                    </p>
+                    <div style={{
+                        padding: '0.85rem 1rem',
+                        borderRadius: '10px',
+                        background: 'rgba(245, 158, 11, 0.08)',
+                        border: '1px solid rgba(245, 158, 11, 0.25)',
+                        marginBottom: '1.25rem',
+                        fontSize: '0.86rem',
+                        color: 'var(--text-heading)'
+                    }}>
+                        A nova password padrão será:{' '}
+                        <code style={{
+                            padding: '0.15rem 0.5rem',
+                            borderRadius: '6px',
+                            background: 'rgba(245, 158, 11, 0.18)',
+                            color: '#b45309',
+                            fontWeight: 700,
+                            fontSize: '0.9rem'
+                        }}>
+                            password123
+                        </code>
+                        <p style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            As sessões ativas deste utilizador serão encerradas e será solicitada a definição de uma nova password no próximo acesso.
+                        </p>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                        <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setResetPasswordModal({ open: false, user: null })}
+                            disabled={resettingPassword}
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={handleConfirmResetPassword}
+                            disabled={resettingPassword}
+                            style={{
+                                background: '#d97706',
+                                color: '#fff',
+                                borderColor: '#b45309',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem'
+                            }}
+                        >
+                            <FiKey /> {resettingPassword ? 'A resetar...' : 'Sim, Resetar Password'}
                         </button>
                     </div>
                 </div>
