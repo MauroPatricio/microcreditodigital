@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as Notifications from 'expo-notifications';
 
 import { AuthProvider } from './src/context/AuthContext';
+import { OnboardingProvider } from './src/context/OnboardingContext';
 import { ThemeProvider } from './src/theme/ThemeContext';
 import { AlertProvider } from './src/context/AlertContext';
 import AppNavigator from './src/navigation/AppNavigator';
@@ -38,10 +39,12 @@ export default function App() {
         <ThemeProvider>
           <AlertProvider>
             <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-              <AuthProvider>
-                <AppNavigator />
-                <StatusBar style="auto" />
-              </AuthProvider>
+              <OnboardingProvider>
+                <AuthProvider>
+                  <AppNavigator />
+                  <StatusBar style="auto" />
+                </AuthProvider>
+              </OnboardingProvider>
             </SafeAreaView>
           </AlertProvider>
         </ThemeProvider>

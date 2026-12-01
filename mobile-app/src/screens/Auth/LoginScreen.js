@@ -8,7 +8,7 @@ import {
     ScrollView,
     TouchableOpacity,
 } from 'react-native';
-import { Mail, Lock, AlertCircle, ShieldCheck } from 'lucide-react-native';
+import { Mail, Lock, AlertCircle, ShieldCheck, ArrowLeft } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import PremiumInput from '../../components/PremiumInput';
 import PremiumButton from '../../components/PremiumButton';
@@ -45,6 +45,16 @@ export default function LoginScreen({ navigation }) {
             style={[styles.container, { backgroundColor: colors.background }]}
         >
             <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+                {navigation?.canGoBack?.() && (
+                    <TouchableOpacity
+                        style={[styles.backLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                        onPress={() => navigation.goBack()}
+                        activeOpacity={0.75}
+                    >
+                        <ArrowLeft size={16} color={colors.text.primary} />
+                        <Text style={[styles.backLinkText, { color: colors.text.primary }]}>Voltar</Text>
+                    </TouchableOpacity>
+                )}
                 <View style={styles.header}>
                     <Text style={styles.logo}>💰</Text>
                     <Text style={[styles.title, { color: colors.primary,  fontWeight: 'bold'  }]}>TaquiMola</Text>
@@ -133,6 +143,21 @@ const styles = StyleSheet.create({
         flexGrow: 1,
         justifyContent: 'center',
         padding: spacing.lg,
+    },
+    backLink: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'flex-start',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        borderRadius: borderRadius.round,
+        borderWidth: 1,
+        marginBottom: spacing.md,
+    },
+    backLinkText: {
+        fontSize: typography.size.xs,
+        fontWeight: '700',
     },
     header: {
         alignItems: 'center',

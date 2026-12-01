@@ -24,7 +24,7 @@ describe('Mobile API configuration and auth helpers', () => {
             platformOs: 'android',
             isDev: false,
         });
-        expect(url).toBe('https://api.microcreditodigital.co.mz/api');
+        expect(url).toBe('https://microcreditapi.gestaomodernaonline.com/api');
     });
 
     test('prioritizes EXPO_PUBLIC_API_URL in both dev and production', () => {

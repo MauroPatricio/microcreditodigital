@@ -12,7 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
 import { useAlert } from '../../context/AlertContext';
-import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2 } from 'lucide-react-native';
+import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass } from 'lucide-react-native';
 
 export default function ProfileScreen({ navigation }) {
     const { user, logout, deleteAccount, updateUser } = useAuth();
@@ -126,6 +126,17 @@ export default function ProfileScreen({ navigation }) {
                         title="Assinar Contrato"
                         subtitle="Selecionar contrato em Meus Créditos"
                         onPress={() => navigation.navigate('MyCredits')}
+                    />
+                </View>
+
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Ajuda e Apresentação</Text>
+
+                    <ProfileOption
+                        icon={<Compass size={22} color="#0284c7" />}
+                        title="Apresentação do Aplicativo"
+                        subtitle="Rever introdução e funcionalidades do TaquiMola"
+                        onPress={() => navigation.navigate('OnboardingReplay', { mode: 'replay' })}
                     />
                 </View>
 

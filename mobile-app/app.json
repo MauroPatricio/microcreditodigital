@@ -43,6 +43,13 @@
       ]
     },
     "web": {
+      "name": "TaquiMola — Microcrédito Digital",
+      "shortName": "TaquiMola",
+      "description": "O seu crédito inteligente, simples e acessível.",
+      "themeColor": "#1D4ED8",
+      "backgroundColor": "#F0F5FA",
+      "display": "standalone",
+      "orientation": "portrait",
       "favicon": "./assets/favicon.png"
     },
     "plugins": [

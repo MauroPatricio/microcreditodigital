@@ -4,8 +4,12 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useAuth } from '../context/AuthContext';
+import { useOnboarding } from '../context/OnboardingContext';
 
-// Auth Screens
+// Auth & Onboarding Screens
+import BrandedSplash from '../components/onboarding/BrandedSplash';
+import OnboardingScreen from '../screens/Onboarding/OnboardingScreen';
+import WelcomeScreen from '../screens/Auth/WelcomeScreen';
 import LoginScreen from '../screens/Auth/LoginScreen';
 import RegisterScreen from '../screens/Auth/RegisterScreen';
 
@@ -26,9 +30,16 @@ const Tab = createBottomTabNavigator();
 // Auth Stack
 function AuthNavigator() {
     return (
-        <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <Stack.Navigator initialRouteName="Welcome" screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="Welcome" component={WelcomeScreen} />
             <Stack.Screen name="Login" component={LoginScreen} />
             <Stack.Screen name="Register" component={RegisterScreen} />
+            <Stack.Screen
+                name="OnboardingReplay"
+                component={OnboardingScreen}
+                initialParams={{ mode: 'replay' }}
+                options={{ headerShown: false }}
+            />
         </Stack.Navigator>
     );
 }
@@ -134,6 +145,12 @@ function AgentStack() {
             <Stack.Screen name="AgentTabs" component={AgentNavigator} options={{ headerShown: false }} />
             <Stack.Screen name="AgentRequestCredit" component={AgentRequestCreditScreen} options={{ headerShown: false }} />
             <Stack.Screen name="DocumentCenter" component={DocumentCenter} options={{ title: 'Documentos' }} />
+            <Stack.Screen
+                name="OnboardingReplay"
+                component={OnboardingScreen}
+                initialParams={{ mode: 'replay' }}
+                options={{ headerShown: false }}
+            />
         </Stack.Navigator>
     );
 }
@@ -196,6 +213,12 @@ function ClientStack() {
             <Stack.Screen name="InstallmentsCalendarScreen" component={InstallmentsCalendarScreen} options={{ title: 'Calendário de Prestações' }} />
             <Stack.Screen name="PaymentScreen" component={PaymentScreen} options={{ title: 'Pagar Prestação' }} />
             <Stack.Screen name="PaymentHistoryScreen" component={PaymentHistoryScreen} options={{ title: 'Histórico de Pagamentos' }} />
+            <Stack.Screen
+                name="OnboardingReplay"
+                component={OnboardingScreen}
+                initialParams={{ mode: 'replay' }}
+                options={{ headerShown: false }}
+            />
         </Stack.Navigator>
     );
 }
@@ -203,13 +226,14 @@ function ClientStack() {
 // Root Navigator
 export default function AppNavigator() {
     const { isAuthenticated, user, loading } = useAuth();
+    const { onboardingLoading, hasSeenOnboarding, completeOnboarding } = useOnboarding();
 
-    if (loading) {
-        return (
-            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F0F5FA' }}>
-                <ActivityIndicator size="large" color="#1D4ED8" />
-            </View>
-        );
+    if (loading || onboardingLoading) {
+        return <BrandedSplash />;
+    }
+
+    if (!isAuthenticated && !hasSeenOnboarding) {
+        return <OnboardingScreen mode="firstLaunch" onComplete={completeOnboarding} />;
     }
 
     const isOperator = ['agent', 'representative', 'collector'].includes(user?.role);

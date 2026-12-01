@@ -45,10 +45,9 @@ import whatsappJobs from './src/jobs/whatsappJobs.js';
 import cronService from './src/services/cronService.js';
 
 // Config
-dotenv.config();
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '.env') });
 
 const app = express();
 app.set('trust proxy', 1);
@@ -62,22 +61,29 @@ app.use(helmet({
 app.use(compression());
 
 // CORS allowlist configurável via CORS_ORIGINS / CLIENT_URL
+const normalizeOrigin = (value) => String(value || '').trim().replace(/\/+$/, '');
+const defaultProductionOrigins = [
+    'https://microcredito.gestaomodernaonline.com',
+    'https://www.microcredito.gestaomodernaonline.com'
+];
 const configuredOrigins = (process.env.CORS_ORIGINS || process.env.CLIENT_URL || '')
     .split(',')
-    .map(o => o.trim())
+    .map(normalizeOrigin)
     .filter(Boolean);
+const allowedOrigins = new Set([...defaultProductionOrigins, ...configuredOrigins]);
 
 const corsOptions = {
     origin: (origin, callback) => {
         if (!origin) return callback(null, true); // mobile apps / curl / same-origin
-        if (configuredOrigins.includes(origin)) return callback(null, true);
-        if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(origin)) {
+        const normalizedOrigin = normalizeOrigin(origin);
+        if (allowedOrigins.has(normalizedOrigin)) return callback(null, true);
+        if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(normalizedOrigin)) {
             return callback(null, true);
         }
         if (configuredOrigins.length === 0 && process.env.NODE_ENV !== 'production') {
             return callback(null, true);
         }
-        return callback(new Error('Origem não permitida pela política CORS'));
+        return callback(null, false);
     },
     credentials: true
 };
@@ -105,6 +111,7 @@ app.use(globalLimiter);
 
 // Middleware
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 

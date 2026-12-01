@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-const DEFAULT_PROD_API_URL = 'https://api.microcreditodigital.co.mz/api';
+const DEFAULT_PROD_API_URL = 'https://microcreditapi.gestaomodernaonline.com/api';
 
 export function resolveApiUrl({
     envUrl = process.env.EXPO_PUBLIC_API_URL,
