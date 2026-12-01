@@ -877,7 +877,7 @@ router.post('/batch-delete', protect, authorize('super_admin'), async (req, res)
             const hasCredits = await Credit.countDocuments({ institution: id });
             if (hasCredits > 0) {
                 await Institution.findByIdAndUpdate(id, { isActive: false, 'subscription.status': 'cancelled' });
-                const uRes = await User.updateMany({ institution: id }, { isBlocked: true });
+                const uRes = await User.updateMany({ institution: id, role: { $ne: 'super_admin' } }, { isBlocked: true });
                 affectedUsers += uRes.modifiedCount || 0;
                 archivedCount++;
             } else {
@@ -912,7 +912,7 @@ router.delete('/:id', protect, authorize('super_admin'), async (req, res) => {
             inst.isActive = false;
             if (inst.subscription) inst.subscription.status = 'cancelled';
             await inst.save();
-            const blockRes = await User.updateMany({ institution: inst._id }, { isBlocked: true });
+            const blockRes = await User.updateMany({ institution: inst._id, role: { $ne: 'super_admin' } }, { isBlocked: true });
             return res.json({
                 success: true,
                 archived: true,
