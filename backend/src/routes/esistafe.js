@@ -19,6 +19,10 @@ import esistafeGatewayService, {
     buildBatchCsv,
     testConnection
 } from '../services/esistafeGatewayService.js';
+import {
+    DEFAULT_PAYROLL_CREDIT_CONFIG,
+    calculatePayrollCreditTerms
+} from '../services/lifeInsuranceTable.js';
 
 const router = express.Router();
 
@@ -231,21 +235,37 @@ router.get('/fixations', async (req, res) => {
         if (operatingType && ['C', 'U', 'D'].includes(String(operatingType).toUpperCase())) {
             filter.operatingType = String(operatingType).toUpperCase();
         }
-        if (status === 'pending') {
-            filter.fixationStatus = null;
-        } else if (status === 'fixed') {
+        if (status === 'pending' || status === 'PENDENTE') {
+            filter.fixationStatus = { $in: [null, '', 'PENDENTE'] };
+            filter.operatingType = { $ne: 'D' };
+        } else if (status === 'fixed' || status === '100') {
             filter.fixationStatus = '100';
+            filter.operatingType = { $ne: 'D' };
+        } else if (status === 'CANCELADO' || status === 'cancelled') {
+            filter.$or = [
+                { operatingType: 'D' },
+                { fixationStatus: 'CANCELADO' }
+            ];
+        } else if (status === 'REJEITADO') {
+            filter.fixationStatus = { $nin: [null, '', 'PENDENTE', '100', 'CANCELADO'] };
+            filter.operatingType = { $ne: 'D' };
         } else if (status === 'error') {
-            filter.fixationStatus = { $nin: [null, '100'] };
+            filter.fixationStatus = { $nin: [null, '', 'PENDENTE', '100'] };
         }
         if (search && String(search).trim()) {
             const safeRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-            filter.$or = [
+            const searchOr = [
                 { employeeNuit: safeRegex },
                 { employeeName: safeRegex },
                 { bankReference: safeRegex },
                 { businessCode: safeRegex }
             ];
+            if (filter.$or) {
+                filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
+                delete filter.$or;
+            } else {
+                filter.$or = searchOr;
+            }
         }
 
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -347,7 +367,7 @@ router.post(
             ).trim();
             const resolvedToken = String(employeeToken || '').trim();
             const resolvedOrganic = String(
-                organicCode || clientDoc?.publicEmployee?.organicCode || ''
+                organicCode || clientDoc?.publicEmployee?.organicCode || (creditDoc ? '0000' : '')
             ).trim();
 
             if (!resolvedToken && !resolvedNuit) {
@@ -369,7 +389,7 @@ router.post(
                 });
             }
 
-            const numericDiscount = Number(discountValue || creditDoc?.installmentAmount || 0);
+            const numericDiscount = Number(discountValue || creditDoc?.monthlyPayment || creditDoc?.installmentAmount || 0);
             if (!numericDiscount || numericDiscount <= 0) {
                 return res.status(400).json({
                     success: false,
@@ -1056,5 +1076,873 @@ router.post(
         }
     }
 );
+
+// =========================================================================
+// SERVIÇOS DE RETENÇÃO NA FONTE (ADOPTADOS DO MICROCRÉDITO-TQM)
+// Solicitação de Crédito, Situação Financeira, Solicitar Fixação,
+// Gestão de Fixações, Conceder Crédito e Relatório de Fixações
+// =========================================================================
+
+const computeAge = (birthDate) => {
+    if (!birthDate) return 30;
+    const d = new Date(birthDate);
+    if (Number.isNaN(d.getTime())) return 30;
+    const today = new Date();
+    let age = today.getFullYear() - d.getFullYear();
+    const m = today.getMonth() - d.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < d.getDate())) age--;
+    return age;
+};
+
+const serializeClientEmployee = (u) => ({
+    _id: u._id,
+    id: String(u._id),
+    name: u.name,
+    fullName: u.name,
+    nuit: u.publicEmployee?.nuit || u.nuit || '',
+    phone: u.phone || '',
+    email: u.email || '',
+    birthDate: u.dateOfBirth || null,
+    age: computeAge(u.dateOfBirth),
+    organicCode: u.publicEmployee?.organicCode || '',
+    organicDescription: u.publicEmployee?.organicDescription || u.professionalInfo?.employerName || '',
+    netSalary: Number(u.publicEmployee?.netSalary || u.professionalInfo?.monthlyIncome || 0),
+    isVerified: Boolean(u.isVerified),
+    isBlocked: Boolean(u.isBlocked),
+    createdAt: u.createdAt
+});
+
+const getPayrollConfigForInstitution = (institution) => {
+    const custom = institution?.settings?.esistafeCreditConfig || {};
+    return {
+        creditMinValue: Number(custom.creditMinValue) || DEFAULT_PAYROLL_CREDIT_CONFIG.creditMinValue,
+        creditMaxValue: Number(custom.creditMaxValue) || DEFAULT_PAYROLL_CREDIT_CONFIG.creditMaxValue,
+        installmentsMinLimit: Number(custom.installmentsMinLimit) || DEFAULT_PAYROLL_CREDIT_CONFIG.installmentsMinLimit,
+        installmentsMaxLimit: Number(custom.installmentsMaxLimit) || DEFAULT_PAYROLL_CREDIT_CONFIG.installmentsMaxLimit,
+        monthlyInterestRate: Number(custom.monthlyInterestRate) || DEFAULT_PAYROLL_CREDIT_CONFIG.monthlyInterestRate,
+        annualInterestRate: Number(custom.annualInterestRate) || DEFAULT_PAYROLL_CREDIT_CONFIG.annualInterestRate,
+        administrativeCosts: custom.administrativeCosts !== undefined
+            ? Number(custom.administrativeCosts)
+            : DEFAULT_PAYROLL_CREDIT_CONFIG.administrativeCosts,
+    };
+};
+
+// @route   GET /api/esistafe/credit-config
+// @desc    Consultar configurações de crédito para retenção na fonte
+router.get('/credit-config', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const institution = instId ? await Institution.findById(instId).lean() : null;
+        res.json({
+            success: true,
+            data: getPayrollConfigForInstitution(institution)
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/employees
+// @desc    Listar clientes/funcionários públicos da instituição com NUIT
+router.get('/employees', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const { search } = req.query;
+        const filter = {
+            institution: instId,
+            role: 'client'
+        };
+        if (search && String(search).trim()) {
+            const safeRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+            filter.$or = [
+                { name: safeRegex },
+                { nuit: safeRegex },
+                { 'publicEmployee.nuit': safeRegex },
+                { phone: safeRegex }
+            ];
+        }
+        const users = await User.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+        res.json({
+            success: true,
+            data: users.map(serializeClientEmployee)
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/employees/:nuit
+// @desc    Pesquisar cooperativista / cliente pelo NUIT (9 dígitos)
+router.get('/employees/:nuit', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const nuit = String(req.params.nuit || '').trim();
+        if (!/^\d{9}$/.test(nuit)) {
+            return res.status(400).json({ success: false, message: 'Introduza um NUIT válido com 9 dígitos.' });
+        }
+
+        const client = await User.findOne({
+            institution: instId,
+            role: 'client',
+            $or: [{ 'publicEmployee.nuit': nuit }, { nuit }]
+        }).lean();
+
+        if (!client) {
+            return res.status(404).json({
+                success: false,
+                message: `Nenhum cliente/funcionário público encontrado com o NUIT ${nuit} nesta instituição.`
+            });
+        }
+
+        res.json({
+            success: true,
+            data: serializeClientEmployee(client)
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   POST /api/esistafe/credits/simulate
+// @desc    Simular crédito com retenção na fonte (taxa mensal, seguro de vida, custos admin, regra 1/3)
+router.post('/credits/simulate', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const institution = instId ? await Institution.findById(instId).lean() : null;
+        const cfg = getPayrollConfigForInstitution(institution);
+        const { requestedAmount, installments, netSalary, age } = req.body || {};
+
+        const result = calculatePayrollCreditTerms({
+            requestedAmount: Number(requestedAmount),
+            installments: Number(installments),
+            netSalary: Number(netSalary),
+            age: Number(age) || 30,
+            config: cfg
+        });
+
+        res.json({ success: true, data: result });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message });
+    }
+});
+
+// @route   POST /api/esistafe/credits/request
+// @desc    Registar solicitação de crédito com retenção na fonte (e-SISTAFE)
+router.post(
+    '/credits/request',
+    authorize('owner', 'manager', 'admin', 'financial', 'analyst', 'agent', 'representative', 'supervisor', 'super_admin'),
+    auditAction('Credit', 'create_esistafe_credit', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).lean();
+            if (!institution) {
+                return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+            }
+
+            const cfg = getPayrollConfigForInstitution(institution);
+            const {
+                nuit,
+                clientId,
+                requestedAmount,
+                installments,
+                netSalary,
+                purposeType,
+                organicCode,
+                organicDescription
+            } = req.body || {};
+
+            const cleanNuit = String(nuit || '').trim();
+            let client = null;
+            if (clientId) {
+                client = await User.findOne({ _id: clientId, institution: instId });
+            } else if (cleanNuit) {
+                client = await User.findOne({
+                    institution: instId,
+                    role: 'client',
+                    $or: [{ 'publicEmployee.nuit': cleanNuit }, { nuit: cleanNuit }]
+                });
+            }
+
+            if (!client) {
+                return res.status(404).json({
+                    success: false,
+                    message: `Nenhum cliente registado encontrado com o NUIT ${cleanNuit}. Cadastre o cliente primeiro em Clientes.`
+                });
+            }
+            if (client.isBlocked) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Este cliente encontra-se bloqueado e não pode solicitar crédito.'
+                });
+            }
+
+            const resolvedSalary = Number(netSalary || client.publicEmployee?.netSalary || client.professionalInfo?.monthlyIncome || 0);
+            const age = computeAge(client.dateOfBirth);
+            const terms = calculatePayrollCreditTerms({
+                requestedAmount: Number(requestedAmount),
+                installments: Number(installments),
+                netSalary: resolvedSalary,
+                age,
+                config: cfg
+            });
+
+            if (!terms.affordable) {
+                return res.status(400).json({
+                    success: false,
+                    message: `A prestação mensal (${terms.monthlyPayment} MT) excede 1/3 do salário líquido (${terms.maxAllowedMonthlyPayment} MT).`
+                });
+            }
+
+            // Actualizar dados de funcionário público no cliente
+            const resolvedNuit = cleanNuit || client.publicEmployee?.nuit || client.nuit || '';
+            client.publicEmployee = {
+                ...(client.publicEmployee || {}),
+                isPublicEmployee: true,
+                nuit: resolvedNuit,
+                organicCode: String(organicCode || client.publicEmployee?.organicCode || '').trim(),
+                organicDescription: String(organicDescription || client.publicEmployee?.organicDescription || '').trim(),
+                netSalary: resolvedSalary,
+                lastVerifiedAt: new Date()
+            };
+            if (!client.nuit && resolvedNuit) {
+                client.nuit = resolvedNuit;
+            }
+            await client.save();
+
+            const canAutoApprove = ['owner', 'admin', 'manager', 'approver', 'super_admin'].includes(req.user.role);
+            const now = new Date();
+            const endDate = new Date(now.getFullYear(), now.getMonth() + terms.installments, now.getDate());
+
+            const created = await Credit.create({
+                client: client._id,
+                institution: instId,
+                agent: req.user._id,
+                createdBy: req.user._id,
+                amount: terms.requestedAmount,
+                approvedAmount: terms.requestedAmount,
+                interestRate: terms.annualInterestRate,
+                term: terms.installments,
+                periodicity: 'monthly',
+                amortizationType: 'price',
+                purpose: String(purposeType || 'Crédito Consumo').trim(),
+                repaymentChannel: 'esistafe_payroll',
+                discountFixationRequested: false,
+                status: canAutoApprove ? 'approved' : 'pending',
+                approvedAt: canAutoApprove ? now : undefined,
+                approvedBy: canAutoApprove ? req.user._id : undefined,
+                startDate: now,
+                endDate,
+                notes: `Retenção na Fonte (e-SISTAFE) | Seguro Vida: ${terms.lifeInsurance} MT | Custos Admin: ${terms.administrativeCosts} MT/mês | Taxa Mensal: ${terms.monthlyInterestRate}%`,
+                makerChecker: {
+                    requestedBy: req.user._id,
+                    requestedAt: now,
+                    ...(canAutoApprove ? { approvedBy: req.user._id, approvedAt: now, status: 'approved' } : { status: 'pending' })
+                }
+            });
+
+            // Preservar valores exactos da simulação TQM (prestação mensal e total a pagar)
+            await Credit.updateOne(
+                { _id: created._id },
+                {
+                    $set: {
+                        monthlyPayment: terms.monthlyPayment,
+                        totalPayable: terms.updatedValue,
+                        totalInterest: Math.max(0, terms.updatedValue - terms.requestedAmount),
+                        remainingBalance: terms.updatedValue
+                    }
+                }
+            );
+
+            const finalCredit = await Credit.findById(created._id).populate('client', 'name nuit phone publicEmployee').lean();
+
+            res.status(201).json({
+                success: true,
+                message: canAutoApprove
+                    ? 'Solicitação de crédito registada e aprovada! Pronta para fixação de desconto.'
+                    : 'Solicitação de crédito registada com sucesso! Aguarda aprovação para fixação de desconto.',
+                data: {
+                    credit: finalCredit,
+                    simulation: terms
+                }
+            });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message || 'Erro ao registar solicitação de crédito.' });
+        }
+    }
+);
+
+// @route   PUT /api/esistafe/credits/:id/approve
+// @desc    Aprovar rapidamente crédito pendente de retenção na fonte
+router.put(
+    '/credits/:id/approve',
+    authorize('owner', 'manager', 'admin', 'approver', 'super_admin'),
+    auditAction('Credit', 'approve_esistafe_credit', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const credit = await Credit.findOne({ _id: req.params.id, institution: instId });
+            if (!credit) {
+                return res.status(404).json({ success: false, message: 'Crédito não encontrado.' });
+            }
+            if (!['pending', 'submitted', 'under_analysis', 'recommended'].includes(credit.status)) {
+                return res.status(400).json({ success: false, message: 'Este crédito já não está pendente de aprovação.' });
+            }
+
+            credit.status = 'approved';
+            credit.approvedAmount = credit.approvedAmount || credit.amount;
+            credit.approvedAt = new Date();
+            credit.approvedBy = req.user._id;
+            credit.makerChecker = {
+                ...(credit.makerChecker || {}),
+                approvedBy: req.user._id,
+                approvedAt: new Date(),
+                status: 'approved'
+            };
+            await credit.save();
+
+            res.json({ success: true, message: 'Crédito aprovado e pronto para fixação de desconto.', data: credit });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+);
+
+// @route   GET /api/esistafe/employees/:nuit/statement
+// @desc    Situação financeira / extracto detalhado do funcionário público por NUIT
+router.get('/employees/:nuit/statement', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const nuit = String(req.params.nuit || '').trim();
+        if (!/^\d{9}$/.test(nuit)) {
+            return res.status(400).json({ success: false, message: 'Introduza um NUIT válido com 9 dígitos.' });
+        }
+
+        const client = await User.findOne({
+            institution: instId,
+            role: 'client',
+            $or: [{ 'publicEmployee.nuit': nuit }, { nuit }]
+        }).lean();
+
+        if (!client) {
+            return res.status(404).json({
+                success: false,
+                message: `O NUIT ${nuit} não pertence a nenhum cliente registado nesta instituição.`
+            });
+        }
+
+        const credits = await Credit.find({ institution: instId, client: client._id })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        const operations = await Promise.all(
+            credits.map(async (cr) => {
+                const [fixation, accomplishedList] = await Promise.all([
+                    DiscountFixationRequest.findOne({ institution: instId, credit: cr._id })
+                        .sort({ createdAt: -1 })
+                        .lean(),
+                    PayrollDeductionAccomplished.find({ institution: instId, credit: cr._id }).lean()
+                ]);
+
+                const payrollPaid = accomplishedList.reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+                const totalPaid = Math.max(Number(cr.totalPaid) || 0, payrollPaid);
+                const totalDue = Number(cr.totalPayable) || ((Number(cr.monthlyPayment) || 0) * (Number(cr.term) || 1)) || Number(cr.amount) || 0;
+                const remaining = Math.max(0, Number((totalDue - totalPaid).toFixed(2)));
+
+                let fixationLabel = 'Não solicitada';
+                if (fixation) {
+                    if (fixation.operatingType === 'D' || fixation.fixationStatus === 'CANCELADO') fixationLabel = 'Cancelada';
+                    else if (fixation.fixationStatus === '100') fixationLabel = 'Fixada (Sucesso)';
+                    else if (!fixation.fixationStatus || fixation.fixationStatus === 'PENDENTE') fixationLabel = 'Pendente';
+                    else fixationLabel = `Rejeitada (${fixation.fixationStatus})`;
+                }
+
+                let conformidade = 'PENDENTE';
+                if (['approved', 'awaiting_disbursement', 'disbursed', 'active', 'paid', 'overdue'].includes(cr.status)) {
+                    conformidade = 'APROVADA';
+                } else if (['rejected', 'cancelled'].includes(cr.status)) {
+                    conformidade = 'RECUSADA';
+                }
+
+                const isGranted = ['disbursed', 'active', 'paid', 'overdue'].includes(cr.status) || Boolean(cr.disbursedAt);
+                let estado = 'Em curso';
+                if (['rejected', 'cancelled'].includes(cr.status)) estado = 'Recusado';
+                else if (['pending', 'submitted', 'under_analysis', 'draft'].includes(cr.status)) estado = 'Aguardando aprovação';
+                else if (cr.status === 'paid' || (isGranted && remaining <= 0.01)) estado = 'Quitado';
+                else if (isGranted) estado = 'Concedido';
+                else estado = 'Aprovado';
+
+                return {
+                    id: String(cr._id),
+                    loanNumber: cr.loanNumber || '',
+                    tipo: cr.purpose || 'Crédito Consumo',
+                    nuit,
+                    fullName: client.name,
+                    dataCriacao: cr.createdAt,
+                    valorSolicitado: Number(cr.approvedAmount || cr.amount || 0),
+                    valorTotal: Number(totalDue.toFixed(2)),
+                    prestacao: Number(cr.monthlyPayment || 0),
+                    prestacoes: Number(cr.term || 0),
+                    valorPago: Number(totalPaid.toFixed(2)),
+                    porPagar: remaining,
+                    conformidade,
+                    fixacao: fixationLabel,
+                    bankReference: fixation?.bankReference || null,
+                    concedido: isGranted,
+                    metodoConcessao: cr.disbursementMethod || null,
+                    dataConcessao: cr.disbursedAt || null,
+                    estado
+                };
+            })
+        );
+
+        res.json({
+            success: true,
+            data: {
+                employee: serializeClientEmployee(client),
+                operations
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/fixations/pending-credits
+// @desc    Listar créditos aprovados (e opcionalmente pendentes) aguardando fixação de desconto
+router.get('/fixations/pending-credits', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const { search, includePending } = req.query;
+
+        const allowedStatuses = includePending === 'true'
+            ? ['pending', 'approved', 'disbursed', 'active']
+            : ['approved', 'disbursed', 'active'];
+
+        const credits = await Credit.find({
+            institution: instId,
+            status: { $in: allowedStatuses },
+            discountFixationRequested: { $ne: true }
+        })
+            .populate('client', 'name nuit phone publicEmployee')
+            .sort({ createdAt: -1 })
+            .limit(150)
+            .lean();
+
+        const q = String(search || '').trim().toLowerCase();
+        const mapped = credits
+            .map((c) => {
+                const empNuit = c.client?.publicEmployee?.nuit || c.client?.nuit || '';
+                return {
+                    id: String(c._id),
+                    _id: c._id,
+                    loanNumber: c.loanNumber || '',
+                    status: c.status,
+                    repaymentChannel: c.repaymentChannel || 'standard',
+                    nuit: empNuit,
+                    fullName: c.client?.name || 'Cliente',
+                    organicCode: c.client?.publicEmployee?.organicCode || '',
+                    organicDescription: c.client?.publicEmployee?.organicDescription || '',
+                    amountRequested: Number(c.approvedAmount || c.amount || 0),
+                    monthlyPayment: Number(c.monthlyPayment || Math.round((c.amount || 0) / Math.max(1, c.term || 1))),
+                    installments: Number(c.term || 1),
+                    createdAt: c.approvedAt || c.createdAt
+                };
+            })
+            .filter((row) => {
+                if (!q) return true;
+                return (
+                    row.nuit.toLowerCase().includes(q) ||
+                    row.fullName.toLowerCase().includes(q) ||
+                    row.loanNumber.toLowerCase().includes(q)
+                );
+            });
+
+        res.json({ success: true, data: mapped });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   PUT /api/esistafe/fixations/:id/status
+// @desc    Actualizar estado local de uma fixação (Confirmar '100' ou Rejeitar 'REJEITADO')
+router.put(
+    '/fixations/:id/status',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'update_status', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const { fixationStatus, reason } = req.body || {};
+
+            if (!fixationStatus || !['PENDENTE', '100', 'REJEITADO', 'CANCELADO'].includes(fixationStatus)) {
+                return res.status(400).json({ success: false, message: 'Estado de fixação inválido.' });
+            }
+
+            const doc = await DiscountFixationRequest.findOne({ _id: req.params.id, institution: instId });
+            if (!doc) {
+                return res.status(404).json({ success: false, message: 'Pedido de fixação não encontrado.' });
+            }
+
+            doc.fixationStatus = fixationStatus === 'PENDENTE' ? null : fixationStatus;
+            if (fixationStatus === 'CANCELADO') {
+                doc.operatingType = 'D';
+            }
+            doc.reason = reason?.trim() || (fixationStatus === '100' ? 'Fixação confirmada com sucesso' : doc.reason);
+            doc.lastSyncedAt = new Date();
+            await doc.save();
+
+            res.json({
+                success: true,
+                message: fixationStatus === '100'
+                    ? `Fixação ${doc.bankReference} confirmada com sucesso (100). Crédito pronto para concessão.`
+                    : `Estado da fixação actualizado para ${fixationStatus}.`,
+                data: doc
+            });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+);
+
+// Helper para listar créditos com fixação confirmada (100) elegíveis para concessão
+const listGrantableCredits = async (instId, nuitFilter = '') => {
+    const query = {
+        institution: instId,
+        fixationStatus: '100',
+        operatingType: { $ne: 'D' },
+        credit: { $ne: null }
+    };
+    if (nuitFilter) {
+        query.employeeNuit = nuitFilter;
+    }
+
+    const successfulFixations = await DiscountFixationRequest.find(query)
+        .populate({
+            path: 'credit',
+            populate: { path: 'client', select: 'name nuit phone publicEmployee' }
+        })
+        .sort({ createdAt: -1 })
+        .lean();
+
+    const seenCreditIds = new Set();
+    const results = [];
+
+    for (const fix of successfulFixations) {
+        const cr = fix.credit;
+        if (!cr || ['rejected', 'cancelled'].includes(cr.status)) continue;
+        const crId = String(cr._id);
+        if (seenCreditIds.has(crId)) continue;
+        seenCreditIds.add(crId);
+
+        const isGranted = ['disbursed', 'active', 'paid', 'overdue'].includes(cr.status) || Boolean(cr.disbursedAt);
+        results.push({
+            id: crId,
+            loanNumber: cr.loanNumber || '',
+            nuit: fix.employeeNuit || cr.client?.publicEmployee?.nuit || cr.client?.nuit || '',
+            fullName: fix.employeeName || cr.client?.name || 'Cliente',
+            amountRequested: Number(cr.approvedAmount || cr.amount || 0),
+            monthlyPayment: Number(cr.monthlyPayment || fix.discountValue || 0),
+            installments: Number(cr.term || 1),
+            bankReference: fix.bankReference,
+            startDate: fix.startDate,
+            endDate: fix.endDate,
+            isGranted,
+            grantMethod: cr.disbursementMethod || null,
+            grantDate: cr.disbursedAt || null,
+            createdAt: cr.createdAt
+        });
+    }
+
+    return results;
+};
+
+// @route   GET /api/esistafe/credits/grantable
+// @desc    Listar todos os créditos com fixação confirmada (100) prontos para concessão
+router.get('/credits/grantable', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const credits = await listGrantableCredits(instId);
+        res.json({ success: true, data: { credits } });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/credits/grantable/:nuit
+// @desc    Pesquisar créditos com fixação confirmada (100) por NUIT
+router.get('/credits/grantable/:nuit', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const nuit = String(req.params.nuit || '').trim();
+        if (!/^\d{9}$/.test(nuit)) {
+            return res.status(400).json({ success: false, message: 'Informe um NUIT válido com 9 dígitos.' });
+        }
+
+        const client = await User.findOne({
+            institution: instId,
+            role: 'client',
+            $or: [{ 'publicEmployee.nuit': nuit }, { nuit }]
+        }).lean();
+
+        const credits = await listGrantableCredits(instId, nuit);
+        if (!client && credits.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: `Nenhum cliente ou crédito com fixação confirmada encontrado para o NUIT ${nuit}.`
+            });
+        }
+
+        res.json({
+            success: true,
+            data: {
+                employee: client
+                    ? serializeClientEmployee(client)
+                    : { fullName: credits[0]?.fullName || 'Funcionário Público', nuit },
+                credits
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   POST /api/esistafe/credits/:id/grant
+// @desc    Conceder/desembolsar crédito com fixação de desconto confirmada (100)
+router.post(
+    '/credits/:id/grant',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('Credit', 'grant_esistafe_credit', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const rawMethod = String(req.body?.method || '').trim();
+            if (!rawMethod) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Seleccione o método de pagamento para a concessão do crédito.'
+                });
+            }
+
+            const credit = await Credit.findOne({ _id: req.params.id, institution: instId }).populate('client', 'name');
+            if (!credit) {
+                return res.status(404).json({ success: false, message: 'Crédito não encontrado nesta instituição.' });
+            }
+            if (['disbursed', 'active', 'paid', 'overdue'].includes(credit.status) || credit.disbursedAt) {
+                return res.status(400).json({ success: false, message: 'Este crédito já foi concedido anteriormente.' });
+            }
+
+            const hasConfirmedFixation = await DiscountFixationRequest.findOne({
+                institution: instId,
+                credit: credit._id,
+                fixationStatus: '100',
+                operatingType: { $ne: 'D' }
+            }).lean();
+
+            if (!hasConfirmedFixation) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Este crédito ainda não possui uma fixação de desconto confirmada com sucesso (100).'
+                });
+            }
+
+            const methodMap = {
+                'Transferência Bancária': 'bank_transfer',
+                'Cheque': 'cheque',
+                'Numerário': 'cash',
+                'M-Pesa': 'mpesa',
+                'e-Mola': 'emola',
+                bank_transfer: 'bank_transfer',
+                cheque: 'cheque',
+                cash: 'cash',
+                mpesa: 'mpesa',
+                emola: 'emola'
+            };
+            const mappedMethod = methodMap[rawMethod] || 'bank_transfer';
+            const now = new Date();
+            const amount = Number(credit.approvedAmount || credit.amount || 0);
+            const monthly = Number(credit.monthlyPayment || hasConfirmedFixation.discountValue || 0);
+            const term = Math.max(1, Number(credit.term || 1));
+
+            // Gerar parcelas mensais se ainda não existirem
+            const existingInstallments = await Installment.countDocuments({ credit: credit._id });
+            const createdInstallmentIds = [];
+            if (existingInstallments === 0 && monthly > 0) {
+                const principalPerInstallment = Number((amount / term).toFixed(2));
+                const interestPerInstallment = Math.max(0, Number((monthly - principalPerInstallment).toFixed(2)));
+                for (let i = 1; i <= term; i++) {
+                    const dueDate = new Date(now.getFullYear(), now.getMonth() + i, Math.min(28, now.getDate()));
+                    const instDoc = await Installment.create({
+                        credit: credit._id,
+                        institution: instId,
+                        installmentNumber: i,
+                        dueDate,
+                        amount: monthly,
+                        principal: principalPerInstallment,
+                        interest: interestPerInstallment,
+                        totalAmount: monthly,
+                        status: 'pending'
+                    });
+                    createdInstallmentIds.push(instDoc._id);
+                }
+            }
+
+            const endDate = new Date(now.getFullYear(), now.getMonth() + term, Math.min(28, now.getDate()));
+            const updateFields = {
+                status: 'active',
+                disbursedAt: now,
+                startDate: now,
+                firstDueDate: new Date(now.getFullYear(), now.getMonth() + 1, Math.min(28, now.getDate())),
+                endDate,
+                nextDueDate: new Date(now.getFullYear(), now.getMonth() + 1, Math.min(28, now.getDate())),
+                disbursementMethod: mappedMethod,
+                'makerChecker.disbursedBy': req.user._id,
+                'makerChecker.disbursedAt': now,
+                'makerChecker.status': 'disbursed'
+            };
+            if (createdInstallmentIds.length > 0) {
+                updateFields.installments = createdInstallmentIds;
+            }
+
+            await Credit.updateOne(
+                { _id: credit._id },
+                {
+                    $set: updateFields,
+                    $push: {
+                        workflowHistory: {
+                            stage: 'disbursement',
+                            action: 'grant_esistafe',
+                            performedBy: req.user._id,
+                            comment: `Crédito concedido via ${rawMethod} (Ref. Fixação: ${hasConfirmedFixation.bankReference})`,
+                            timestamp: now
+                        }
+                    }
+                }
+            );
+
+            // Registar saída de caixa sem bloquear a concessão se o caixa não estiver configurado
+            try {
+                const cashMethodMap = {
+                    bank_transfer: 'transferencia',
+                    cheque: 'cheque',
+                    cash: 'dinheiro',
+                    mpesa: 'mpesa',
+                    emola: 'emola'
+                };
+                await cashflowService.registerTransaction({
+                    institution: instId,
+                    type: 'saida',
+                    category: 'desembolso',
+                    amount,
+                    description: `Concessão Crédito Retenção na Fonte — ${credit.client?.name || ''} (${hasConfirmedFixation.bankReference})`,
+                    reference: credit.loanNumber || hasConfirmedFixation.bankReference,
+                    paymentMethod: cashMethodMap[mappedMethod] || 'transferencia',
+                    date: now,
+                    createdBy: req.user._id
+                });
+            } catch (cashErr) {
+                console.warn('Aviso ao registar saída de caixa na concessão e-SISTAFE:', cashErr.message);
+            }
+
+            res.json({
+                success: true,
+                message: `Crédito concedido com sucesso via ${rawMethod}!`,
+                data: {
+                    id: String(credit._id),
+                    grantMethod: rawMethod,
+                    grantDate: now
+                }
+            });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message || 'Erro ao conceder crédito.' });
+        }
+    }
+);
+
+// @route   GET /api/esistafe/reports/fixations
+// @desc    Relatório de estado de fixações de desconto por período e estado
+router.get('/reports/fixations', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const startDate = String(req.query.startDate || '').trim();
+        const endDate = String(req.query.endDate || '').trim();
+        const fixationStatus = String(req.query.fixationStatus || 'ALL').trim();
+
+        const filter = { institution: instId };
+
+        if (fixationStatus && fixationStatus !== 'ALL') {
+            if (fixationStatus === 'SUCESSO' || fixationStatus === '100') {
+                filter.fixationStatus = '100';
+                filter.operatingType = { $ne: 'D' };
+            } else if (fixationStatus === 'PENDENTE') {
+                filter.fixationStatus = { $in: [null, '', 'PENDENTE'] };
+                filter.operatingType = { $ne: 'D' };
+            } else if (fixationStatus === 'INSUCESSO') {
+                filter.$or = [
+                    { operatingType: 'D' },
+                    { fixationStatus: { $nin: [null, '', 'PENDENTE', '100'] } }
+                ];
+            }
+        }
+
+        if (startDate || endDate) {
+            const dateFilter = {};
+            if (startDate) {
+                const s = new Date(startDate);
+                if (!Number.isNaN(s.getTime())) {
+                    s.setHours(0, 0, 0, 0);
+                    dateFilter.$gte = s;
+                }
+            }
+            if (endDate) {
+                const e = new Date(endDate);
+                if (!Number.isNaN(e.getTime())) {
+                    e.setHours(23, 59, 59, 999);
+                    dateFilter.$lte = e;
+                }
+            }
+            if (Object.keys(dateFilter).length > 0) {
+                filter.createdAt = dateFilter;
+            }
+        }
+
+        const rows = await DiscountFixationRequest.find(filter)
+            .sort({ createdAt: -1 })
+            .limit(1000)
+            .lean();
+
+        const formatted = rows.map((r) => {
+            let normalizedStatus = 'PENDENTE';
+            if (r.operatingType === 'D' || r.fixationStatus === 'CANCELADO') normalizedStatus = 'CANCELADO';
+            else if (r.fixationStatus === '100') normalizedStatus = '100';
+            else if (r.fixationStatus && r.fixationStatus !== 'PENDENTE') normalizedStatus = r.fixationStatus;
+
+            return {
+                id: String(r._id),
+                nuit: r.employeeNuit || '',
+                fullName: r.employeeName || '',
+                organicCode: r.organicCode || '',
+                bankReference: r.bankReference,
+                businessCode: r.businessCode || '',
+                discountValue: Number(r.discountValue) || 0,
+                startDate: r.startDate,
+                endDate: r.endDate,
+                operatingType: r.operatingType,
+                deductionCode: r.deductionCode || '527',
+                fixationStatus: normalizedStatus,
+                reason: r.reason || '',
+                remarks: r.remarks || '',
+                creationTime: r.createdAt
+            };
+        });
+
+        res.json({
+            success: true,
+            data: formatted
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
 
 export default router;
