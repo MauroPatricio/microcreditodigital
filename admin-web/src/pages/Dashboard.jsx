@@ -60,20 +60,28 @@ const Dashboard = () => {
         fetchAll();
     }, []);
 
+    const getIconBg = (color) => {
+        if (color === 'var(--success)') return '#d1fae5';
+        if (color === 'var(--danger)') return '#fee2e2';
+        if (color === 'var(--warning)') return '#fef3c7';
+        if (color === '#8b5cf6') return '#ede9fe';
+        return '#e0f2fe';
+    };
+
     const StatCard = ({ title, value, icon: Icon, color, subtitle, onClick }) => (
-        <div className="card" style={{ flex: 1, cursor: onClick ? 'pointer' : 'default', transition: 'transform 0.15s' }}
+        <div className="kpi-card" style={{ flex: 1, cursor: onClick ? 'pointer' : 'default', transition: 'transform 0.15s, border-color 0.15s' }}
             onClick={onClick}
-            onMouseEnter={e => { if (onClick) e.currentTarget.style.transform = 'translateY(-2px)'; }}
-            onMouseLeave={e => { if (onClick) e.currentTarget.style.transform = ''; }}
+            onMouseEnter={e => { if (onClick) { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.borderColor = 'var(--primary)'; } }}
+            onMouseLeave={e => { if (onClick) { e.currentTarget.style.transform = ''; e.currentTarget.style.borderColor = ''; } }}
         >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.4px' }}>{title}</span>
-                <div style={{ width: 34, height: 34, borderRadius: '10px', background: `${color}22`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <Icon size={16} style={{ color }} />
-                </div>
+            <div style={{ minWidth: 0 }}>
+                <div className="kpi-label">{title}</div>
+                <div className="kpi-value" style={{ fontSize: '22px' }}>{value}</div>
+                <div className="kpi-hint">{subtitle}</div>
             </div>
-            <div style={{ fontSize: '1.8rem', fontWeight: 800, marginBottom: '0.25rem', color: 'var(--text-main)' }}>{value}</div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{subtitle}</div>
+            <div className="kpi-icon" style={{ background: getIconBg(color), color }}>
+                <Icon size={20} />
+            </div>
         </div>
     );
 
@@ -214,7 +222,7 @@ const Dashboard = () => {
                                     </div>
                                     <div style={{ textAlign: 'right' }}>
                                         <p style={{ fontWeight: 800, color: 'var(--accent)' }}>{(agent.recoveryRate * 100).toFixed(1)}%</p>
-                                        <div style={{ width: '60px', height: '4px', background: '#333', borderRadius: '2px', marginTop: '0.2rem' }}>
+                                        <div style={{ width: '60px', height: '4px', background: 'var(--border)', borderRadius: '2px', marginTop: '0.2rem' }}>
                                             <div style={{ width: `${agent.recoveryRate * 100}%`, height: '100%', background: 'var(--accent)', borderRadius: '2px' }}></div>
                                         </div>
                                     </div>

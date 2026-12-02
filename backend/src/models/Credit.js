@@ -265,7 +265,7 @@ const creditSchema = new mongoose.Schema({
     },
     disbursementMethod: {
         type: String,
-        enum: ['mpesa', 'emola', 'bank_transfer']
+        enum: ['mpesa', 'emola', 'bank_transfer', 'cheque', 'cash']
     },
     contractStatus: {
         type: String,

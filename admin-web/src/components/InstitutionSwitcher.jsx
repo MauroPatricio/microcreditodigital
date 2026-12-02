@@ -41,7 +41,7 @@ const InstitutionSwitcher = () => {
     const activeInst = institutions.find(i => i._id === (user.activeInstitution?._id || user.activeInstitution));
 
     return (
-        <div style={{ position: 'relative', marginBottom: '0.5rem' }}>
+        <div style={{ position: 'relative', marginBottom: '0.25rem' }}>
             <button
                 onClick={() => setIsOpen(!isOpen)}
                 style={{
@@ -49,19 +49,19 @@ const InstitutionSwitcher = () => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '0.75rem 0.85rem',
-                    background: 'rgba(245, 158, 11, 0.12)',
-                    border: '1px solid rgba(245, 158, 11, 0.45)',
-                    borderRadius: '10px',
+                    padding: '8px 10px',
+                    background: 'rgba(255, 255, 255, 0.05)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: '8px',
                     color: '#ffffff',
                     cursor: 'pointer'
                 }}
             >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', overflow: 'hidden' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
                     <div style={{
-                        width: '34px',
-                        height: '34px',
-                        background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                        width: '30px',
+                        height: '30px',
+                        background: 'linear-gradient(135deg, #0ea5e9, #059669)',
                         borderRadius: '8px',
                         display: 'flex',
                         alignItems: 'center',
@@ -78,21 +78,21 @@ const InstitutionSwitcher = () => {
                                 style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                             />
                         ) : (
-                            <span style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.9rem' }}>
+                            <span style={{ color: '#ffffff', fontWeight: 700, fontSize: '12px' }}>
                                 {(activeInst?.name || 'I').charAt(0).toUpperCase()}
                             </span>
                         )}
                     </div>
                     <div style={{ textAlign: 'left', overflow: 'hidden' }}>
-                        <p style={{ fontSize: '0.68rem', color: '#fbbf24', marginBottom: '1px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        <p style={{ fontSize: '10px', color: '#94a3b8', marginBottom: '1px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                             Instituição Ativa
                         </p>
-                        <p style={{ fontSize: '0.88rem', fontWeight: 700, color: '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <p style={{ fontSize: '13px', fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {activeInst?.name || 'Selecionar...'}
                         </p>
                     </div>
                 </div>
-                <FiChevronDown size={18} style={{ transform: isOpen ? 'rotate(180deg)' : 'none', transition: '0.2s', color: '#fbbf24', flexShrink: 0 }} />
+                <FiChevronDown size={16} style={{ transform: isOpen ? 'rotate(180deg)' : 'none', transition: '0.2s', color: '#94a3b8', flexShrink: 0 }} />
             </button>
 
             {isOpen && (
@@ -122,10 +122,10 @@ const InstitutionSwitcher = () => {
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
                                     padding: '0.65rem 0.85rem',
-                                    background: inst._id === activeInst?._id ? 'rgba(245, 158, 11, 0.15)' : 'transparent',
-                                    border: '1px solid ' + (inst._id === activeInst?._id ? '#f59e0b' : 'transparent'),
+                                    background: inst._id === activeInst?._id ? 'var(--primary)' : 'transparent',
+                                    border: '1px solid ' + (inst._id === activeInst?._id ? 'var(--primary)' : 'transparent'),
                                     borderRadius: '8px',
-                                    color: inst._id === activeInst?._id ? '#fbbf24' : '#f8fafc',
+                                    color: inst._id === activeInst?._id ? '#ffffff' : '#cbd5e1',
                                     cursor: inst._id === activeInst?._id ? 'default' : 'pointer',
                                     textAlign: 'left',
                                     marginBottom: '4px',

@@ -165,19 +165,18 @@ export default function NotificationBell() {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    width: '40px',
-                    height: '40px',
+                    width: '36px',
+                    height: '36px',
                     borderRadius: '50%',
-                    background: 'var(--bg-card)',
+                    background: 'var(--surface-muted, var(--bg-card))',
                     border: '1px solid var(--border-light)',
                     color: 'var(--text-main)',
                     cursor: 'pointer',
-                    transition: 'all 0.3s ease',
-                    boxShadow: '0 2px 5px rgba(0,0,0,0.05)'
+                    transition: 'all 0.15s ease'
                 }}
                 title="Notificações"
             >
-                <FiBell size={18} />
+                <FiBell size={17} />
                 {unreadCount > 0 && (
                     <span style={{
                         position: 'absolute',

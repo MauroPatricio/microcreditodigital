@@ -25,7 +25,7 @@ const Modal = ({ isOpen, onClose, title, message, type = 'error', children, maxW
             alignItems: 'center',
             justifyContent: 'center',
             padding: '1rem',
-            background: 'rgba(2, 6, 23, 0.85)',
+            background: 'rgba(15, 23, 42, 0.55)',
             backdropFilter: 'blur(3px)',
             animation: 'modalFadeIn 0.25s ease-out'
         }}>
@@ -35,19 +35,19 @@ const Modal = ({ isOpen, onClose, title, message, type = 'error', children, maxW
                 maxHeight: '92vh',
                 overflowY: 'auto',
                 padding: '2rem 1.75rem',
-                borderRadius: '24px',
+                borderRadius: '12px',
                 textAlign: 'center',
                 position: 'relative',
                 animation: 'modalScaleIn 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
                 border: '1px solid var(--border-light)',
-                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)'
+                boxShadow: '0 10px 25px rgba(15, 23, 42, 0.16)'
             }}>
                 <button
                     onClick={onClose}
                     style={{
                         position: 'absolute',
-                        top: '1.5rem',
-                        right: '1.5rem',
+                        top: '1.25rem',
+                        right: '1.25rem',
                         background: 'none',
                         border: 'none',
                         color: 'var(--text-muted)',
@@ -59,7 +59,7 @@ const Modal = ({ isOpen, onClose, title, message, type = 'error', children, maxW
                         zIndex: 2
                     }}
                     onMouseEnter={(e) => e.currentTarget.style.color = 'var(--text-heading)'}
-                    onMouseLeave={(e) => e.currentTarget.style.color = 'rgba(255, 255, 255, 0.4)'}
+                    onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
                 >
                     <FiX size={20} />
                 </button>
@@ -106,7 +106,7 @@ const Modal = ({ isOpen, onClose, title, message, type = 'error', children, maxW
                                 fontWeight: 700,
                                 background: colors[type],
                                 border: 'none',
-                                color: 'var(--text-heading)',
+                                color: '#ffffff',
                                 cursor: 'pointer',
                                 boxShadow: `0 10px 20px -5px ${colors[type]}40`,
                                 transition: 'all 0.3s'

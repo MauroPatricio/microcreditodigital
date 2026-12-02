@@ -17,16 +17,16 @@ const OPERATING_LABELS = {
 };
 
 const getStatusBadge = (row) => {
-    if (row.operatingType === 'D' && row.fixationStatus === '100') {
-        return { label: 'Cancelado (e-SISTAFE)', bg: 'rgba(100,116,139,0.16)', color: '#94a3b8' };
+    if (row.operatingType === 'D' || row.fixationStatus === 'CANCELADO') {
+        return { label: 'Cancelado (e-SISTAFE)', bg: '#e2e8f0', color: '#334155' };
     }
-    if (!row.fixationStatus) {
-        return { label: 'Pendente API Gateway', bg: 'rgba(245,158,11,0.16)', color: '#f59e0b' };
+    if (!row.fixationStatus || row.fixationStatus === 'PENDENTE') {
+        return { label: 'Pendente API Gateway', bg: '#fef3c7', color: '#92400e' };
     }
     if (row.fixationStatus === '100') {
-        return { label: 'Desconto Fixado (100)', bg: 'rgba(16,185,129,0.16)', color: '#10b981' };
+        return { label: 'Desconto Fixado (100)', bg: '#d1fae5', color: '#065f46' };
     }
-    return { label: `Erro (${row.fixationStatus})`, bg: 'rgba(239,68,68,0.16)', color: '#ef4444' };
+    return { label: `Erro (${row.fixationStatus})`, bg: '#fee2e2', color: '#991b1b' };
 };
 
 const EsistafeRetention = () => {
@@ -398,9 +398,9 @@ const EsistafeRetention = () => {
                             Retenção na Fonte (e-SISTAFE)
                         </h1>
                         <span style={{
-                            padding: '0.2rem 0.65rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800,
-                            background: configForm.mode === 'production' ? 'rgba(16,185,129,0.16)' : 'rgba(56,189,248,0.16)',
-                            color: configForm.mode === 'production' ? '#10b981' : '#38bdf8'
+                            padding: '0.25rem 0.7rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 700,
+                            background: configForm.mode === 'production' ? '#d1fae5' : '#e0f2fe',
+                            color: configForm.mode === 'production' ? '#065f46' : '#075985'
                         }}>
                             {configForm.mode === 'production' ? 'PRODUÇÃO CEDSIF' : 'MODO SANDBOX'}
                         </span>
