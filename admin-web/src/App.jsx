@@ -101,6 +101,12 @@ const SuperAdminPackages = lazy(() => import('./pages/SuperAdminPackages.jsx'));
 const CreditSimulatorSettings = lazy(() => import('./pages/CreditSimulatorSettings.jsx'));
 const RiskManagement = lazy(() => import('./pages/RiskManagement.jsx'));
 const EsistafeRetention = lazy(() => import('./pages/EsistafeRetention.jsx'));
+const EsistafeRequestCredit = lazy(() => import('./pages/EsistafeRequestCredit.jsx'));
+const EsistafeFinancialStatement = lazy(() => import('./pages/EsistafeFinancialStatement.jsx'));
+const EsistafeRequestFixation = lazy(() => import('./pages/EsistafeRequestFixation.jsx'));
+const EsistafeFixationsList = lazy(() => import('./pages/EsistafeFixationsList.jsx'));
+const EsistafeGrantCredit = lazy(() => import('./pages/EsistafeGrantCredit.jsx'));
+const EsistafeFixationReports = lazy(() => import('./pages/EsistafeFixationReports.jsx'));
 
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -148,6 +154,12 @@ function App() {
             <Route path="/credit-simulator" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'super_admin']}><CreditSimulatorSettings /></ProtectedRoute>} />
             <Route path="/risk-management" element={<ProtectedRoute roles={['owner', 'admin', 'manager', 'supervisor', 'super_admin', 'analyst', 'auditor']}><RiskManagement /></ProtectedRoute>} />
             <Route path="/esistafe" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'auditor', 'super_admin']}><EsistafeRetention /></ProtectedRoute>} />
+            <Route path="/esistafe/solicitar-credito" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'agent', 'representative', 'supervisor', 'super_admin']}><EsistafeRequestCredit /></ProtectedRoute>} />
+            <Route path="/esistafe/situacao-financeira" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'agent', 'representative', 'supervisor', 'auditor', 'super_admin']}><EsistafeFinancialStatement /></ProtectedRoute>} />
+            <Route path="/esistafe/solicitar-fixacao" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'super_admin']}><EsistafeRequestFixation /></ProtectedRoute>} />
+            <Route path="/esistafe/fixacoes" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'auditor', 'super_admin']}><EsistafeFixationsList /></ProtectedRoute>} />
+            <Route path="/esistafe/conceder-credito" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'super_admin']}><EsistafeGrantCredit /></ProtectedRoute>} />
+            <Route path="/esistafe/relatorio-fixacoes" element={<ProtectedRoute roles={['owner', 'manager', 'admin', 'financial', 'analyst', 'auditor', 'super_admin']}><EsistafeFixationReports /></ProtectedRoute>} />
             <Route path="/my-subscription" element={<ProtectedRoute roles={['owner', 'admin', 'super_admin']}><MySubscription /></ProtectedRoute>} />
             <Route path="/institutions/new" element={<ProtectedRoute roles={['owner']}><InstitutionOnboarding /></ProtectedRoute>} />
             <Route path="/system-status" element={<ProtectedRoute roles={['owner', 'admin']}><SystemStatus /></ProtectedRoute>} />

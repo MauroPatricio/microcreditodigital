@@ -1223,8 +1223,8 @@ const ContractTemplateManager = () => {
                     font-size: 0.68rem;
                     font-weight: 800;
                     padding: 0.25rem 0.55rem;
-                    background: rgba(255,255,255,0.06);
-                    color: var(--text-muted, #94a3b8);
+                    background: var(--bg-secondary, #f1f5f9);
+                    color: var(--text-muted, #64748b);
                     border-radius: 8px;
                 }
                 .ct-card-title {
@@ -1270,9 +1270,9 @@ const ContractTemplateManager = () => {
                     width: 34px;
                     height: 34px;
                     border-radius: 10px;
-                    background: rgba(255,255,255,0.05);
-                    border: 1px solid var(--border-light, #1e293b);
-                    color: var(--text-main, #f8fafc);
+                    background: var(--bg-secondary, #f8fafc);
+                    border: 1px solid var(--border-light, #e2e8f0);
+                    color: var(--text-main, #0f172a);
                     display: flex;
                     align-items: center;
                     justify-content: center;
@@ -1318,17 +1318,17 @@ const ContractTemplateManager = () => {
                     gap: 0.4rem;
                     padding: 0.55rem 0.95rem;
                     border-radius: 10px;
-                    background: rgba(255,255,255,0.05);
-                    border: 1px solid var(--border-light, #1e293b);
-                    color: var(--text-main, #f8fafc);
+                    background: var(--bg-secondary, #f8fafc);
+                    border: 1px solid var(--border-light, #e2e8f0);
+                    color: var(--text-main, #0f172a);
                     font-size: 0.82rem;
                     font-weight: 700;
                     cursor: pointer;
                     transition: all 0.2s;
                 }
                 .ct-btn-back:hover {
-                    background: rgba(255,255,255,0.1);
-                    color: #38bdf8;
+                    background: var(--primary-soft, #e0f2fe);
+                    color: var(--primary, #0f4c81);
                 }
                 .ct-studio-title {
                     font-size: 1.35rem;

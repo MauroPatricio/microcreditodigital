@@ -112,7 +112,7 @@ const LoanList = () => {
             case 'rejected': return { bg: 'rgba(239, 68, 68, 1)', color: 'white', label: 'Rejeitado' };
             case 'approved': return { bg: 'rgba(16, 185, 129, 1)', color: 'white', label: 'Aprovado' };
             case 'overdue': return { bg: '#ef4444', color: 'white', label: 'Em Atraso' };
-            default: return { bg: 'rgba(255, 255, 255, 0.1)', color: 'var(--text-muted)', label: status };
+            default: return { bg: '#e2e8f0', color: '#334155', label: status };
         }
     };
 
