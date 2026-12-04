@@ -110,15 +110,15 @@ const userSchema = new mongoose.Schema({
         documents: [{ type: String }] // URLs para anexos (frente, verso BI)
     },
     collateralType: String,
-    businessInfo: {
+    businessInfo: new mongoose.Schema({
         name: String,
-        type: String, // Tipo de actividade
+        type: { type: String }, // Tipo de actividade
         location: String,
         yearsInOperation: Number,
         monthlyRevenue: Number,
         monthlyExpenses: Number,
         estimatedNetIncome: Number
-    },
+    }, { _id: false }),
     references: [{
         name: String,
         relationship: String,
