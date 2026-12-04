@@ -8,6 +8,7 @@ import * as Location from 'expo-location';
 import api from '../../services/api';
 import { useAlert } from '../../context/AlertContext';
 import { useAuth } from '../../context/AuthContext';
+import { appendFileToFormData, getMultipartRequestConfig } from '../../utils/webUpload';
 
 const REQUIRED_DOC_TYPES = [
     { type: 'identity_card', label: 'Bilhete de Identidade', icon: 'file-text' },
@@ -85,6 +86,32 @@ const DocumentCenter = ({ navigation }) => {
     };
 
     const takeSelfie = async () => {
+        if (Platform.OS === 'web') {
+            try {
+                const result = await ImagePicker.launchImageLibraryAsync({
+                    mediaTypes: ImagePicker.MediaTypeOptions ? ImagePicker.MediaTypeOptions.Images : 'Images',
+                    quality: 0.7,
+                });
+                if (!result.canceled && result.assets?.[0]) {
+                    const asset = result.assets[0];
+                    const newDocs = [...documents];
+                    const selfieIndex = documents.findIndex(d => d.type === 'selfie');
+                    if (selfieIndex !== -1) {
+                        newDocs[selfieIndex].file = asset.uri;
+                        newDocs[selfieIndex].rawFile = asset.file || null;
+                        newDocs[selfieIndex].fileName = asset.fileName || 'selfie.jpg';
+                        newDocs[selfieIndex].mimeType = asset.mimeType || asset.file?.type || 'image/jpeg';
+                        newDocs[selfieIndex].status = 'pending';
+                        setDocuments(newDocs);
+                    }
+                }
+            } catch (e) {
+                console.error('Erro ao selecionar selfie na Web:', e);
+                showAlert('Erro', 'Não foi possível selecionar a imagem da selfie.');
+            }
+            return;
+        }
+
         if (!permission?.granted) {
             const result = await requestPermission();
             if (!result.granted) return showAlert('Permissão', 'Acesso à câmera é necessário.');
@@ -98,6 +125,7 @@ const DocumentCenter = ({ navigation }) => {
             const newDocs = [...documents];
             const selfieIndex = documents.findIndex(d => d.type === 'selfie');
             newDocs[selfieIndex].file = photo.uri;
+            newDocs[selfieIndex].rawFile = null;
             newDocs[selfieIndex].fileName = 'selfie.jpg';
             newDocs[selfieIndex].mimeType = 'image/jpeg';
             newDocs[selfieIndex].status = 'pending';
@@ -127,11 +155,13 @@ const DocumentCenter = ({ navigation }) => {
             quality: 0.7,
         });
 
-        if (!result.canceled) {
+        if (!result.canceled && result.assets?.[0]) {
+            const asset = result.assets[0];
             const newDocs = [...documents];
-            newDocs[index].file = result.assets[0].uri;
-            newDocs[index].fileName = `doc_${newDocs[index].type}.jpg`;
-            newDocs[index].mimeType = 'image/jpeg';
+            newDocs[index].file = asset.uri;
+            newDocs[index].rawFile = asset.file || null;
+            newDocs[index].fileName = asset.fileName || `doc_${newDocs[index].type}.jpg`;
+            newDocs[index].mimeType = asset.mimeType || asset.file?.type || 'image/jpeg';
             newDocs[index].status = 'pending';
             setDocuments(newDocs);
         }
@@ -149,8 +179,9 @@ const DocumentCenter = ({ navigation }) => {
                 const asset = result.assets[0];
                 const newDocs = [...documents];
                 newDocs[index].file = asset.uri;
+                newDocs[index].rawFile = asset.file || null;
                 newDocs[index].fileName = asset.name || `doc_${newDocs[index].type}.pdf`;
-                newDocs[index].mimeType = asset.mimeType || 'application/pdf';
+                newDocs[index].mimeType = asset.mimeType || asset.file?.type || 'application/pdf';
                 newDocs[index].status = 'pending';
                 setDocuments(newDocs);
             }
@@ -162,6 +193,7 @@ const DocumentCenter = ({ navigation }) => {
     const cancelPickedFile = (index) => {
         const newDocs = [...documents];
         newDocs[index].file = null;
+        newDocs[index].rawFile = null;
         newDocs[index].fileName = null;
         newDocs[index].mimeType = null;
         // Restaurar status com base se já existia remoteUrl
@@ -170,41 +202,51 @@ const DocumentCenter = ({ navigation }) => {
     };
 
     const uploadDoc = async (doc, index) => {
-        if (!doc.file) return;
+        if (!doc.file && !doc.rawFile) return;
 
         setUploadingIndex(index);
         try {
-            // Capturar localização
-            const { status } = await Location.requestForegroundPermissionsAsync();
+            // Capturar localização (protegida contra recusa/erro na Web)
             let locationData = null;
-            if (status === 'granted') {
-                const loc = await Location.getCurrentPositionAsync({});
-                locationData = JSON.stringify({
-                    lat: loc.coords.latitude,
-                    lng: loc.coords.longitude,
-                    accuracy: loc.coords.accuracy
-                });
+            try {
+                const { status } = await Location.requestForegroundPermissionsAsync();
+                if (status === 'granted') {
+                    const loc = await Location.getCurrentPositionAsync({});
+                    locationData = JSON.stringify({
+                        lat: loc.coords.latitude,
+                        lng: loc.coords.longitude,
+                        accuracy: loc.coords.accuracy
+                    });
+                }
+            } catch (locError) {
+                console.warn('Localização indisponível no upload:', locError?.message || locError);
             }
 
             const formData = new FormData();
-            formData.append('document', {
-                uri: Platform.OS === 'ios' ? doc.file.replace('file://', '') : doc.file,
-                name: doc.fileName || `doc_${doc.type}.jpg`,
-                type: doc.mimeType || 'image/jpeg',
-            });
+            await appendFileToFormData(
+                formData,
+                'document',
+                {
+                    uri: doc.file,
+                    rawFile: doc.rawFile,
+                    name: doc.fileName,
+                    type: doc.mimeType,
+                },
+                `doc_${doc.type}.jpg`,
+                doc.mimeType || 'image/jpeg'
+            );
             formData.append('type', doc.type);
             if (locationData) {
                 formData.append('location', locationData);
             }
 
-            await api.post('/clients/documents/me', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
-            });
+            await api.post('/clients/documents/me', formData, getMultipartRequestConfig());
 
             // Atualiza status localmente para 'uploaded' e limpa file local
             const newDocs = [...documents];
             newDocs[index].status = 'uploaded';
             newDocs[index].file = null;
+            newDocs[index].rawFile = null;
             setDocuments(newDocs);
 
             showAlert('Sucesso', 'Documento submetido para análise!');

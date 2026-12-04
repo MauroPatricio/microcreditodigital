@@ -5,6 +5,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { paymentService } from '../../services';
 import { Upload, Camera, FileText } from 'lucide-react-native';
 import { useAlert } from '../../context/AlertContext';
+import { appendFileToFormData } from '../../utils/webUpload';
 
 export default function PaymentScreen({ route, navigation }) {
     const { creditId, installmentId, amount } = route.params;
@@ -31,8 +32,9 @@ export default function PaymentScreen({ route, navigation }) {
                 const asset = result.assets[0];
                 setReceiptFile({
                     uri: asset.uri,
+                    rawFile: asset.file || null,
                     name: asset.fileName || `receipt_${Date.now()}.jpg`,
-                    type: asset.mimeType || 'image/jpeg',
+                    type: asset.mimeType || asset.file?.type || 'image/jpeg',
                 });
             }
         } catch (error) {
@@ -51,8 +53,9 @@ export default function PaymentScreen({ route, navigation }) {
                 const asset = result.assets[0];
                 setReceiptFile({
                     uri: asset.uri,
+                    rawFile: asset.file || null,
                     name: asset.name || `receipt_${Date.now()}.pdf`,
-                    type: asset.mimeType || 'application/pdf',
+                    type: asset.mimeType || asset.file?.type || 'application/pdf',
                 });
             }
         } catch (error) {
@@ -75,7 +78,7 @@ export default function PaymentScreen({ route, navigation }) {
             showAlert('Erro', 'Por favor preencha um valor válido superior a 0 MT.');
             return;
         }
-        if (!receiptFile?.uri) {
+        if (!receiptFile?.uri && !receiptFile?.rawFile) {
             showAlert('Erro', 'Por favor anexe o comprovativo do pagamento antes de submeter.');
             return;
         }
@@ -87,11 +90,7 @@ export default function PaymentScreen({ route, navigation }) {
             if (installmentId) formData.append('installmentId', installmentId);
             formData.append('amount', String(numericAmount));
             formData.append('paymentMethod', paymentMethod);
-            formData.append('receipt', {
-                uri: receiptFile.uri,
-                name: receiptFile.name,
-                type: receiptFile.type,
-            });
+            await appendFileToFormData(formData, 'receipt', receiptFile, receiptFile.name, receiptFile.type);
 
             await paymentService.submitPayment(formData);
             

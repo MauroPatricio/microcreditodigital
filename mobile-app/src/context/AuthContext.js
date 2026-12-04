@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { authService } from '../services';
 import { setOnAuthExpired } from '../services/api';
 import { registerForPushNotificationsAsync, updatePushTokenOnServer } from '../services/pushNotificationService';
+import { unsubscribeFromWebPush } from '../services/webPush';
 
 const AuthContext = createContext({});
 
@@ -126,6 +127,7 @@ export const AuthProvider = ({ children }) => {
 
     const logout = async () => {
         try {
+            await unsubscribeFromWebPush().catch(() => {});
             await authService.logout();
         } catch (error) {
             console.error('Logout error:', error);

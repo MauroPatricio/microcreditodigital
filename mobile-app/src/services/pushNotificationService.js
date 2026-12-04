@@ -3,21 +3,29 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import api from './api'; // Assumindo que existe um interceptor axios ou fetch em ./api.js
+import { syncWebPushIfGranted } from './webPush';
 
-// Configurar o comportamento das notificações quando a app está em foreground
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+// Configurar o comportamento das notificações quando a app está em foreground (apenas nativo)
+if (Platform.OS !== 'web' && typeof Notifications.setNotificationHandler === 'function') {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+}
 
 /**
  * Pede permissões e obtém o token do dispositivo
  * @returns {Promise<string|null>} O Expo Push Token ou null se falhar
  */
 export async function registerForPushNotificationsAsync() {
+  if (Platform.OS === 'web') {
+    await syncWebPushIfGranted();
+    return null;
+  }
+
   let token;
 
   if (Platform.OS === 'android') {

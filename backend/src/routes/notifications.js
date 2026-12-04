@@ -4,6 +4,7 @@ import Payment from '../models/Payment.js';
 import SubscriptionRequest from '../models/SubscriptionRequest.js';
 import User from '../models/User.js';
 import emailService from '../services/emailService.js';
+import webPushService from '../services/webPushService.js';
 import { protect } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -142,6 +143,87 @@ router.get('/badges', protect, async (req, res) => {
             message: 'Erro ao obter contagens de notificações',
             error: error.message,
         });
+    }
+});
+
+// @route   GET /api/notifications/vapid-public-key
+// @desc    Obter chave pública VAPID para subscrição Web Push no PWA
+// @access  Public
+router.get('/vapid-public-key', (req, res) => {
+    try {
+        const publicKey = webPushService.getVapidPublicKey();
+        res.json({ success: true, data: { publicKey } });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao obter chave VAPID', error: error.message });
+    }
+});
+
+// @route   POST /api/notifications/web-subscribe
+// @desc    Guardar subscrição Web Push do utilizador autenticado
+// @access  Private
+router.post('/web-subscribe', protect, async (req, res) => {
+    try {
+        const { subscription, userAgent } = req.body || {};
+        if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+            return res.status(400).json({
+                success: false,
+                message: 'Subscrição Web Push inválida (endpoint e keys obrigatórios).',
+            });
+        }
+
+        const entry = {
+            endpoint: String(subscription.endpoint),
+            keys: {
+                p256dh: String(subscription.keys.p256dh),
+                auth: String(subscription.keys.auth),
+            },
+            userAgent: String(userAgent || req.headers['user-agent'] || '').slice(0, 300),
+            createdAt: new Date(),
+        };
+
+        await User.updateOne(
+            { _id: req.user._id },
+            { $pull: { webPushSubscriptions: { endpoint: entry.endpoint } } }
+        );
+        await User.updateOne(
+            { _id: req.user._id },
+            {
+                $push: {
+                    webPushSubscriptions: {
+                        $each: [entry],
+                        $slice: -10,
+                    },
+                },
+            }
+        );
+
+        res.json({
+            success: true,
+            message: 'Notificações Web ativadas com sucesso.',
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao registar subscrição Web Push', error: error.message });
+    }
+});
+
+// @route   POST /api/notifications/web-unsubscribe
+// @desc    Remover subscrição Web Push do utilizador autenticado
+// @access  Private
+router.post('/web-unsubscribe', protect, async (req, res) => {
+    try {
+        const endpoint = req.body?.endpoint || req.body?.subscription?.endpoint;
+        if (!endpoint) {
+            return res.status(400).json({ success: false, message: 'Endpoint de subscrição obrigatório.' });
+        }
+
+        await User.updateOne(
+            { _id: req.user._id },
+            { $pull: { webPushSubscriptions: { endpoint: String(endpoint) } } }
+        );
+
+        res.json({ success: true, message: 'Subscrição Web Push removida.' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao remover subscrição Web Push', error: error.message });
     }
 });
 

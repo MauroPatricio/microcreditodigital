@@ -1,4 +1,5 @@
 import api from './api';
+import { appendFileToFormData, getMultipartRequestConfig } from '../utils/webUpload';
 
 // Auth Services
 export const authService = {
@@ -52,20 +53,15 @@ export const creditService = {
 
     uploadCollateralPhoto: async (file) => {
         const formData = new FormData();
-        const uriParts = file.uri.split('.');
-        const fileType = uriParts[uriParts.length - 1] || 'jpg';
+        await appendFileToFormData(
+            formData,
+            'photo',
+            file,
+            file?.fileName || file?.name || `collateral_${Date.now()}.jpg`,
+            file?.mimeType || file?.file?.type || 'image/jpeg'
+        );
 
-        formData.append('photo', {
-            uri: file.uri,
-            name: file.fileName || `collateral_${Date.now()}.${fileType}`,
-            type: file.mimeType || file.type || `image/${fileType === 'jpg' ? 'jpeg' : fileType}`
-        });
-
-        const response = await api.post('/credits/upload-collateral-photo', formData, {
-            headers: {
-                'Content-Type': 'multipart/form-data',
-            },
-        });
+        const response = await api.post('/credits/upload-collateral-photo', formData, getMultipartRequestConfig());
         return response.data;
     },
 };
@@ -79,11 +75,7 @@ export const paymentService = {
 
     submitPayment: async (paymentData) => {
         const isFormData = typeof FormData !== 'undefined' && paymentData instanceof FormData;
-        const response = await api.post('/payments', paymentData, isFormData ? {
-            headers: {
-                'Content-Type': 'multipart/form-data',
-            },
-        } : {});
+        const response = await api.post('/payments', paymentData, isFormData ? getMultipartRequestConfig() : {});
         return response.data;
     },
 
@@ -132,13 +124,15 @@ export const clientService = {
     uploadDocument: async (userId, documentData) => {
         const formData = new FormData();
         formData.append('type', documentData.type);
-        formData.append('document', documentData.file);
+        await appendFileToFormData(
+            formData,
+            'document',
+            documentData.file,
+            documentData.fileName || `doc_${documentData.type || 'file'}.jpg`,
+            documentData.mimeType || 'image/jpeg'
+        );
 
-        const response = await api.post(`/clients/${userId}/documents`, formData, {
-            headers: {
-                'Content-Type': 'multipart/form-data',
-            },
-        });
+        const response = await api.post(`/clients/${userId}/documents`, formData, getMultipartRequestConfig());
         return response.data;
     },
 };

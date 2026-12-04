@@ -1,2 +1,5 @@
 backend/*-firebase-adminsdk-*.json
 node_modules/
+
+.vapid-keys.json
+backend/.vapid-keys.json

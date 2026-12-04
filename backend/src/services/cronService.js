@@ -196,10 +196,10 @@ class CronService {
 
         const messageContent = communicationService.replaceVariables(template.content, data);
         
-        // Push Notification Firebase
-        if (channels && channels.push && client.pushToken) {
+        // Push Notification (Expo / Firebase / Web Push)
+        if (channels && channels.push && client?._id) {
             const pushNotificationService = (await import('./pushNotification.js')).default;
-            await pushNotificationService.sendToDevice(client.pushToken, {
+            await pushNotificationService.sendToUser(client._id, {
                 title: templateType.includes('overdue') ? 'Pagamento em Atraso' : 'Lembrete de Pagamento',
                 message: messageContent,
                 metadata: {
