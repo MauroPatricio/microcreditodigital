@@ -1,5 +1,7 @@
 import admin from 'firebase-admin';
 import { Expo } from 'expo-server-sdk';
+import mongoose from 'mongoose';
+import webPushService from './webPushService.js';
 
 /**
  * Serviço unificado de notificações push via Expo Push API e Firebase Cloud Messaging (FCM v1)
@@ -162,6 +164,74 @@ class PushNotificationService {
         }
 
         return results;
+    }
+
+    async sendWebPushToUser(user, notification) {
+        const subs = Array.isArray(user?.webPushSubscriptions) ? user.webPushSubscriptions : [];
+        if (subs.length === 0) {
+            return { success: false, sentCount: 0, failedCount: 0 };
+        }
+
+        let sentCount = 0;
+        let failedCount = 0;
+        const expiredEndpoints = [];
+
+        for (const sub of subs) {
+            const res = await webPushService.sendWebPush(sub, notification);
+            if (res.success) {
+                sentCount += 1;
+            } else {
+                failedCount += 1;
+                if (res.expired && sub.endpoint) {
+                    expiredEndpoints.push(sub.endpoint);
+                }
+            }
+        }
+
+        if (expiredEndpoints.length > 0 && user?._id) {
+            try {
+                await mongoose.model('User').updateOne(
+                    { _id: user._id },
+                    { $pull: { webPushSubscriptions: { endpoint: { $in: expiredEndpoints } } } }
+                );
+            } catch (pullErr) {
+                console.warn('Erro ao limpar subscrições Web Push expiradas:', pullErr.message);
+            }
+        }
+
+        return { success: sentCount > 0, sentCount, failedCount };
+    }
+
+    async sendToUser(userId, notification) {
+        if (!userId) {
+            return { success: false, error: 'userId ausente' };
+        }
+        try {
+            const User = mongoose.model('User');
+            const user = await User.findById(userId).select('pushToken webPushSubscriptions');
+            if (!user) {
+                return { success: false, error: 'Utilizador não encontrado' };
+            }
+
+            let nativeResult = null;
+            if (user.pushToken) {
+                nativeResult = await this.sendToDevice(user.pushToken, notification);
+            }
+
+            let webResult = null;
+            if (Array.isArray(user.webPushSubscriptions) && user.webPushSubscriptions.length > 0) {
+                webResult = await this.sendWebPushToUser(user, notification);
+            }
+
+            return {
+                success: Boolean(nativeResult?.success || webResult?.success),
+                nativeResult,
+                webResult,
+            };
+        } catch (error) {
+            console.error('Erro em sendToUser:', error.message);
+            return { success: false, error: error.message };
+        }
     }
 
     /**

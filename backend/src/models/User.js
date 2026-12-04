@@ -110,15 +110,15 @@ const userSchema = new mongoose.Schema({
         documents: [{ type: String }] // URLs para anexos (frente, verso BI)
     },
     collateralType: String,
-    businessInfo: {
+    businessInfo: new mongoose.Schema({
         name: String,
-        type: String, // Tipo de actividade
+        type: { type: String }, // Tipo de actividade
         location: String,
         yearsInOperation: Number,
         monthlyRevenue: Number,
         monthlyExpenses: Number,
         estimatedNetIncome: Number
-    },
+    }, { _id: false }),
     references: [{
         name: String,
         relationship: String,
@@ -221,6 +221,15 @@ const userSchema = new mongoose.Schema({
         type: String,
         default: null
     },
+    webPushSubscriptions: [{
+        endpoint: { type: String, required: true },
+        keys: {
+            p256dh: { type: String, required: true },
+            auth: { type: String, required: true }
+        },
+        userAgent: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now }
+    }],
     paymentNotificationEmail: {
         type: String,
         trim: true,
@@ -311,6 +320,7 @@ userSchema.methods.toJSON = function () {
     delete user.twoFactorSecret;
     delete user.resetPasswordToken;
     delete user.resetPasswordExpires;
+    delete user.webPushSubscriptions;
     return user;
 };
 

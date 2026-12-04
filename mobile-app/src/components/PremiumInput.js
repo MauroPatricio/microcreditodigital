@@ -11,6 +11,8 @@ const PremiumInput = ({
   error,
   icon: Icon,
   isPassword = false,
+  containerStyle,
+  inputContainerStyle,
   ...props
 }) => {
   const { colors } = useTheme();
@@ -21,7 +23,7 @@ const PremiumInput = ({
   // For now, we'll focus on a premium static look with focus states
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, containerStyle]}>
       {label && <Text style={[styles.label, { color: colors.text.secondary }]}>{label}</Text>}
       
       <View
@@ -31,6 +33,7 @@ const PremiumInput = ({
             backgroundColor: colors.surface,
             borderColor: error ? colors.status.error : (isFocused ? colors.primary : colors.border),
           },
+          inputContainerStyle,
         ]}
       >
         {Icon && <Icon color={isFocused ? colors.primary : colors.text.muted} size={20} style={styles.icon} />}

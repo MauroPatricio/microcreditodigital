@@ -15,6 +15,25 @@ export default function IdDocumentStep({ formData, updateData }) {
   const [showExpiryDate, setShowExpiryDate] = useState(false);
 
   const takePhoto = async (side) => {
+    if (Platform.OS === 'web') {
+      try {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions ? ImagePicker.MediaTypeOptions.Images : 'Images',
+          quality: 0.8,
+        });
+        if (!result.canceled && result.assets?.[0]) {
+          if (side === 'front') {
+            updateData({ documentFrontImage: result.assets[0].uri });
+          } else {
+            updateData({ documentBackImage: result.assets[0].uri });
+          }
+        }
+      } catch (e) {
+        console.error('Erro ao selecionar imagem do documento na Web:', e);
+      }
+      return;
+    }
+
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       alert('Desculpe, precisamos de permissões de câmara para isto!');

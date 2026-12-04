@@ -10,9 +10,23 @@ if (typeof URL.canParse !== 'function') {
   };
 }
 const { getDefaultConfig } = require('expo/metro-config');
+const fs = require('fs');
 const path = require('path');
 
 const config = getDefaultConfig(__dirname);
+
+const rootNodeModules = path.resolve(__dirname, '..', 'node_modules');
+config.watchFolders = fs.existsSync(rootNodeModules) ? [__dirname, rootNodeModules] : [__dirname];
+config.resolver.nodeModulesPaths = [
+  path.resolve(__dirname, 'node_modules'),
+  rootNodeModules,
+];
+const extraBlockList = [/[\\/](backend|admin-web)[\\/]/];
+config.resolver.blockList = Array.isArray(config.resolver.blockList)
+  ? [...config.resolver.blockList, ...extraBlockList]
+  : config.resolver.blockList
+  ? [config.resolver.blockList, ...extraBlockList]
+  : extraBlockList;
 
 /**
  * MOCKS para módulos nativos não compilados no dev client.
@@ -39,7 +53,20 @@ const MOCKS = {
   'react-native-webrtc':              path.resolve(__dirname, 'mocks', 'webrtc.js'),
 };
 
+const WEB_MOCKS = {
+  'expo-notifications': path.resolve(__dirname, 'mocks', 'web', 'expo-notifications.js'),
+  'react-native-signature-canvas': path.resolve(__dirname, 'mocks', 'web', 'react-native-signature-canvas.js'),
+  'react-native-webview': path.resolve(__dirname, 'mocks', 'web', 'react-native-webview.js'),
+  '@react-native-community/datetimepicker': path.resolve(__dirname, 'mocks', 'web', 'datetimepicker.js'),
+  'react-native-maps': path.resolve(__dirname, 'mocks', 'web', 'react-native-maps.js'),
+  'react-native-maps-directions': path.resolve(__dirname, 'mocks', 'web', 'noop.js'),
+  '@react-native-firebase/app': path.resolve(__dirname, 'mocks', 'web', 'noop.js'),
+};
+
 config.resolver.resolveRequest = function (context, moduleName, platform) {
+  if (platform === 'web' && WEB_MOCKS[moduleName]) {
+    return { filePath: WEB_MOCKS[moduleName], type: 'sourceFile' };
+  }
   // Interceta imports de pacotes nativos problemáticos
   if (MOCKS[moduleName]) {
     return { filePath: MOCKS[moduleName], type: 'sourceFile' };

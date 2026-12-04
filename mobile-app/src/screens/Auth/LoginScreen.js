@@ -5,7 +5,6 @@ import {
     StyleSheet,
     KeyboardAvoidingView,
     Platform,
-    ScrollView,
     TouchableOpacity,
 } from 'react-native';
 import { Mail, Lock, AlertCircle, ShieldCheck, ArrowLeft } from 'lucide-react-native';
@@ -41,10 +40,10 @@ export default function LoginScreen({ navigation }) {
 
     return (
         <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             style={[styles.container, { backgroundColor: colors.background }]}
         >
-            <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            <View style={styles.content}>
                 {navigation?.canGoBack?.() && (
                     <TouchableOpacity
                         style={[styles.backLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
@@ -55,82 +54,88 @@ export default function LoginScreen({ navigation }) {
                         <Text style={[styles.backLinkText, { color: colors.text.primary }]}>Voltar</Text>
                     </TouchableOpacity>
                 )}
-                <View style={styles.header}>
-                    <Text style={styles.logo}>💰</Text>
-                    <Text style={[styles.title, { color: colors.primary,  fontWeight: 'bold'  }]}>TaquiMola</Text>
-                    <Text style={[styles.subtitle, { color: colors.text.secondary }]}>O crédito que acompanha os seus planos.</Text>
-                    
-                    <View style={styles.featuresContainer}>
-                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
-                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de clientes</Text>
-                        </View>
-                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
-                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Simulação de créditos</Text>
-                        </View>
-                        <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                            <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
-                            <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de pagamentos e cobranças</Text>
+
+                <View style={styles.inner}>
+                    <View style={styles.header}>
+                        <Text style={styles.logo}>💰</Text>
+                        <Text style={[styles.title, { color: colors.primary, fontWeight: 'bold' }]}>TaquiMola</Text>
+                        <Text style={[styles.subtitle, { color: colors.text.secondary }]}>O crédito que acompanha os seus planos.</Text>
+
+                        <View style={styles.featuresContainer}>
+                            <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                                <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                                <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de clientes</Text>
+                            </View>
+                            <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                                <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                                <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Simulação de créditos</Text>
+                            </View>
+                            <View style={[styles.featurePill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                                <Text style={[styles.featurePillDot, { color: colors.primary }]}>•</Text>
+                                <Text style={[styles.featurePillText, { color: colors.text.primary }]}>Gestão de pagamentos e cobranças</Text>
+                            </View>
                         </View>
                     </View>
-                </View>
 
-                <View style={[styles.form, { backgroundColor: colors.surface, shadowColor: colors.shadow }]}>
-                    
-                    {errorMsg ? (
-                        <View style={[styles.errorContainer, { backgroundColor: `${colors.status.error}15`, borderColor: colors.status.error }]}>
-                            <AlertCircle color={colors.status.error} size={20} />
-                            <Text style={[styles.errorText, { color: colors.status.error }]}>{errorMsg}</Text>
-                        </View>
-                    ) : null}
+                    <View style={[styles.form, { backgroundColor: colors.surface, shadowColor: colors.shadow }]}>
+                        {errorMsg ? (
+                            <View style={[styles.errorContainer, { backgroundColor: `${colors.status.error}15`, borderColor: colors.status.error }]}>
+                                <AlertCircle color={colors.status.error} size={18} />
+                                <Text style={[styles.errorText, { color: colors.status.error }]}>{errorMsg}</Text>
+                            </View>
+                        ) : null}
 
-                    <PremiumInput
-                        label="Email ou Telefone"
-                        placeholder="seu@email.com ou 84..."
-                        value={email}
-                        onChangeText={setEmail}
-                        keyboardType="default"
-                        autoCapitalize="none"
-                        autoComplete="email"
-                        icon={Mail}
-                    />
-
-                    <PremiumInput
-                        label="Senha"
-                        placeholder="Sua senha"
-                        value={password}
-                        onChangeText={setPassword}
-                        autoComplete="password"
-                        isPassword={true}
-                        icon={Lock}
-                    />
-
-                    <View style={styles.buttonContainer}>
-                        <PremiumButton
-                            title="Entrar"
-                            onPress={handleLogin}
-                            loading={loading}
+                        <PremiumInput
+                            label="Email ou Telefone"
+                            placeholder="seu@email.com ou 84..."
+                            value={email}
+                            onChangeText={setEmail}
+                            keyboardType="default"
+                            autoCapitalize="none"
+                            autoComplete="email"
+                            icon={Mail}
+                            containerStyle={styles.inputCompact}
+                            inputContainerStyle={styles.inputBoxCompact}
                         />
-                    </View>
 
-                    <TouchableOpacity
-                        style={styles.linkButton}
-                        onPress={() => navigation.navigate('Register')}
-                    >
-                        <Text style={[styles.linkText, { color: colors.text.secondary }]}>
-                            Não tem conta? <Text style={[styles.linkTextBold, { color: colors.primary }]}>Registre-se</Text>
-                        </Text>
-                    </TouchableOpacity>
+                        <PremiumInput
+                            label="Senha"
+                            placeholder="Sua senha"
+                            value={password}
+                            onChangeText={setPassword}
+                            autoComplete="password"
+                            isPassword={true}
+                            icon={Lock}
+                            containerStyle={styles.inputCompact}
+                            inputContainerStyle={styles.inputBoxCompact}
+                        />
 
-                    <View style={[styles.securityNoticeCard, { backgroundColor: colors.surfaceBlue || '#F8FAFC', borderColor: colors.border }]}>
-                        <ShieldCheck color={colors.primary} size={18} style={{ marginTop: 2, marginRight: 8 }} />
-                        <Text style={[styles.securityNoticeText, { color: colors.text.secondary }]}>
-                            <Text style={{ fontWeight: 'bold', color: colors.text.primary }}>Acesso oficial e seguro.</Text> Por segurança, evite iniciar sessão em dispositivos desconhecidos.
-                        </Text>
+                        <View style={styles.buttonContainer}>
+                            <PremiumButton
+                                title="Entrar"
+                                onPress={handleLogin}
+                                loading={loading}
+                            />
+                        </View>
+
+                        <TouchableOpacity
+                            style={styles.linkButton}
+                            onPress={() => navigation.navigate('Register')}
+                        >
+                            <Text style={[styles.linkText, { color: colors.text.secondary }]}>
+                                Não tem conta? <Text style={[styles.linkTextBold, { color: colors.primary }]}>Registre-se</Text>
+                            </Text>
+                        </TouchableOpacity>
+
+                        <View style={[styles.securityNoticeCard, { backgroundColor: colors.surfaceBlue || '#F8FAFC', borderColor: colors.border }]}>
+                            <ShieldCheck color={colors.primary} size={16} style={{ marginTop: 1, marginRight: 8 }} />
+                            <Text style={[styles.securityNoticeText, { color: colors.text.secondary }]}>
+                                <Text style={{ fontWeight: 'bold', color: colors.text.primary }}>Acesso oficial e seguro.</Text> Por segurança, evite iniciar sessão em dispositivos desconhecidos.
+                            </Text>
+                        </View>
                     </View>
                 </View>
-            </ScrollView>
+            </View>
         </KeyboardAvoidingView>
     );
 }
@@ -139,21 +144,29 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
     },
-    scrollContent: {
-        flexGrow: 1,
+    content: {
+        flex: 1,
         justifyContent: 'center',
-        padding: spacing.lg,
+        alignItems: 'center',
+        paddingHorizontal: spacing.lg,
+        paddingVertical: spacing.md,
+    },
+    inner: {
+        width: '100%',
+        maxWidth: 420,
     },
     backLink: {
+        position: 'absolute',
+        top: spacing.md,
+        left: spacing.lg,
+        zIndex: 10,
         flexDirection: 'row',
         alignItems: 'center',
-        alignSelf: 'flex-start',
         gap: 6,
         paddingHorizontal: 12,
         paddingVertical: 7,
         borderRadius: borderRadius.round,
         borderWidth: 1,
-        marginBottom: spacing.md,
     },
     backLinkText: {
         fontSize: typography.size.xs,
@@ -161,50 +174,53 @@ const styles = StyleSheet.create({
     },
     header: {
         alignItems: 'center',
-        marginBottom: spacing.xl,
+        marginBottom: spacing.md,
     },
     logo: {
-        fontSize: 54,
-        marginBottom: spacing.xs,
+        fontSize: 38,
+        marginBottom: 2,
     },
     title: {
         fontFamily: typography.family.bold,
-        fontSize: typography.size.xxxl,
-        marginBottom: spacing.xs,
+        fontSize: 26,
+        marginBottom: 2,
     },
     subtitle: {
         fontFamily: typography.family.regular,
-        fontSize: typography.size.md,
+        fontSize: typography.size.sm,
+        textAlign: 'center',
     },
     featuresContainer: {
         flexDirection: 'row',
         flexWrap: 'wrap',
         justifyContent: 'center',
-        gap: 8,
-        marginTop: spacing.md,
+        gap: 6,
+        marginTop: 10,
         paddingHorizontal: spacing.xs,
     },
     featurePill: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 10,
-        paddingVertical: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
         borderRadius: borderRadius.round,
         borderWidth: 1,
     },
     featurePillDot: {
-        fontSize: 14,
-        marginRight: 6,
-        lineHeight: 14,
+        fontSize: 12,
+        marginRight: 4,
+        lineHeight: 12,
         fontWeight: 'bold',
     },
     featurePillText: {
         fontFamily: typography.family.medium,
-        fontSize: typography.size.xs,
+        fontSize: 11,
         fontWeight: '600',
     },
     form: {
-        padding: spacing.xl,
+        width: '100%',
+        paddingHorizontal: 20,
+        paddingVertical: 18,
         borderRadius: borderRadius.xl,
         elevation: 6,
         shadowColor: '#0f172a',
@@ -214,11 +230,17 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderColor: '#f1f5f9',
     },
+    inputCompact: {
+        marginVertical: 4,
+    },
+    inputBoxCompact: {
+        height: 48,
+    },
     buttonContainer: {
-        marginTop: spacing.lg,
+        marginTop: spacing.sm,
     },
     linkButton: {
-        marginTop: spacing.md,
+        marginTop: spacing.sm,
         alignItems: 'center',
     },
     linkText: {
@@ -231,29 +253,29 @@ const styles = StyleSheet.create({
     errorContainer: {
         flexDirection: 'row',
         alignItems: 'center',
-        padding: spacing.md,
+        padding: 10,
         borderRadius: borderRadius.md,
         borderWidth: 1,
-        marginBottom: spacing.md,
+        marginBottom: 8,
     },
     errorText: {
         fontFamily: typography.family.medium,
-        fontSize: typography.size.sm,
+        fontSize: typography.size.xs,
         marginLeft: spacing.sm,
         flex: 1,
     },
     securityNoticeCard: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        padding: spacing.md,
+        padding: 10,
         borderRadius: borderRadius.lg,
         borderWidth: 1,
-        marginTop: spacing.xl,
+        marginTop: spacing.md,
     },
     securityNoticeText: {
         fontFamily: typography.family.regular,
-        fontSize: typography.size.xs,
-        lineHeight: 18,
+        fontSize: 11,
+        lineHeight: 15,
         flex: 1,
     },
 });

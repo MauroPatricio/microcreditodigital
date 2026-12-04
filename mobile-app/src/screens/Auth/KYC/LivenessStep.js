@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, Text, TouchableOpacity, Image } from 'react-native';
+import { View, StyleSheet, Text, TouchableOpacity, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '../../../theme/ThemeContext';
 import { Camera, ShieldCheck } from 'lucide-react-native';
@@ -9,6 +9,21 @@ export default function LivenessStep({ formData, updateData }) {
   const { colors } = useTheme();
 
   const takeSelfie = async () => {
+    if (Platform.OS === 'web') {
+      try {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions ? ImagePicker.MediaTypeOptions.Images : 'Images',
+          quality: 0.8,
+        });
+        if (!result.canceled && result.assets?.[0]) {
+          updateData({ selfieImage: result.assets[0].uri });
+        }
+      } catch (e) {
+        console.error('Erro ao selecionar selfie na Web:', e);
+      }
+      return;
+    }
+
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       alert('Desculpe, precisamos de permissões de câmara para validar a sua identidade!');

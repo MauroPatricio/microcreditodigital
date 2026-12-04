@@ -112,6 +112,21 @@ export default function RequestCreditScreen({ route, navigation }) {
     ];
 
     const handlePickCollateralPhoto = async () => {
+        if (Platform.OS === 'web') {
+            try {
+                const result = await ImagePicker.launchImageLibraryAsync({
+                    mediaTypes: ImagePicker.MediaTypeOptions ? ImagePicker.MediaTypeOptions.Images : 'Images',
+                    quality: 0.8,
+                });
+                if (!result.canceled && result.assets && result.assets[0]) {
+                    uploadPhoto(result.assets[0]);
+                }
+            } catch (e) {
+                console.error('Web Library Picker Error:', e);
+            }
+            return;
+        }
+
         Alert.alert(
             'Foto da Garantia',
             'Como deseja adicionar a foto?',

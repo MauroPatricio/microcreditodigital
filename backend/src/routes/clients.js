@@ -99,6 +99,24 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
             ? crypto.randomBytes(8).toString('base64url')
             : password;
 
+        const cleanOptionalNum = (val) => {
+            if (val === '' || val === null || val === undefined) return undefined;
+            const n = Number(val);
+            return Number.isFinite(n) ? n : undefined;
+        };
+
+        const normalizedBusinessInfo = (businessInfo && typeof businessInfo === 'object' && !Array.isArray(businessInfo))
+            ? {
+                ...(businessInfo.name !== undefined ? { name: businessInfo.name } : {}),
+                ...(businessInfo.type !== undefined ? { type: businessInfo.type } : {}),
+                ...(businessInfo.location !== undefined ? { location: businessInfo.location } : {}),
+                yearsInOperation: cleanOptionalNum(businessInfo.yearsInOperation),
+                monthlyRevenue: cleanOptionalNum(businessInfo.monthlyRevenue),
+                monthlyExpenses: cleanOptionalNum(businessInfo.monthlyExpenses),
+                estimatedNetIncome: cleanOptionalNum(businessInfo.estimatedNetIncome)
+            }
+            : undefined;
+
         const client = new User({
             name,
             email: cleanEmail,
@@ -110,7 +128,7 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
             dateOfBirth,
             address,
             ...(professionalInfo ? { professionalInfo } : {}),
-            ...(businessInfo ? { businessInfo } : {}),
+            ...(normalizedBusinessInfo ? { businessInfo: normalizedBusinessInfo } : {}),
             ...(Array.isArray(references) ? { references } : {}),
             ...(isPEP !== undefined ? { isPEP: Boolean(isPEP) } : {}),
             role: 'client',

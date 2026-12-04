@@ -7,12 +7,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node --require ./polyfill.js ./node_modules/expo/bin/cli start",
-    "start:clear": "node --require ./polyfill.js ./node_modules/expo/bin/cli start --clear",
-    "start:win": "node -e \"const{execSync}=require('child_process');try{execSync('rmdir /s /q \\\"%TEMP%\\\\metro-cache\"',{shell:'cmd.exe',stdio:'ignore'})}catch(e){}\" && node --require ./polyfill.js ./node_modules/expo/bin/cli start",
-    "android": "node --require ./polyfill.js ./node_modules/expo/bin/cli run:android",
+    "start": "node ./scripts/run-expo.cjs start",
+    "start:clear": "node ./scripts/run-expo.cjs start --clear",
+    "start:win": "node -e \"const{execSync}=require('child_process');try{execSync('rmdir /s /q \\\"%TEMP%\\\\metro-cache\"',{shell:'cmd.exe',stdio:'ignore'})}catch(e){}\" && node ./scripts/run-expo.cjs start",
+    "android": "node ./scripts/run-expo.cjs run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web",
+    "web": "node ./scripts/run-expo.cjs start --web",
+    "build:web": "node ./scripts/run-expo.cjs export --platform web && node ./scripts/inject-pwa-meta.cjs",
     "build:android": "eas build --platform android",
     "build:ios": "eas build --platform ios",
     "lint": "eslint .",

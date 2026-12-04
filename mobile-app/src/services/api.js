@@ -21,7 +21,7 @@ export function resolveApiUrl({
         return `http://${String(hostUri).split(':')[0]}:4000/api`;
     }
     if (platformOs === 'android') {
-        return 'http://10.0.2.2:4000/api';
+        return 'http://10.42.210.176:4000/api';
     }
     return 'http://localhost:4000/api';
 }
@@ -48,6 +48,15 @@ api.interceptors.request.use(
         const token = await AsyncStorage.getItem('token');
         if (token) {
             config.headers.Authorization = `Bearer ${token}`;
+        }
+        if (Platform.OS === 'web' && typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+            if (typeof config.headers.delete === 'function') {
+                config.headers.delete('Content-Type');
+                config.headers.delete('content-type');
+            } else {
+                delete config.headers['Content-Type'];
+                delete config.headers['content-type'];
+            }
         }
         return config;
     },

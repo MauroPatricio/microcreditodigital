@@ -83,20 +83,19 @@ notificationSchema.post('save', function (doc, next) {
     if (doc.$locals?.wasNew) {
         (async () => {
             try {
-                const User = mongoose.model('User');
-                const user = await User.findById(doc.user).select('pushToken');
-
-                if (user && user.pushToken) {
-                    const { default: pushService } = await import('../services/pushNotification.js');
-                    const result = await pushService.sendToDevice(user.pushToken, {
-                        title: doc.title,
-                        message: doc.message,
-                        metadata: doc.metadata
-                    });
-
-                    if (result.success) {
-                        await mongoose.model('Notification').updateOne({ _id: doc._id }, { sent: true, sentAt: new Date() });
+                const { default: pushService } = await import('../services/pushNotification.js');
+                const result = await pushService.sendToUser(doc.user, {
+                    title: doc.title,
+                    message: doc.message,
+                    metadata: {
+                        ...(doc.metadata && typeof doc.metadata === 'object' ? doc.metadata : {}),
+                        notificationId: String(doc._id),
+                        type: doc.type
                     }
+                });
+
+                if (result?.success) {
+                    await mongoose.model('Notification').updateOne({ _id: doc._id }, { sent: true, sentAt: new Date() });
                 }
             } catch (error) {
                 console.error('Erro no hook post save de Notification:', error.message);
