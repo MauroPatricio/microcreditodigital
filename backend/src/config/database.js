@@ -1,7 +1,19 @@
+import dns from 'dns';
 import mongoose from 'mongoose';
 
 const connectDB = async () => {
   try {
+    if (process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
+      const currentDns = dns.getServers();
+      if (currentDns.length === 0 || currentDns.every((s) => s === '127.0.0.1' || s === '::1')) {
+        const fallbackDns = (process.env.DNS_SERVERS || '8.8.8.8,1.1.1.1')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        dns.setServers(fallbackDns);
+      }
+    }
+
     const conn = await mongoose.connect(process.env.MONGODB_URI, {
       maxPoolSize: 20,
       serverSelectionTimeoutMS: 10000,
