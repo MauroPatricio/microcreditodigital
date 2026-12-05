@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../components/Layout';
 import Modal from '../components/Modal';
+import SubscriptionProofModal from '../components/SubscriptionProofModal';
 import api from '../api';
 import {
     FiPackage, FiPlus, FiEdit2, FiTrash2, FiCheckCircle, FiXCircle,
@@ -39,6 +40,7 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
     // Resetar Palavra-passe de Proprietário / Instituições
     const [resetPasswordModal, setResetPasswordModal] = useState({ open: false, inst: null, isBatch: false });
     const [resettingPassword, setResettingPassword] = useState(false);
+    const [proofModal, setProofModal] = useState({ open: false, requestId: null, title: '', proofUrl: '' });
 
     useEffect(() => {
         setActiveTab(initialTab);
@@ -78,11 +80,13 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
             fromName: 'Nhiquela Microcrédito Digital',
             fromEmail: '',
             notificationEmails: [],
+            newInstitutionNotificationEmails: [],
             notifyOnSubscriptionPayment: true,
             notifyOnNewInstitution: true,
         },
     });
     const [notificationEmailsText, setNotificationEmailsText] = useState('');
+    const [newInstitutionEmailsText, setNewInstitutionEmailsText] = useState('');
     const [testEmailTarget, setTestEmailTarget] = useState('');
     const [testingEmail, setTestingEmail] = useState(false);
     const [savingConfig, setSavingConfig] = useState(false);
@@ -133,11 +137,13 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                         fromName: es.fromName || 'Nhiquela Microcrédito Digital',
                         fromEmail: es.fromEmail || '',
                         notificationEmails: Array.isArray(es.notificationEmails) ? es.notificationEmails : [],
+                        newInstitutionNotificationEmails: Array.isArray(es.newInstitutionNotificationEmails) ? es.newInstitutionNotificationEmails : [],
                         notifyOnSubscriptionPayment: es.notifyOnSubscriptionPayment !== false,
                         notifyOnNewInstitution: es.notifyOnNewInstitution !== false,
                     },
                 });
                 setNotificationEmailsText(Array.isArray(es.notificationEmails) ? es.notificationEmails.join(', ') : '');
+                setNewInstitutionEmailsText(Array.isArray(es.newInstitutionNotificationEmails) ? es.newInstitutionNotificationEmails.join(', ') : '');
             }
             if (reqSettled.status === 'fulfilled' && reqSettled.value.data.success) {
                 setRequests(reqSettled.value.data.data || []);
@@ -314,20 +320,25 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
         }));
     };
 
+    const parseEmailDraft = (text) =>
+        String(text || '')
+            .split(/[,;\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
     const handleSaveConfig = async (e) => {
         e.preventDefault();
         setSavingConfig(true);
         setFeedback({ type: '', text: '' });
         try {
-            const parsedEmails = notificationEmailsText
-                .split(/[,;\s]+/)
-                .map((s) => s.trim())
-                .filter(Boolean);
+            const parsedEmails = parseEmailDraft(notificationEmailsText);
+            const parsedNewInstEmails = parseEmailDraft(newInstitutionEmailsText);
             const payload = {
                 ...configForm,
                 emailSettings: {
                     ...(configForm.emailSettings || {}),
                     notificationEmails: parsedEmails,
+                    newInstitutionNotificationEmails: parsedNewInstEmails,
                 },
             };
             const res = await api.put('/subscriptions/admin/config', payload);
@@ -344,15 +355,14 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
         setTestingEmail(true);
         setFeedback({ type: '', text: '' });
         try {
-            const parsedEmails = notificationEmailsText
-                .split(/[,;\s]+/)
-                .map((s) => s.trim())
-                .filter(Boolean);
+            const parsedEmails = parseEmailDraft(notificationEmailsText);
+            const parsedNewInstEmails = parseEmailDraft(newInstitutionEmailsText);
             const res = await api.post('/subscriptions/admin/config/test-email', {
                 to: testEmailTarget.trim() || undefined,
                 emailSettings: {
                     ...(configForm.emailSettings || {}),
                     notificationEmails: parsedEmails,
+                    newInstitutionNotificationEmails: parsedNewInstEmails,
                 },
             });
             setFeedback({ type: 'success', text: res.data.message || 'Email de teste enviado!' });
@@ -1184,35 +1194,102 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                             <form onSubmit={handleSaveConfig} className="card">
                                 <h3 style={{ fontSize: '1.15rem', marginBottom: '0.35rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <FiMail color="#0284c7" /> Emails de Envio (SMTP) & Recepção de Pagamentos da Plataforma
+                                    <FiMail color="#0284c7" /> Emails de Envio (SMTP) & Alertas da Plataforma
                                 </h3>
-                                <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-                                    Defina os emails que recebem notificações ao entrar um pagamento de subscrição e o servidor SMTP usado para enviar os alertas.
+                                <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '1.15rem' }}>
+                                    Configure os destinatários que recebem alertas automáticos sempre que uma nova instituição se cadastra ou submete um comprovativo de pagamento, além do servidor SMTP usado para o envio.
                                 </p>
 
-                                <div style={{ marginBottom: '1rem' }}>
-                                    <label>Emails para Recepção de Alertas de Pagamentos (separados por vírgula)</label>
-                                    <input
-                                        type="text"
-                                        placeholder="ex: financeiro@nhiquela.co.mz, mauro.patricio1@gmail.com"
-                                        value={notificationEmailsText}
-                                        onChange={(e) => setNotificationEmailsText(e.target.value)}
-                                    />
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+                                    gap: '1rem',
+                                    marginBottom: '1.15rem',
+                                }}>
+                                    {/* Bloco 1: Comprovativos de Pagamento */}
+                                    <div style={{
+                                        padding: '1rem',
+                                        borderRadius: '10px',
+                                        background: 'var(--bg-main)',
+                                        border: '1px solid var(--border-light)',
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.65rem', gap: '0.5rem' }}>
+                                            <strong style={{ fontSize: '0.9rem' }}>Comprovativos de Pagamento</strong>
+                                            <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>Subscrições</span>
+                                        </div>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '0.75rem', cursor: 'pointer', fontSize: '0.82rem' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={configForm.emailSettings?.notifyOnSubscriptionPayment !== false}
+                                                onChange={(e) => setConfigForm({
+                                                    ...configForm,
+                                                    emailSettings: { ...(configForm.emailSettings || {}), notifyOnSubscriptionPayment: e.target.checked },
+                                                })}
+                                                style={{ width: 'auto' }}
+                                            />
+                                            Notificar por email ao submeter comprovativo de pagamento
+                                        </label>
+                                        <label style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                            Emails para Recepção de Pagamentos (separados por vírgula)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            placeholder="ex: financeiro@nhiquela.co.mz, admin@nhiquela.co.mz"
+                                            value={notificationEmailsText}
+                                            onChange={(e) => setNotificationEmailsText(e.target.value)}
+                                        />
+                                        {parseEmailDraft(notificationEmailsText).length > 0 && (
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.55rem' }}>
+                                                {parseEmailDraft(notificationEmailsText).map((em, i) => (
+                                                    <span key={i} className="badge badge-secondary" style={{ fontSize: '0.72rem' }}>{em}</span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Bloco 2: Cadastro de Nova Instituição */}
+                                    <div style={{
+                                        padding: '1rem',
+                                        borderRadius: '10px',
+                                        background: 'var(--bg-main)',
+                                        border: '1px solid var(--border-light)',
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.65rem', gap: '0.5rem' }}>
+                                            <strong style={{ fontSize: '0.9rem' }}>Cadastro de Nova Instituição</strong>
+                                            <span className="badge badge-success" style={{ fontSize: '0.7rem' }}>Onboarding</span>
+                                        </div>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '0.75rem', cursor: 'pointer', fontSize: '0.82rem' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={configForm.emailSettings?.notifyOnNewInstitution !== false}
+                                                onChange={(e) => setConfigForm({
+                                                    ...configForm,
+                                                    emailSettings: { ...(configForm.emailSettings || {}), notifyOnNewInstitution: e.target.checked },
+                                                })}
+                                                style={{ width: 'auto' }}
+                                            />
+                                            Notificar por email sempre que uma nova instituição se cadastrar
+                                        </label>
+                                        <label style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                            Emails para Recepção de Novas Instituições (opcional; se vazio usa os acima)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            placeholder="ex: onboarding@nhiquela.co.mz, direcao@nhiquela.co.mz"
+                                            value={newInstitutionEmailsText}
+                                            onChange={(e) => setNewInstitutionEmailsText(e.target.value)}
+                                        />
+                                        {parseEmailDraft(newInstitutionEmailsText).length > 0 && (
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.55rem' }}>
+                                                {parseEmailDraft(newInstitutionEmailsText).map((em, i) => (
+                                                    <span key={i} className="badge badge-secondary" style={{ fontSize: '0.72rem' }}>{em}</span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
 
                                 <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, cursor: 'pointer', fontSize: '0.84rem' }}>
-                                        <input
-                                            type="checkbox"
-                                            checked={configForm.emailSettings?.notifyOnSubscriptionPayment !== false}
-                                            onChange={(e) => setConfigForm({
-                                                ...configForm,
-                                                emailSettings: { ...(configForm.emailSettings || {}), notifyOnSubscriptionPayment: e.target.checked },
-                                            })}
-                                            style={{ width: 'auto' }}
-                                        />
-                                        Notificar por email ao receber pagamento de subscrição
-                                    </label>
                                     <label style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, cursor: 'pointer', fontSize: '0.84rem' }}>
                                         <input
                                             type="checkbox"
@@ -1484,15 +1561,19 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                                                 <td>{new Date(r.createdAt).toLocaleDateString('pt-PT')}</td>
                                                 <td>
                                                     {r.proofOfPaymentUrl ? (
-                                                        <a
-                                                            href={`${apiOrigin}${r.proofOfPaymentUrl}`}
-                                                            target="_blank"
-                                                            rel="noreferrer"
+                                                        <button
+                                                            type="button"
                                                             className="btn-secondary"
-                                                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem', textDecoration: 'none' }}
+                                                            onClick={() => setProofModal({
+                                                                open: true,
+                                                                requestId: r._id,
+                                                                title: `Comprovativo — ${r.institution?.name || 'Instituição'}`,
+                                                                proofUrl: r.proofOfPaymentUrl
+                                                            })}
+                                                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                                                         >
                                                             <FiExternalLink size={12} /> Ver Ficheiro
-                                                        </a>
+                                                        </button>
                                                     ) : '-'}
                                                 </td>
                                                 <td>
@@ -2105,6 +2186,14 @@ const SuperAdminPackages = ({ initialTab = 'packages' }) => {
                     </div>
                 </div>
             </Modal>
+
+            <SubscriptionProofModal
+                isOpen={proofModal.open}
+                onClose={() => setProofModal({ open: false, requestId: null, title: '', proofUrl: '' })}
+                requestId={proofModal.requestId}
+                title={proofModal.title}
+                proofUrl={proofModal.proofUrl}
+            />
         </Layout>
     );
 };

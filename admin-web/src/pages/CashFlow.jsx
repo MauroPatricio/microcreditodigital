@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
     FiArrowUpCircle, FiArrowDownCircle, FiDollarSign, FiPlus,
-    FiFilter, FiRefreshCw, FiX, FiRotateCcw, FiTrendingUp
+    FiFilter, FiRefreshCw, FiX, FiRotateCcw, FiTrendingUp, FiEdit2
 } from 'react-icons/fi';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../api';

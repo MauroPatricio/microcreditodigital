@@ -1,6 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import fs from 'fs';
+import path from 'path';
 import SubscriptionPackage, { seedDefaultPackages } from '../models/SubscriptionPackage.js';
 import PlatformConfig, { getOrInitPlatformConfig } from '../models/PlatformConfig.js';
 import SubscriptionRequest from '../models/SubscriptionRequest.js';
@@ -51,6 +52,7 @@ const sanitizeAdminConfig = (cfg) => {
     fromName: es.fromName || 'Nhiquela Microcrédito Digital',
     fromEmail: es.fromEmail || '',
     notificationEmails: Array.isArray(es.notificationEmails) ? es.notificationEmails : [],
+    newInstitutionNotificationEmails: Array.isArray(es.newInstitutionNotificationEmails) ? es.newInstitutionNotificationEmails : [],
     notifyOnSubscriptionPayment: es.notifyOnSubscriptionPayment !== false,
     notifyOnNewInstitution: es.notifyOnNewInstitution !== false,
   };
@@ -722,6 +724,9 @@ router.put('/admin/config', protect, authorize('super_admin'), async (req, res) 
         notificationEmails: emailSettings.notificationEmails !== undefined
           ? normalizeEmailList(emailSettings.notificationEmails)
           : (prevEmail.notificationEmails || []),
+        newInstitutionNotificationEmails: emailSettings.newInstitutionNotificationEmails !== undefined
+          ? normalizeEmailList(emailSettings.newInstitutionNotificationEmails)
+          : (prevEmail.newInstitutionNotificationEmails || []),
         notifyOnSubscriptionPayment: emailSettings.notifyOnSubscriptionPayment !== undefined
           ? Boolean(emailSettings.notifyOnSubscriptionPayment)
           : (prevEmail.notifyOnSubscriptionPayment !== false),
@@ -761,7 +766,11 @@ router.post('/admin/config/test-email', protect, authorize('super_admin'), async
       : config.emailSettings;
 
     const recipients = normalizeEmailList(
-      to || mergedCfg?.notificationEmails || config.supportEmail || req.user.email
+      to || [
+        ...(Array.isArray(mergedCfg?.notificationEmails) ? mergedCfg.notificationEmails : []),
+        ...(Array.isArray(mergedCfg?.newInstitutionNotificationEmails) ? mergedCfg.newInstitutionNotificationEmails : []),
+        config.supportEmail || req.user.email,
+      ]
     );
     if (recipients.length === 0) {
       return res.status(400).json({
@@ -818,6 +827,55 @@ router.get('/admin/requests', protect, authorize('super_admin'), async (req, res
 
 router.put('/admin/requests/:id/approve', protect, authorize('super_admin'), handleApproveSubscriptionRequest);
 router.put('/admin/requests/:id/reject', protect, authorize('super_admin'), handleRejectSubscriptionRequest);
+
+// @route   GET /api/subscriptions/requests/:id/proof
+// @desc    Visualização / download autenticado do comprovativo de pagamento de subscrição
+// @access  Private (Super Admin, ou utilizador/instituição do pedido)
+router.get('/requests/:id/proof', protect, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Pedido não encontrado' });
+    }
+
+    const requestDoc = await SubscriptionRequest.findById(req.params.id);
+    if (!requestDoc) {
+      return res.status(404).json({ success: false, message: 'Pedido de subscrição não encontrado' });
+    }
+
+    const instId = resolveInstId(req);
+    const isSuperAdmin = req.user.role === 'super_admin';
+    const isSameInst = Boolean(instId && requestDoc.institution && String(requestDoc.institution) === String(instId));
+    const isRequester = Boolean(requestDoc.requestedBy && String(requestDoc.requestedBy) === String(req.user._id));
+
+    if (!isSuperAdmin && !isSameInst && !isRequester) {
+      return res.status(403).json({ success: false, message: 'Sem permissão para visualizar este comprovativo' });
+    }
+
+    if (!requestDoc.proofOfPaymentUrl) {
+      return res.status(404).json({ success: false, message: 'Este pedido não possui comprovativo anexado' });
+    }
+
+    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    const cleaned = String(requestDoc.proofOfPaymentUrl).replace(/^\/+/, '');
+    const candidates = [
+      path.resolve(process.cwd(), cleaned),
+      path.resolve(uploadsRoot, 'receipts', path.basename(cleaned)),
+    ];
+
+    const resolved = candidates.find(
+      (candidate) => (candidate.startsWith(uploadsRoot + path.sep) || candidate === uploadsRoot) && fs.existsSync(candidate)
+    );
+
+    if (!resolved) {
+      return res.status(404).json({ success: false, message: 'Ficheiro do comprovativo não encontrado no servidor' });
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(resolved);
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Erro ao carregar comprovativo', error: error.message });
+  }
+});
 
 // Listar e gerir subscrições de todas as instituições (Super Admin)
 router.get('/admin/institutions', protect, authorize('super_admin'), async (req, res) => {

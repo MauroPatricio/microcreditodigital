@@ -61,7 +61,7 @@ const STATUS_CONFIG = {
     under_analysis: { label: 'Em Análise', bg: '#e0f2fe', text: '#0369a1', border: '#bae6fd' },
     waiting_documents: { label: 'Aguarda Documentos', bg: '#fff7ed', text: '#c2410c', border: '#fdba74' },
     awaiting_correction: { label: 'Aguarda Correcção', bg: '#fff7ed', text: '#c2410c', border: '#fdba74' },
-    recommended: { label: 'Recomendado', bg: '#e0f2fe', text: '#0369a1', border: '#bae6fd' },
+    recommended: { label: 'Conforme / Recomendado', bg: '#ccfbf1', text: '#0f766e', border: '#5eead4' },
     approved: { label: 'Aprovado', bg: '#ecfdf5', text: '#047857', border: '#a7f3d0' },
     awaiting_disbursement: { label: 'Aguardando Desembolso', bg: '#fef3c7', text: '#b45309', border: '#fde68a' },
     disbursed: { label: 'Desembolsado', bg: '#ecfdf5', text: '#047857', border: '#a7f3d0' },
@@ -122,9 +122,12 @@ const TIMELINE_ACTION_LABELS = {
     correction_requested: 'Correcção Solicitada',
     correction_applied: 'Correcção Registada',
     recommended: 'Recomendação Registada',
+    recommended_approval: 'Declarado Conforme (Recomendado para Aprovação)',
+    recommended_rejection: 'Parecer Não Conforme (Recomendado para Rejeição)',
     approved: 'Crédito Aprovado',
     rejected: 'Solicitação Rejeitada',
     awaiting_disbursement: 'Aguardando Desembolso',
+    disbursement_requested: 'Desembolso Solicitado',
     disbursed: 'Crédito Desembolsado',
     disbursement_approved: 'Desembolso Autorizado',
     payment_received: 'Pagamento Recebido',
@@ -140,12 +143,16 @@ const LoanDetail = () => {
 
     // Dados do empréstimo
     const [loan, setLoan] = useState(null);
+    const [loanPermissions, setLoanPermissions] = useState(null);
     const [loading, setLoading] = useState(true);
 
     // Modais de ação em português
     const [feedbackModal, setFeedbackModal] = useState({ isOpen: false, title: '', message: '', type: 'success' });
     const [analyzeModalOpen, setAnalyzeModalOpen] = useState(false);
     const [analysisNotes, setAnalysisNotes] = useState('');
+    const [recommendModalOpen, setRecommendModalOpen] = useState(false);
+    const [recommendDecision, setRecommendDecision] = useState('approve');
+    const [recommendComment, setRecommendComment] = useState('');
     const [approveModalOpen, setApproveModalOpen] = useState(false);
     const [rejectModalOpen, setRejectModalOpen] = useState(false);
     const [rejectionReason, setRejectionReason] = useState('');
@@ -221,6 +228,9 @@ const LoanDetail = () => {
             const res = await api.get(`/credits/${id}?_t=${Date.now()}`);
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) {
+                    setLoanPermissions(res.data.data.permissions);
+                }
             }
         } catch (error) {
             console.error("Erro ao carregar detalhes do crédito:", error);
@@ -241,6 +251,7 @@ const LoanDetail = () => {
             const res = await api.put(`/credits/${id}/analyze`, { riskNotes: analysisNotes });
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setAnalyzeModalOpen(false);
                 setAnalysisNotes('');
                 setFeedbackModal({
@@ -262,12 +273,47 @@ const LoanDetail = () => {
         }
     };
 
+    const handleConfirmRecommend = async () => {
+        setActionLoading(true);
+        try {
+            const res = await api.put(`/credits/${id}/recommend`, {
+                recommendation: recommendDecision,
+                comment: recommendComment.trim()
+            });
+            if (res.data?.success) {
+                setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
+                setRecommendModalOpen(false);
+                setRecommendComment('');
+                setRecommendDecision('approve');
+                setFeedbackModal({
+                    isOpen: true,
+                    title: recommendDecision === 'reject' ? 'Parecer Não Conforme Registado' : 'Processo Declarado Conforme',
+                    message: res.data.message || 'O parecer técnico de conformidade foi registado no processo.',
+                    type: 'success'
+                });
+            }
+        } catch (error) {
+            setRecommendModalOpen(false);
+            setFeedbackModal({
+                isOpen: true,
+                title: 'Erro ao Registar Parecer',
+                message: error.response?.data?.message || 'Não foi possível registar o parecer de conformidade.',
+                type: 'error'
+            });
+            fetchLoanDetails(true);
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
     const handleConfirmApprove = async () => {
         setActionLoading(true);
         try {
             const res = await api.put(`/credits/${id}/approve`);
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setApproveModalOpen(false);
                 setFeedbackModal({
                     isOpen: true,
@@ -303,6 +349,7 @@ const LoanDetail = () => {
             const res = await api.put(`/credits/${id}/reject`, { reason: rejectionReason.trim() });
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setRejectModalOpen(false);
                 setRejectionReason('');
                 setFeedbackModal({
@@ -492,6 +539,7 @@ const LoanDetail = () => {
             });
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setRequestCorrectionModalOpen(false);
                 setCorrectionReqReason('');
                 setFeedbackModal({
@@ -556,6 +604,7 @@ const LoanDetail = () => {
             });
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setApplyCorrectionModalOpen(false);
                 setFeedbackModal({
                     isOpen: true,
@@ -583,6 +632,7 @@ const LoanDetail = () => {
             const res = await api.put(`/credits/${id}/disburse`, { disbursementMethod });
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setDisburseModalOpen(false);
                 setFeedbackModal({
                     isOpen: true,
@@ -609,6 +659,7 @@ const LoanDetail = () => {
             const res = await api.put(`/credits/${id}/approve-disbursement`);
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
+                if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setFeedbackModal({
                     isOpen: true,
                     title: 'Desembolso Autorizado!',
@@ -748,6 +799,33 @@ const LoanDetail = () => {
 
     const isPreApprovalStatus = ['pending', 'submitted', 'under_analysis', 'under_review', 'waiting_documents', 'recommended'].includes(loan.status);
 
+    const getIdStr = (val) => {
+        if (!val) return '';
+        if (typeof val === 'object' && val._id) return String(val._id);
+        return String(val);
+    };
+    const currentUserId = getIdStr(user);
+    const isMakerFallback = Boolean(
+        currentUserId && (
+            getIdStr(loan.createdBy) === currentUserId ||
+            getIdStr(loan.agent) === currentUserId ||
+            getIdStr(loan.makerChecker?.analyzedBy) === currentUserId ||
+            getIdStr(loan.analyzedBy) === currentUserId
+        )
+    );
+    const isApprovalSegregated = loanPermissions
+        ? Boolean(loanPermissions.approvalBlockedBySegregation)
+        : (isMakerFallback && !['super_admin', 'owner'].includes(user?.role));
+
+    const isDisbursementSegregated = loanPermissions
+        ? Boolean(loanPermissions.disbursementBlockedBySegregation)
+        : (Boolean(currentUserId && getIdStr(loan.makerChecker?.requestedBy) === currentUserId) && !['super_admin', 'owner'].includes(user?.role));
+
+    const canDeclareConforme =
+        isPreApprovalStatus &&
+        loan.status !== 'recommended' &&
+        (loanPermissions ? Boolean(loanPermissions.canRecommend) : hasPermission('creditos.recommend'));
+
     const isCorrectionDeadlineOverdue =
         loan.status === 'awaiting_correction' &&
         loan.correctionRequest?.deadline &&
@@ -813,15 +891,30 @@ const LoanDetail = () => {
                                 </button>
                             )}
 
+                            {/* Declarar Conforme / Recomendar */}
+                            {canDeclareConforme && (
+                                <button
+                                    onClick={() => {
+                                        setRecommendDecision('approve');
+                                        setRecommendComment('');
+                                        setRecommendModalOpen(true);
+                                    }}
+                                    className="ld-btn-action ld-btn-recommend"
+                                    title="Emitir parecer técnico de conformidade e recomendar para aprovação"
+                                >
+                                    <FiShield size={16} /> Declarar Conforme
+                                </button>
+                            )}
+
                             {/* Aprovar Crédito & Rejeitar Solicitação */}
                             {(isPreApprovalStatus || loan.status === 'awaiting_correction') && (
                                 <>
                                     {isPreApprovalStatus && hasPermission('creditos.approve') && (
-                                        (loan.createdBy === user?._id || loan.makerChecker?.analyzedBy === user?._id) && user?.role !== 'super_admin' ? (
+                                        isApprovalSegregated ? (
                                             <button
                                                 className="ld-btn-action ld-btn-disabled"
                                                 disabled
-                                                title="Segregação de Funções: Não é permitido aprovar um crédito criado ou analisado por si próprio."
+                                                title={loanPermissions?.approvalSegregationReason || "Segregação de Funções: Não é permitido aprovar um crédito criado ou analisado por si próprio. Use 'Declarar Conforme' para encaminhar a outro aprovador."}
                                             >
                                                 <FiLock size={16} /> Segregado (Maker)
                                             </button>
@@ -864,7 +957,7 @@ const LoanDetail = () => {
 
                             {/* Autorização do Desembolso (Checker) */}
                             {loan.currentStage === 'awaiting_disbursement' && (
-                                loan.makerChecker?.requestedBy === user?._id ? (
+                                isDisbursementSegregated ? (
                                     <button className="ld-btn-action ld-btn-disabled" disabled>
                                         <FiClock size={16} /> Aguardando Autorização de Colega
                                     </button>
@@ -1994,6 +2087,71 @@ const LoanDetail = () => {
                     </div>
                 )}
 
+                {/* Modal Parecer de Conformidade / Recomendação */}
+                {recommendModalOpen && (
+                    <div className="ld-modal-overlay">
+                        <div className="ld-modal-box">
+                            <div className="ld-modal-header">
+                                <h3 className="ld-modal-title" style={{ color: '#0f766e', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                    <FiShield size={18} /> Parecer de Conformidade
+                                </h3>
+                                <button onClick={() => setRecommendModalOpen(false)} className="ld-modal-close"><FiX size={20} /></button>
+                            </div>
+                            <p className="ld-modal-text">
+                                Indique o parecer técnico sobre a conformidade documental e financeira deste processo antes da decisão final.
+                            </p>
+
+                            <div className="ld-recommend-choice-grid">
+                                <button
+                                    type="button"
+                                    onClick={() => setRecommendDecision('approve')}
+                                    className={`ld-recommend-choice ${recommendDecision === 'approve' ? 'active-approve' : ''}`}
+                                >
+                                    <FiCheckCircle size={18} />
+                                    <div>
+                                        <strong>Conforme</strong>
+                                        <span>Recomendar Aprovação</span>
+                                    </div>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setRecommendDecision('reject')}
+                                    className={`ld-recommend-choice ${recommendDecision === 'reject' ? 'active-reject' : ''}`}
+                                >
+                                    <FiXCircle size={18} />
+                                    <div>
+                                        <strong>Não Conforme</strong>
+                                        <span>Recomendar Rejeição</span>
+                                    </div>
+                                </button>
+                            </div>
+
+                            <div className="ld-form-group" style={{ marginTop: '1rem' }}>
+                                <label className="ld-form-label">Parecer Técnico / Observações (Opcional)</label>
+                                <textarea
+                                    rows="3"
+                                    value={recommendComment}
+                                    onChange={(e) => setRecommendComment(e.target.value)}
+                                    placeholder="Ex.: Documentação verificada, capacidade de pagamento dentro do limite prudencial."
+                                    className="ld-form-textarea"
+                                />
+                            </div>
+                            <div className="ld-modal-actions">
+                                <button onClick={() => setRecommendModalOpen(false)} className="ld-btn-cancel">
+                                    Cancelar
+                                </button>
+                                <button
+                                    onClick={handleConfirmRecommend}
+                                    disabled={actionLoading}
+                                    className={recommendDecision === 'reject' ? 'ld-btn-confirm-red' : 'ld-btn-confirm-teal'}
+                                >
+                                    {actionLoading ? 'A registar...' : (recommendDecision === 'reject' ? 'Registar Não Conforme' : 'Confirmar Conformidade')}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
                 {/* Modal Aprovação de Crédito */}
                 {approveModalOpen && (
                     <div className="ld-modal-overlay">
@@ -2008,6 +2166,17 @@ const LoanDetail = () => {
                                 <p><strong>Prazo:</strong> {loan.term} {loan.periodicity === 'monthly' ? (loan.term === 1 ? 'mês' : 'meses') : 'períodos'}</p>
                                 <p><strong>Total a Reembolsar:</strong> {formatCurrency(loan.totalPayable)}</p>
                             </div>
+
+                            {(loanPermissions?.approvalOverrideReason === 'owner_override' || loanPermissions?.approvalOverrideReason === 'single_approver_override') && (
+                                <div className="ld-audit-override-note">
+                                    <FiInfo size={16} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
+                                    <span>
+                                        {loanPermissions.approvalOverrideReason === 'owner_override'
+                                            ? 'Aprovação directa pelo Proprietário: esta operação ficará registada na trilha de auditoria do processo.'
+                                            : 'Modo Operador Único: não existe outro aprovador activo na instituição; a aprovação directa ficará registada na auditoria.'}
+                                    </span>
+                                </div>
+                            )}
 
                             {/* Saldo Disponível em Caixa */}
                             <div className={`ld-cash-balance-box ${cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount) ? 'insufficient' : 'sufficient'}`}>
@@ -3370,6 +3539,86 @@ const LoanDetail = () => {
                 }
                 .ld-btn-correction-primary:hover {
                     background: #c2410c;
+                }
+                .ld-btn-recommend {
+                    background: #ccfbf1;
+                    color: #0f766e;
+                    border: 1px solid #5eead4;
+                }
+                .ld-btn-recommend:hover {
+                    background: #99f6e4;
+                }
+                .ld-btn-confirm-teal {
+                    padding: 0.65rem 1.25rem;
+                    background: #0d9488;
+                    border: none;
+                    border-radius: 10px;
+                    font-size: 0.88rem;
+                    font-weight: 700;
+                    color: #ffffff;
+                    cursor: pointer;
+                    transition: background 0.2s;
+                }
+                .ld-btn-confirm-teal:hover:not(:disabled) {
+                    background: #0f766e;
+                }
+                .ld-btn-confirm-teal:disabled {
+                    opacity: 0.55;
+                    cursor: not-allowed;
+                }
+                .ld-recommend-choice-grid {
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    gap: 0.75rem;
+                    margin-top: 0.75rem;
+                }
+                .ld-recommend-choice {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    padding: 0.8rem 0.9rem;
+                    border-radius: 12px;
+                    border: 1.5px solid #e2e8f0;
+                    background: #f8fafc;
+                    color: #334155;
+                    text-align: left;
+                    cursor: pointer;
+                    transition: all 0.2s ease;
+                }
+                .ld-recommend-choice div {
+                    display: flex;
+                    flex-direction: column;
+                }
+                .ld-recommend-choice strong {
+                    font-size: 0.88rem;
+                    line-height: 1.2;
+                }
+                .ld-recommend-choice span {
+                    font-size: 0.75rem;
+                    opacity: 0.8;
+                }
+                .ld-recommend-choice.active-approve {
+                    background: #ecfdf5;
+                    border-color: #10b981;
+                    color: #065f46;
+                }
+                .ld-recommend-choice.active-reject {
+                    background: #fef2f2;
+                    border-color: #ef4444;
+                    color: #991b1b;
+                }
+                .ld-audit-override-note {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 0.55rem;
+                    padding: 0.75rem 0.9rem;
+                    margin-bottom: 1rem;
+                    border-radius: 10px;
+                    background: #f0fdfa;
+                    border: 1px solid #99f6e4;
+                    color: #115e59;
+                    font-size: 0.8rem;
+                    line-height: 1.4;
                 }
                 .ld-btn-confirm-amber {
                     padding: 0.65rem 1.25rem;

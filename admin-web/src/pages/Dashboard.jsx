@@ -235,15 +235,15 @@ const Dashboard = () => {
                 </div>
 
                 {/* Gráfico de Produção */}
-                <div className="card" style={{ gridColumn: '1 / 2' }}>
+                <div className="card" style={{ gridColumn: '1 / 2', minWidth: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                         <div>
                             <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)' }}>Evolução de Receita</h3>
                             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Receita de juros e capital nos últimos 6 meses</p>
                         </div>
                     </div>
-                    <div style={{ height: 300, minHeight: 300, width: '100%' }}>
-                        <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0}>
+                    <div style={{ height: 300, minHeight: 300, width: '100%', minWidth: 0 }}>
+                        <ResponsiveContainer width="99%" height={300} minWidth={1} minHeight={200}>
                             <AreaChart data={revenueData || []}>
                                 <defs>
                                     <linearGradient id="colorValor" x1="0" y1="0" x2="0" y2="1">
@@ -265,15 +265,15 @@ const Dashboard = () => {
                 </div>
 
                 {/* Gráfico de Portfolio */}
-                <div className="card" style={{ gridColumn: '2 / 3' }}>
+                <div className="card" style={{ gridColumn: '2 / 3', minWidth: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                         <div>
                             <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)' }}>Estado do Portfolio</h3>
                             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Distribuição dos créditos ativos</p>
                         </div>
                     </div>
-                    <div style={{ height: 300, minHeight: 300, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <div style={{ height: 300, minHeight: 300, width: '100%', minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <ResponsiveContainer width="100%" height={300} minWidth={1} minHeight={200}>
                             <PieChart>
                                 <Pie
                                     data={[

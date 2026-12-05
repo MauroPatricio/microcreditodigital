@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import api from '../api';
-import { FiSearch, FiMoreVertical, FiCheckCircle, FiXCircle, FiTrash2, FiClock, FiShield } from 'react-icons/fi';
+import { FiSearch, FiMoreVertical, FiCheckCircle, FiXCircle, FiTrash2, FiClock, FiShield, FiExternalLink } from 'react-icons/fi';
 import Modal from '../components/Modal';
+import SubscriptionProofModal from '../components/SubscriptionProofModal';
 
 const InstitutionManagement = () => {
     const { user } = useAuth();
@@ -19,6 +20,7 @@ const InstitutionManagement = () => {
     const [statusModal, setStatusModal] = useState({ isOpen: false, inst: null });
     const [deleteModal, setDeleteModal] = useState({ isOpen: false, inst: null });
     const [subModal, setSubModal] = useState({ isOpen: false, inst: null, plan: 'standard', days: 30, maxUsers: 0 });
+    const [proofModal, setProofModal] = useState({ open: false, requestId: null, title: '', proofUrl: '' });
     const [actionLoading, setActionLoading] = useState(false);
 
     const fetchInstitutions = async () => {
@@ -332,9 +334,21 @@ const InstitutionManagement = () => {
                                             {req.amountPaid} MT
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem' }}>
-                                            <a href={`${apiOrigin}${req.proofOfPaymentUrl?.startsWith('/') ? '' : '/'}${req.proofOfPaymentUrl || ''}`} target="_blank" rel="noreferrer" style={{ color: 'var(--primary-color)', textDecoration: 'underline' }}>
-                                                Ver Imagem
-                                            </a>
+                                            {req.proofOfPaymentUrl ? (
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    onClick={() => setProofModal({
+                                                        open: true,
+                                                        requestId: req._id,
+                                                        title: `Comprovativo — ${req.institution?.name || 'Instituição'}`,
+                                                        proofUrl: req.proofOfPaymentUrl
+                                                    })}
+                                                    style={{ padding: '0.3rem 0.7rem', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                                                >
+                                                    <FiExternalLink size={12} /> Ver Ficheiro
+                                                </button>
+                                            ) : '-'}
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
                                             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
@@ -473,6 +487,14 @@ const InstitutionManagement = () => {
                     </div>
                 )}
             </Modal>
+
+            <SubscriptionProofModal
+                isOpen={proofModal.open}
+                onClose={() => setProofModal({ open: false, requestId: null, title: '', proofUrl: '' })}
+                requestId={proofModal.requestId}
+                title={proofModal.title}
+                proofUrl={proofModal.proofUrl}
+            />
         </Layout>
     );
 };

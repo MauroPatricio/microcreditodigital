@@ -3,13 +3,77 @@
  * Rotas para cálculo e consulta de Nível de Confiança (Premium)
  */
 import express from 'express';
+import multer from 'multer';
+import path from 'path';
 import { protect, authorize } from '../middleware/auth.js';
 import User from '../models/User.js';
 import Credit from '../models/Credit.js';
 import Installment from '../models/Installment.js';
-import { calculateConfidence, getRiskRecommendation } from '../services/confidenceService.js';
+import { calculateConfidence, getRiskRecommendation, simulateOnboardingRisk } from '../services/confidenceService.js';
 
 const router = express.Router();
+
+const uploadIncomeStatement = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+    fileFilter: (req, file, cb) => {
+        const allowedExts = ['.pdf', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'];
+        const allowedMimes = [
+            'application/pdf',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.ms-excel',
+            'text/csv',
+            'application/csv',
+            'image/jpeg',
+            'image/jpg',
+            'image/png'
+        ];
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        if (allowedMimes.includes(String(file.mimetype || '').toLowerCase()) || allowedExts.includes(ext)) {
+            return cb(null, true);
+        }
+        return cb(new Error('Formato inválido. Envie PDF, Excel, CSV ou Imagem (máx. 10MB).'));
+    }
+});
+
+// @route   POST /api/confidence/simulate-onboarding
+// @desc    Simular risco inicial do cliente com base nos dados e extrato/movimentos
+// @access  Private (Staff)
+router.post(
+    '/simulate-onboarding',
+    protect,
+    authorize('agent', 'manager', 'owner', 'super_admin', 'admin', 'representative', 'analyst', 'supervisor'),
+    (req, res, next) => {
+        uploadIncomeStatement.single('incomeStatement')(req, res, (err) => {
+            if (err) {
+                return res.status(400).json({ success: false, message: err.message });
+            }
+            next();
+        });
+    },
+    async (req, res) => {
+        try {
+            let profile = {};
+            if (req.body?.profile) {
+                profile = typeof req.body.profile === 'string'
+                    ? JSON.parse(req.body.profile)
+                    : req.body.profile;
+            } else if (req.body && typeof req.body === 'object') {
+                profile = req.body;
+            }
+
+            const result = await simulateOnboardingRisk(profile, req.file || null);
+            res.json({ success: true, data: result });
+        } catch (error) {
+            console.error('Erro na simulação inicial de risco:', error);
+            res.status(400).json({
+                success: false,
+                message: 'Não foi possível simular o risco com os dados fornecidos.',
+                error: error.message
+            });
+        }
+    }
+);
 
 // @route   POST /api/confidence/calculate/:clientId
 // @desc    Calcular nível de confiança de um cliente

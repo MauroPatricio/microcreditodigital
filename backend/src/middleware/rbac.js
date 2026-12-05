@@ -1,4 +1,5 @@
 import Role from '../models/Role.js';
+import User from '../models/User.js';
 import SubscriptionPackage from '../models/SubscriptionPackage.js';
 import { ALL_FEATURE_CODES, DEFAULT_FEATURES_BY_LEGACY_PLAN } from '../config/packageFeatures.js';
 
@@ -242,36 +243,131 @@ export const requirePermission = (permissionCode) => {
     };
 };
 
+const toIdStr = (val) => {
+    if (!val) return '';
+    if (typeof val === 'object' && val._id) return val._id.toString();
+    return val.toString();
+};
+
+export const evaluateSegregationForUser = async (user, credit) => {
+    if (!user || !credit) {
+        return { allowed: true, isMaker: false, overrideReason: null, message: null };
+    }
+
+    const currentUserId = toIdStr(user._id);
+    const creatorId = toIdStr(credit.createdBy) || toIdStr(credit.agent);
+    const analystId = toIdStr(credit.makerChecker?.analyzedBy) || toIdStr(credit.analyzedBy);
+
+    const isCreator = Boolean(creatorId && currentUserId && creatorId === currentUserId);
+    const isAnalyst = Boolean(analystId && currentUserId && analystId === currentUserId);
+
+    if (!isCreator && !isAnalyst) {
+        return { allowed: true, isMaker: false, overrideReason: null, message: null };
+    }
+
+    if (user.role === 'super_admin') {
+        return { allowed: true, isMaker: true, overrideReason: 'super_admin_override', message: null };
+    }
+
+    if (user.role === 'owner') {
+        return { allowed: true, isMaker: true, overrideReason: 'owner_override', message: null };
+    }
+
+    const instId = toIdStr(credit.institution) || toIdStr(user.activeInstitution) || toIdStr(user.institution);
+    if (!instId) {
+        return { allowed: true, isMaker: true, overrideReason: 'single_approver_override', message: null };
+    }
+
+    const candidates = await User.find({
+        $or: [{ institution: instId }, { activeInstitution: instId }],
+        isBlocked: { $ne: true },
+        _id: { $ne: user._id },
+        role: { $nin: ['client', 'super_admin'] }
+    }).populate('customRole');
+
+    let hasOtherApprover = false;
+    for (const candidate of candidates) {
+        if (await checkUserPermission(candidate, 'creditos.approve')) {
+            hasOtherApprover = true;
+            break;
+        }
+    }
+
+    if (!hasOtherApprover) {
+        return { allowed: true, isMaker: true, overrideReason: 'single_approver_override', message: null };
+    }
+
+    return {
+        allowed: false,
+        isMaker: true,
+        overrideReason: null,
+        message: isCreator
+            ? 'Segregação de Funções: O criador da solicitação não pode aprovar o seu próprio crédito.'
+            : 'Segregação de Funções: O analista que avaliou a solicitação não pode aprovar o próprio crédito.'
+    };
+};
+
+export const evaluateDisbursementSegregation = async (user, credit) => {
+    if (!user || !credit) {
+        return { allowed: true, isMaker: false, overrideReason: null, message: null };
+    }
+
+    const currentUserId = toIdStr(user._id);
+    const requesterId = toIdStr(credit.makerChecker?.requestedBy);
+    const isRequester = Boolean(requesterId && currentUserId && requesterId === currentUserId);
+
+    if (!isRequester) {
+        return { allowed: true, isMaker: false, overrideReason: null, message: null };
+    }
+
+    if (user.role === 'super_admin') {
+        return { allowed: true, isMaker: true, overrideReason: 'super_admin_override', message: null };
+    }
+
+    if (user.role === 'owner') {
+        return { allowed: true, isMaker: true, overrideReason: 'owner_override', message: null };
+    }
+
+    const instId = toIdStr(credit.institution) || toIdStr(user.activeInstitution) || toIdStr(user.institution);
+    if (!instId) {
+        return { allowed: true, isMaker: true, overrideReason: 'single_operator_override', message: null };
+    }
+
+    const otherAuthorizerCount = await User.countDocuments({
+        $or: [{ institution: instId }, { activeInstitution: instId }],
+        isBlocked: { $ne: true },
+        _id: { $ne: user._id },
+        role: { $in: ['manager', 'owner', 'financial', 'admin'] }
+    });
+
+    if (otherAuthorizerCount === 0) {
+        return { allowed: true, isMaker: true, overrideReason: 'single_operator_override', message: null };
+    }
+
+    return {
+        allowed: false,
+        isMaker: true,
+        overrideReason: null,
+        message: 'Acesso Negado: O utilizador que solicitou o desembolso (Maker) não pode ser o mesmo a autorizar (Checker).'
+    };
+};
+
 // Middleware para segregação de funções em aprovações de crédito
 export const enforceSegregationOfDuties = (creditResolverFn) => {
     return async (req, res, next) => {
         try {
-            // Super Admin possui override de auditoria
-            if (req.user.role === 'super_admin') return next();
-
             const credit = await creditResolverFn(req);
             if (!credit) return next();
 
-            const currentUserId = req.user._id.toString();
-
-            // Quem criou a solicitação não pode aprovar
-            const creatorId = credit.createdBy ? credit.createdBy.toString() : (credit.agent ? credit.agent.toString() : null);
-            if (creatorId && creatorId === currentUserId) {
+            const result = await evaluateSegregationForUser(req.user, credit);
+            if (!result.allowed) {
                 return res.status(403).json({
                     success: false,
-                    message: 'Segregação de Funções: O criador da solicitação não pode aprovar o seu próprio crédito.'
+                    message: result.message
                 });
             }
 
-            // Quem analisou a solicitação não pode aprovar
-            const analystId = credit.makerChecker?.analyzedBy ? credit.makerChecker.analyzedBy.toString() : null;
-            if (analystId && analystId === currentUserId) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Segregação de Funções: O analista que avaliou a solicitação não pode aprovar o próprio crédito.'
-                });
-            }
-
+            req.segregationOverride = result.overrideReason;
             next();
         } catch (error) {
             return res.status(500).json({

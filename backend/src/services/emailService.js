@@ -207,14 +207,15 @@ class EmailService {
         );
     }
 
-    async sendSubscriptionPaymentAlert({ institution, requestDoc, platformConfig, extraRecipients = [] }) {
-        const emailCfg = platformConfig?.emailSettings || {};
+    async sendSubscriptionPaymentAlert({ institution, requestDoc, platformConfig = null, extraRecipients = [] }) {
+        const cfg = platformConfig || await PlatformConfig.findOne({ key: 'nhiquela_platform' }).catch(() => null);
+        const emailCfg = cfg?.emailSettings || {};
         if (emailCfg.notifyOnSubscriptionPayment === false) return { skipped: true };
 
         const recipients = normalizeEmailList([
             ...(Array.isArray(emailCfg.notificationEmails) ? emailCfg.notificationEmails : []),
             ...(Array.isArray(extraRecipients) ? extraRecipients : []),
-            platformConfig?.supportEmail,
+            cfg?.supportEmail,
         ]);
         if (recipients.length === 0) return { skipped: true };
 
@@ -226,12 +227,57 @@ class EmailService {
                 <li><strong>Valor Pago:</strong> ${Number(requestDoc?.amountPaid || 0).toLocaleString()} MT</li>
                 <li><strong>Método:</strong> ${escapeHtml(requestDoc?.paymentMethod || 'Transferência')}</li>
                 <li><strong>Referência:</strong> ${escapeHtml(requestDoc?.referenceCode || 'N/A')}</li>
+                <li><strong>Comprovativo:</strong> ${requestDoc?.proofOfPaymentUrl ? 'Anexado (disponível no painel Super Admin)' : 'N/A'}</li>
             </ul>
             <p>Aceda à central do Super Admin para validar e aprovar a subscrição.</p>
         `;
         return this.sendEmail(
             recipients,
             `[Subscrição] Pagamento de ${institution?.name || 'Instituição'} (${Number(requestDoc?.amountPaid || 0).toLocaleString()} MT)`,
+            html
+        );
+    }
+
+    async sendNewInstitutionAlert({ institution, owner = null, platformConfig = null, extraRecipients = [] }) {
+        const cfg = platformConfig || await PlatformConfig.findOne({ key: 'nhiquela_platform' }).catch(() => null);
+        const emailCfg = cfg?.emailSettings || {};
+        if (emailCfg.notifyOnNewInstitution === false) return { skipped: true };
+
+        const dedicatedRecipients = normalizeEmailList(emailCfg.newInstitutionNotificationEmails || []);
+        const fallbackRecipients = normalizeEmailList(emailCfg.notificationEmails || []);
+        const recipients = normalizeEmailList([
+            ...(dedicatedRecipients.length > 0 ? dedicatedRecipients : fallbackRecipients),
+            ...(Array.isArray(extraRecipients) ? extraRecipients : []),
+            ...(dedicatedRecipients.length === 0 && fallbackRecipients.length === 0 && cfg?.supportEmail ? [cfg.supportEmail] : []),
+        ]);
+        if (recipients.length === 0) return { skipped: true };
+
+        const addrParts = [institution?.address?.street, institution?.address?.city, institution?.address?.province]
+            .filter(Boolean)
+            .map(escapeHtml)
+            .join(', ');
+        const ownerName = owner?.name || 'Não informado';
+        const ownerContact = [owner?.email, owner?.phone].filter(Boolean).map(escapeHtml).join(' • ');
+        const registeredAt = new Date(institution?.createdAt || Date.now()).toLocaleString('pt-MZ');
+
+        const html = `
+            <h2>Nova Instituição Cadastrada na Plataforma</h2>
+            <p>Uma nova instituição realizou o registo no sistema:</p>
+            <ul>
+                <li><strong>Instituição:</strong> ${escapeHtml(institution?.name || 'N/A')}</li>
+                <li><strong>NUIT:</strong> ${escapeHtml(institution?.nuit || 'N/A')}</li>
+                <li><strong>Email Institucional:</strong> ${escapeHtml(institution?.email || 'N/A')}</li>
+                <li><strong>Telefone:</strong> ${escapeHtml(institution?.phone || 'N/A')}</li>
+                ${addrParts ? `<li><strong>Morada:</strong> ${addrParts}</li>` : ''}
+                <li><strong>Responsável / Owner:</strong> ${escapeHtml(ownerName)}${ownerContact ? ` (${ownerContact})` : ''}</li>
+                <li><strong>Plano Inicial:</strong> ${escapeHtml(institution?.subscription?.packageName || 'Período Experimental (7 Dias)')}</li>
+                <li><strong>Data de Registo:</strong> ${escapeHtml(registeredAt)}</li>
+            </ul>
+            <p>Aceda ao painel do Super Admin para acompanhar o onboarding desta instituição.</p>
+        `;
+        return this.sendEmail(
+            recipients,
+            `[Nova Instituição] ${institution?.name || 'Nova Microcrédito'} cadastrada`,
             html
         );
     }

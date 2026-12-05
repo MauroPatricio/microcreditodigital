@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../api';
 import Layout from '../components/Layout';
 import Modal from '../components/Modal';
+import SubscriptionProofModal from '../components/SubscriptionProofModal';
 import { useAuth } from '../context/AuthContext';
 import {
     FiCreditCard, FiUploadCloud, FiCheckCircle, FiClock, FiXCircle,
@@ -31,6 +32,7 @@ const MySubscription = () => {
     // Modais e formulário
     const [renewModal, setRenewModal] = useState({ isOpen: false });
     const [feedbackModal, setFeedbackModal] = useState({ isOpen: false, title: '', message: '', type: 'info' });
+    const [proofModal, setProofModal] = useState({ open: false, requestId: null, title: '', proofUrl: '' });
     const [selectedPkg, setSelectedPkg] = useState(null);
     const [paymentMethod, setPaymentMethod] = useState('Transferência Bancária');
     const [referenceCode, setReferenceCode] = useState('');
@@ -265,15 +267,19 @@ const MySubscription = () => {
                             O seu comprovativo para o pacote <strong>{pendingRequest.packageId?.name || pendingRequest.packageName || pendingRequest.planRequested}</strong> ({Number(pendingRequest.amountPaid).toLocaleString()} MT) já foi submetido. Não é possível enviar outro pedido enquanto estiver pendente de confirmação.
                         </p>
                         {pendingRequest.proofOfPaymentUrl && (
-                            <a
-                                href={`${apiOrigin}${pendingRequest.proofOfPaymentUrl}`}
-                                target="_blank"
-                                rel="noreferrer"
+                            <button
+                                type="button"
                                 className="btn-secondary"
-                                style={{ padding: '0.3rem 0.7rem', fontSize: '0.78rem', textDecoration: 'none' }}
+                                onClick={() => setProofModal({
+                                    open: true,
+                                    requestId: pendingRequest._id,
+                                    title: `Comprovativo — ${pendingRequest.packageId?.name || pendingRequest.packageName || pendingRequest.planRequested}`,
+                                    proofUrl: pendingRequest.proofOfPaymentUrl
+                                })}
+                                style={{ padding: '0.3rem 0.7rem', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                             >
                                 <FiExternalLink size={13} /> Ver Comprovativo Enviado
-                            </a>
+                            </button>
                         )}
                     </div>
 
@@ -541,15 +547,19 @@ const MySubscription = () => {
                                     <td>{getStatusBadge(req.status)}</td>
                                     <td>
                                         {req.proofOfPaymentUrl ? (
-                                            <a
-                                                href={`${apiOrigin}${req.proofOfPaymentUrl}`}
-                                                target="_blank"
-                                                rel="noreferrer"
+                                            <button
+                                                type="button"
                                                 className="btn-secondary"
-                                                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem', textDecoration: 'none' }}
+                                                onClick={() => setProofModal({
+                                                    open: true,
+                                                    requestId: req._id,
+                                                    title: `Comprovativo — ${req.packageId?.name || req.packageName || req.planRequested}`,
+                                                    proofUrl: req.proofOfPaymentUrl
+                                                })}
+                                                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                                             >
                                                 <FiExternalLink size={12} /> Ver Ficheiro
-                                            </a>
+                                            </button>
                                         ) : '-'}
                                     </td>
                                     <td>{req.reviewNotes || '-'}</td>
@@ -688,6 +698,14 @@ const MySubscription = () => {
                     <button className="btn-primary" onClick={() => setFeedbackModal({ ...feedbackModal, isOpen: false })}>OK</button>
                 </div>
             </Modal>
+
+            <SubscriptionProofModal
+                isOpen={proofModal.open}
+                onClose={() => setProofModal({ open: false, requestId: null, title: '', proofUrl: '' })}
+                requestId={proofModal.requestId}
+                title={proofModal.title}
+                proofUrl={proofModal.proofUrl}
+            />
         </Layout>
     );
 };
