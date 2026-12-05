@@ -22,6 +22,15 @@ api.interceptors.request.use((config) => {
     if (token) {
         config.headers.Authorization = `Bearer ${token}`;
     }
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+        if (typeof config.headers.delete === 'function') {
+            config.headers.delete('Content-Type');
+            config.headers.delete('content-type');
+        } else {
+            delete config.headers['Content-Type'];
+            delete config.headers['content-type'];
+        }
+    }
     return config;
 }, (error) => {
     return Promise.reject(error);

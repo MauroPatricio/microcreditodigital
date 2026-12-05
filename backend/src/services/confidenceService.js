@@ -3,6 +3,7 @@
  * Motor de Scoring Automático para Microcrédito (Premium) - Escala 0 a 1000
  */
 import { differenceInDays } from 'date-fns';
+import { analyzeStatementBuffer } from './statementAnalysisService.js';
 
 export const calculateConfidence = async (user, credits = [], installments = []) => {
     const now = new Date();
@@ -196,4 +197,235 @@ export const getRiskRecommendation = (confidenceData) => {
             interestRateDiscount: 0
         };
     }
+};
+
+export const simulateOnboardingRisk = async (profile = {}, uploadedFile = null) => {
+    const prof = profile?.professionalInfo || {};
+    const biz = profile?.businessInfo || {};
+    const addr = profile?.address || {};
+    const refs = Array.isArray(profile?.references) ? profile.references : [];
+
+    const declaredMonthlyIncome = Math.max(0, Number(prof.monthlyIncome) || 0);
+    const monthlyRevenue = Math.max(0, Number(biz.monthlyRevenue) || 0);
+    const yearsInOperation = Math.max(0, Number(biz.yearsInOperation) || 0);
+    const declaredEffectiveIncome = Math.round(declaredMonthlyIncome + (monthlyRevenue > 0 ? monthlyRevenue * 0.4 : 0));
+
+    let score = 450;
+    const factors = [];
+
+    // 1. Situação profissional
+    const empStatus = prof.employmentStatus || 'employed';
+    const empWeights = {
+        civil_servant: { delta: 120, label: 'Vínculo como Funcionário Público', detail: 'Estabilidade laboral elevada' },
+        employed: { delta: 90, label: 'Empregado por Conta de Outrem', detail: 'Rendimento assalariado regular' },
+        self_employed: { delta: 65, label: 'Conta Própria / Empreendedor', detail: 'Rendimento variável por atividade própria' },
+        retired: { delta: 50, label: 'Reformado / Pensionista', detail: 'Pensão recorrente' },
+        student: { delta: -30, label: 'Estudante', detail: 'Capacidade de rendimento limitada' },
+        unemployed: { delta: -140, label: 'Sem Vínculo Laboral', detail: 'Sem fonte salarial declarada' },
+    };
+    const empInfo = empWeights[empStatus] || { delta: 40, label: 'Perfil Profissional', detail: empStatus };
+    score += empInfo.delta;
+    factors.push({
+        key: 'employment',
+        label: empInfo.label,
+        detail: empInfo.detail,
+        impact: empInfo.delta,
+        type: empInfo.delta >= 0 ? 'positive' : 'negative',
+    });
+
+    // 2. Análise do Extrato e Movimentos (Fórmula Existente: Regra Prudencial dos 30%)
+    let statementAnalysis = null;
+    if (uploadedFile && uploadedFile.buffer) {
+        const referenceLoanAmount = Math.max(5000, declaredEffectiveIncome || 15000);
+        statementAnalysis = await analyzeStatementBuffer(
+            uploadedFile.buffer,
+            uploadedFile.originalname || 'extrato.pdf',
+            uploadedFile.mimetype || '',
+            {
+                declaredIncome: declaredEffectiveIncome,
+                requestedAmount: referenceLoanAmount,
+                requestedTerm: 3,
+                clientName: profile?.name || 'Cliente'
+            }
+        );
+    }
+
+    const effectiveIncome = (statementAnalysis?.analyzed && statementAnalysis.averageMonthlyIncome > 0)
+        ? statementAnalysis.averageMonthlyIncome
+        : declaredEffectiveIncome;
+
+    // 3. Capacidade financeira
+    let incomeDelta = 0;
+    let incomeDetail = `Renda efetiva avaliada: ${effectiveIncome.toLocaleString('pt-MZ')} MT/mês`;
+    if (effectiveIncome >= 50000) incomeDelta = 140;
+    else if (effectiveIncome >= 25000) incomeDelta = 110;
+    else if (effectiveIncome >= 12000) incomeDelta = 80;
+    else if (effectiveIncome >= 5000) incomeDelta = 45;
+    else if (effectiveIncome > 0) incomeDelta = 15;
+    else {
+        incomeDelta = -80;
+        incomeDetail = 'Nenhuma renda mensal comprovada até ao momento';
+    }
+    score += incomeDelta;
+    factors.push({
+        key: 'income',
+        label: statementAnalysis?.analyzed ? 'Renda Média Apurada no Extrato' : 'Capacidade Financeira Declarada',
+        detail: incomeDetail,
+        impact: incomeDelta,
+        type: incomeDelta > 20 ? 'positive' : (incomeDelta < 0 ? 'negative' : 'neutral'),
+    });
+
+    if (monthlyRevenue > 0 && yearsInOperation >= 1) {
+        const bizDelta = yearsInOperation >= 3 ? 35 : 20;
+        score += bizDelta;
+        factors.push({
+            key: 'business',
+            label: 'Histórico de Negócio',
+            detail: `${yearsInOperation} ano(s) de operação declarado(s)`,
+            impact: bizDelta,
+            type: 'positive',
+        });
+    }
+
+    // 4. Ponderação dos movimentos extraídos e Regra dos 30%
+    if (statementAnalysis) {
+        if (statementAnalysis.analyzed && statementAnalysis.transactionCount > 0) {
+            let cashflowDelta = 0;
+            if (statementAnalysis.riskLevel === 'LOW' && statementAnalysis.isEligible) {
+                cashflowDelta = 135;
+            } else if (statementAnalysis.riskLevel === 'MEDIUM' && statementAnalysis.isEligible) {
+                cashflowDelta = 65;
+            } else {
+                cashflowDelta = -110;
+            }
+
+            // Penalização se as saídas excederem muito as entradas ou rendimento nulo
+            if (statementAnalysis.netCashFlow < 0) {
+                cashflowDelta -= 55;
+            }
+
+            // Bónus por consistência de movimentos e comparação com renda declarada
+            if (declaredEffectiveIncome > 0 && statementAnalysis.averageMonthlyIncome < declaredEffectiveIncome * 0.45) {
+                cashflowDelta -= 45;
+            } else if (statementAnalysis.transactionCount >= 6 && statementAnalysis.netCashFlow >= 0) {
+                cashflowDelta += 25;
+            }
+
+            score += cashflowDelta;
+            factors.push({
+                key: 'statement_movements',
+                label: `Análise de ${statementAnalysis.transactionCount} Movimentos (${statementAnalysis.monthsAnalyzed} mês(es))`,
+                detail: `Entradas: ${statementAnalysis.totalInflows.toLocaleString('pt-MZ')} MT | Saídas: ${statementAnalysis.totalOutflows.toLocaleString('pt-MZ')} MT | Esforço: ${statementAnalysis.debtToIncomeRatio}% (Máx. 30%)`,
+                impact: cashflowDelta,
+                type: cashflowDelta >= 30 ? 'positive' : (cashflowDelta < 0 ? 'negative' : 'neutral'),
+            });
+        } else {
+            // Ficheiro anexado mas sem camada textual estruturada (PDF escaneado/imagem)
+            score += 10;
+            factors.push({
+                key: 'statement_movements',
+                label: 'Extrato Anexado (Verificação Manual)',
+                detail: statementAnalysis.recommendationMessage,
+                impact: 10,
+                type: 'neutral',
+            });
+        }
+    } else {
+        score -= 40;
+        factors.push({
+            key: 'statement_movements',
+            label: 'Extrato / Mapa de Movimentos Ausente',
+            detail: 'Sem extrato bancário para confirmar entradas e fluxo líquido mensal',
+            impact: -40,
+            type: 'negative',
+        });
+    }
+
+    // 5. Referências pessoais
+    const validRefs = refs.filter((r) => r?.name?.trim() && r?.phone?.trim()).length;
+    let refDelta = -40;
+    if (validRefs >= 2) refDelta = 45;
+    else if (validRefs === 1) refDelta = 20;
+    score += refDelta;
+    factors.push({
+        key: 'references',
+        label: 'Rede de Referências Pessoais',
+        detail: validRefs > 0 ? `${validRefs} referência(s) válida(s) indicada(s)` : 'Sem referências pessoais validadas',
+        impact: refDelta,
+        type: refDelta > 0 ? 'positive' : 'negative',
+    });
+
+    // 6. Consistência cadastral e morada
+    let completenessDelta = 0;
+    if (profile?.identityDocument?.trim()) completenessDelta += 15;
+    if (profile?.nuit?.trim()) completenessDelta += 15;
+    if (addr?.city?.trim() && addr?.street?.trim()) completenessDelta += 15;
+    if (prof?.employerName?.trim() || biz?.name?.trim()) completenessDelta += 15;
+    if (completenessDelta > 0) {
+        score += completenessDelta;
+        factors.push({
+            key: 'completeness',
+            label: 'Consistência de Identificação e Morada',
+            detail: 'BI/NUIT, morada e entidade pagadora preenchidos',
+            impact: completenessDelta,
+            type: 'positive',
+        });
+    }
+
+    score = Math.max(0, Math.min(1000, Math.round(score)));
+    const percentage = Math.round(score / 10);
+
+    let confidenceLevel = 1;
+    let label = 'Muito Arriscado';
+    let riskTier = 'Risco Elevado';
+
+    if (score >= 800) {
+        confidenceLevel = 5;
+        label = 'Muito Confiável';
+        riskTier = 'Baixo Risco';
+    } else if (score >= 600) {
+        confidenceLevel = 4;
+        label = 'Confiável';
+        riskTier = 'Baixo Risco';
+    } else if (score >= 400) {
+        confidenceLevel = 3;
+        label = 'Moderado';
+        riskTier = 'Risco Moderado';
+    } else if (score >= 200) {
+        confidenceLevel = 2;
+        label = 'Arriscado';
+        riskTier = 'Risco Elevado';
+    }
+
+    const isReliable = confidenceLevel >= 4;
+    const verdict = confidenceLevel >= 4 ? 'RELIABLE' : (confidenceLevel === 3 ? 'REVIEW' : 'UNRELIABLE');
+    const verdictLabel = confidenceLevel >= 4
+        ? 'Cliente Confiável'
+        : (confidenceLevel === 3 ? 'Confiabilidade Moderada — Requer Análise' : 'Cliente Não Confiável — Alto Risco');
+
+    const recommendation = getRiskRecommendation({ confidenceLevel, score });
+    const limitMultipliers = { 5: 3.0, 4: 2.2, 3: 1.5, 2: 0.8, 1: 0 };
+    const maxMonthlyInstallment = statementAnalysis?.analyzed
+        ? statementAnalysis.maxRecommendedInstallment
+        : Math.round(effectiveIncome * 0.30);
+    const estimatedCreditLimit = statementAnalysis?.analyzed
+        ? statementAnalysis.maxRecommendedLoanAmount
+        : Math.round(effectiveIncome * (limitMultipliers[confidenceLevel] ?? 1.0));
+
+    return {
+        score,
+        percentage,
+        confidenceLevel,
+        label,
+        riskTier,
+        isReliable,
+        verdict,
+        verdictLabel,
+        effectiveIncome,
+        maxMonthlyInstallment,
+        estimatedCreditLimit,
+        factors,
+        recommendation,
+        statementAnalysis,
+    };
 };

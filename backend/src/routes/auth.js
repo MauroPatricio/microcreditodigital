@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import User from '../models/User.js';
 import Institution from '../models/Institution.js';
 import Credit from '../models/Credit.js';
+import Notification from '../models/Notification.js';
+import { getOrInitPlatformConfig } from '../models/PlatformConfig.js';
 import { protect, authorize, generateToken, generateRefreshToken, verifyRefreshToken } from '../middleware/auth.js';
 import { registerValidation, loginValidation, validate } from '../middleware/validation.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -178,6 +180,47 @@ router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high
             } catch (err) {
                 console.error('[Register] Falha ao enviar alerta de novo cliente:', err.message);
             }
+        }
+
+        // Se for nova instituição registada por owner, notificar Super Admins (email configurado + in-app)
+        if (userRole === 'owner' && user.institution) {
+            (async () => {
+                try {
+                    const [inst, platformConfig, superAdmins] = await Promise.all([
+                        Institution.findById(user.institution),
+                        getOrInitPlatformConfig().catch(() => null),
+                        User.find({ role: 'super_admin', isBlocked: { $ne: true } }).select('_id email paymentNotificationEmail receivePaymentEmails'),
+                    ]);
+                    if (Array.isArray(superAdmins) && superAdmins.length > 0 && inst) {
+                        await Promise.all(
+                            superAdmins.map((sa) =>
+                                Notification.create({
+                                    user: sa._id,
+                                    institution: inst._id,
+                                    type: 'general',
+                                    title: 'Nova Instituição Cadastrada',
+                                    message: `A instituição ${inst.name} acabou de se cadastrar (Responsável: ${user.name}).`,
+                                    metadata: { institutionId: inst._id, link: '/superadmin-subscriptions' },
+                                }).catch(() => {})
+                            )
+                        );
+                    }
+                    const saEmails = (superAdmins || [])
+                        .filter((sa) => sa.receivePaymentEmails !== false)
+                        .map((sa) => sa.paymentNotificationEmail || sa.email)
+                        .filter(Boolean);
+                    if (inst) {
+                        await emailService.sendNewInstitutionAlert({
+                            institution: inst,
+                            owner: user,
+                            platformConfig,
+                            extraRecipients: saEmails,
+                        });
+                    }
+                } catch (alertErr) {
+                    console.error('[Register] Falha ao enviar alerta de nova instituição:', alertErr.message);
+                }
+            })();
         }
 
         // Popular as instituições para retornar no payload

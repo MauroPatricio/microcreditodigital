@@ -5,6 +5,8 @@ import SubscriptionPackage, { seedDefaultPackages } from '../models/Subscription
 import Credit from '../models/Credit.js';
 import User from '../models/User.js';
 import Installment from '../models/Installment.js';
+import Notification from '../models/Notification.js';
+import { getOrInitPlatformConfig } from '../models/PlatformConfig.js';
 import { calculateConfidence } from '../services/confidenceService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -108,6 +110,42 @@ router.post('/', protect, authorize('super_admin', 'owner'), auditAction('Instit
             req.user.activeInstitution = institution._id;
             await req.user.save();
         }
+
+        // Notificar Super Admins sobre nova instituição cadastrada
+        (async () => {
+            try {
+                const [platformConfig, superAdmins] = await Promise.all([
+                    getOrInitPlatformConfig().catch(() => null),
+                    User.find({ role: 'super_admin', isBlocked: { $ne: true } }).select('_id email paymentNotificationEmail receivePaymentEmails'),
+                ]);
+                if (Array.isArray(superAdmins) && superAdmins.length > 0) {
+                    await Promise.all(
+                        superAdmins.map((sa) =>
+                            Notification.create({
+                                user: sa._id,
+                                institution: institution._id,
+                                type: 'general',
+                                title: 'Nova Instituição Cadastrada',
+                                message: `A instituição ${institution.name} foi cadastrada no sistema.`,
+                                metadata: { institutionId: institution._id, link: '/superadmin-subscriptions' },
+                            }).catch(() => {})
+                        )
+                    );
+                }
+                const saEmails = (superAdmins || [])
+                    .filter((sa) => sa.receivePaymentEmails !== false)
+                    .map((sa) => sa.paymentNotificationEmail || sa.email)
+                    .filter(Boolean);
+                await emailService.sendNewInstitutionAlert({
+                    institution,
+                    owner: req.user,
+                    platformConfig,
+                    extraRecipients: saEmails,
+                });
+            } catch (alertErr) {
+                console.error('[Institutions] Falha ao enviar alerta de nova instituição:', alertErr.message);
+            }
+        })();
 
         res.status(201).json({
             success: true,

@@ -7,6 +7,7 @@ import Document from '../models/Document.js';
 import Credit from '../models/Credit.js';
 import Notification from '../models/Notification.js';
 import emailService from '../services/emailService.js';
+import { simulateOnboardingRisk } from '../services/confidenceService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature, requirePermission } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -17,7 +18,7 @@ import path from 'path';
 const router = express.Router();
 router.use(protect, requireFeature('clients'));
 
-// Configurar multer para upload de documentos
+// Configurar multer para upload de documentos e extratos
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
         const uploadDir = process.env.UPLOAD_PATH || './uploads/documents';
@@ -35,17 +36,26 @@ const storage = multer.diskStorage({
 const upload = multer({
     storage: storage,
     limits: {
-        fileSize: parseInt(process.env.MAX_FILE_SIZE) || 5242880 // 5MB
+        fileSize: parseInt(process.env.MAX_FILE_SIZE) || 10485760 // 10MB
     },
     fileFilter: function (req, file, cb) {
-        const allowedExts = ['.jpeg', '.jpg', '.png', '.pdf'];
-        const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+        const allowedExts = ['.jpeg', '.jpg', '.png', '.pdf', '.xlsx', '.xls', '.csv'];
+        const allowedMimes = [
+            'image/jpeg',
+            'image/jpg',
+            'image/png',
+            'application/pdf',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.ms-excel',
+            'text/csv',
+            'application/csv'
+        ];
         const ext = path.extname(file.originalname || '').toLowerCase();
 
-        if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
+        if (allowedMimes.includes(String(file.mimetype || '').toLowerCase()) || allowedExts.includes(ext)) {
             return cb(null, true);
         } else {
-            cb(new Error('Apenas arquivos JPEG, PNG e PDF são permitidos'));
+            cb(new Error('Apenas arquivos JPEG, PNG, PDF, Excel e CSV são permitidos'));
         }
     }
 });
@@ -58,7 +68,8 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
         const {
             name, email, phone, password, identityDocument,
             dateOfBirth, address, nuit,
-            professionalInfo, businessInfo, references, isPEP
+            professionalInfo, businessInfo, references, isPEP,
+            initialRiskProfile
         } = req.body;
 
         // Limpar campos opcionais para evitar conflitos de string vazia em índices únicos (sparse)
@@ -117,6 +128,19 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
             }
             : undefined;
 
+        const allowedRiskLabels = ['Muito Arriscado', 'Arriscado', 'Moderado', 'Confiável', 'Muito Confiável'];
+        const hasValidInitialRisk = (
+            initialRiskProfile &&
+            typeof initialRiskProfile === 'object' &&
+            Number.isFinite(Number(initialRiskProfile.score)) &&
+            Number(initialRiskProfile.score) >= 0 &&
+            Number(initialRiskProfile.score) <= 1000 &&
+            Number.isFinite(Number(initialRiskProfile.confidenceLevel)) &&
+            Number(initialRiskProfile.confidenceLevel) >= 1 &&
+            Number(initialRiskProfile.confidenceLevel) <= 5 &&
+            allowedRiskLabels.includes(initialRiskProfile.label)
+        );
+
         const client = new User({
             name,
             email: cleanEmail,
@@ -131,6 +155,20 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
             ...(normalizedBusinessInfo ? { businessInfo: normalizedBusinessInfo } : {}),
             ...(Array.isArray(references) ? { references } : {}),
             ...(isPEP !== undefined ? { isPEP: Boolean(isPEP) } : {}),
+            ...(hasValidInitialRisk ? {
+                riskProfile: {
+                    score: Math.round(Number(initialRiskProfile.score)),
+                    confidenceLevel: Math.round(Number(initialRiskProfile.confidenceLevel)),
+                    label: initialRiskProfile.label,
+                    lastCalculated: new Date(),
+                    history: [{
+                        score: Math.round(Number(initialRiskProfile.score)),
+                        confidenceLevel: Math.round(Number(initialRiskProfile.confidenceLevel)),
+                        date: new Date(),
+                        reason: 'Simulação Inicial no Onboarding (Declaração de Rendimentos)'
+                    }]
+                }
+            } : {}),
             role: 'client',
             institution: req.institutionId,
             registeredBy: ['agent', 'representative'].includes(req.user.role) ? req.user._id : req.user._id,
@@ -272,10 +310,19 @@ router.get('/:id', protect, async (req, res) => {
             .sort({ createdAt: -1 })
             .limit(10);
 
+        const clientObj = client.toJSON();
+        const rp = client.riskProfile || {};
+        clientObj.confidenceAnalysis = {
+            level: rp.confidenceLevel || 3,
+            score: rp.score ?? 500,
+            label: rp.label || 'Moderado',
+            percentage: Math.round((rp.score ?? 500) / 10),
+        };
+
         res.json({
             success: true,
             data: {
-                client,
+                client: clientObj,
                 credits
             }
         });
@@ -489,6 +536,44 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
             });
         }
 
+        let statementAnalysis = null;
+        let riskEvaluation = null;
+
+        if (normalizedType === 'income_proof' || normalizedType === 'bank_statement') {
+            try {
+                const fileBuffer = fs.readFileSync(req.file.path);
+                riskEvaluation = await simulateOnboardingRisk(targetClient.toObject(), {
+                    buffer: fileBuffer,
+                    originalname: req.file.originalname,
+                    mimetype: req.file.mimetype,
+                    size: req.file.size,
+                });
+                statementAnalysis = riskEvaluation?.statementAnalysis || null;
+
+                if (riskEvaluation) {
+                    const prevRisk = targetClient.riskProfile?.toObject?.() || targetClient.riskProfile || {};
+                    const historyArr = Array.isArray(prevRisk.history) ? [...prevRisk.history] : [];
+                    historyArr.push({
+                        score: riskEvaluation.score,
+                        confidenceLevel: riskEvaluation.confidenceLevel,
+                        date: new Date(),
+                        reason: 'Análise Automática do Extrato Bancário no Cadastro'
+                    });
+                    targetClient.riskProfile = {
+                        ...prevRisk,
+                        score: riskEvaluation.score,
+                        confidenceLevel: riskEvaluation.confidenceLevel,
+                        label: riskEvaluation.label,
+                        lastCalculated: new Date(),
+                        history: historyArr.slice(-20),
+                    };
+                    await targetClient.save();
+                }
+            } catch (analysisErr) {
+                console.warn('Falha ao analisar extrato enviado:', analysisErr.message);
+            }
+        }
+
         const document = await Document.create({
             client: targetClient._id,
             institution: targetClient.institution || req.institutionId,
@@ -496,7 +581,8 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
             fileUrl: req.file.path,
             fileName: req.file.originalname,
             fileType: req.file.mimetype,
-            fileSize: req.file.size
+            fileSize: req.file.size,
+            ...(statementAnalysis ? { statementAnalysis } : {})
         });
 
         await User.findByIdAndUpdate(req.params.id, {
@@ -505,8 +591,12 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
 
         res.status(201).json({
             success: true,
-            message: 'Documento enviado com sucesso',
-            data: { document }
+            message: statementAnalysis ? 'Documento enviado e analisado com sucesso' : 'Documento enviado com sucesso',
+            data: {
+                document,
+                ...(statementAnalysis ? { statementAnalysis } : {}),
+                ...(riskEvaluation ? { riskEvaluation } : {})
+            }
         });
     } catch (error) {
         res.status(500).json({

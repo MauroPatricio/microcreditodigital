@@ -66,6 +66,7 @@ const platformConfigSchema = new mongoose.Schema(
       fromName: { type: String, trim: true, default: 'Nhiquela Microcrédito Digital' },
       fromEmail: { type: String, trim: true, default: '' },
       notificationEmails: { type: [String], default: [] },
+      newInstitutionNotificationEmails: { type: [String], default: [] },
       notifyOnSubscriptionPayment: { type: Boolean, default: true },
       notifyOnNewInstitution: { type: Boolean, default: true },
     },

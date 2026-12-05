@@ -12,7 +12,15 @@ import contractService from '../services/contractService.js';
 import smsService from '../services/sms.js';
 import { mpesaService } from '../services/mpesaService.js';
 import { protect, authorize } from '../middleware/auth.js';
-import { requirePermission, enforceSegregationOfDuties, requireApprovalLimit, requireFeature, checkUserPermission } from '../middleware/rbac.js';
+import {
+    requirePermission,
+    enforceSegregationOfDuties,
+    requireApprovalLimit,
+    requireFeature,
+    checkUserPermission,
+    evaluateSegregationForUser,
+    evaluateDisbursementSegregation
+} from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import { creditRequestValidation, validate } from '../middleware/validation.js';
 import { addMonths } from 'date-fns';
@@ -823,6 +831,30 @@ const populateCredit = (creditId) => Credit.findById(creditId)
         options: { sort: { installmentNumber: 1 } }
     });
 
+const buildCreditPermissions = async (user, credit) => {
+    if (!user || !credit) return null;
+    const [hasAnalyzePerm, hasRecommendPerm, hasApprovePerm, approvalSeg, disbSeg] = await Promise.all([
+        checkUserPermission(user, 'creditos.analyze'),
+        checkUserPermission(user, 'creditos.recommend'),
+        checkUserPermission(user, 'creditos.approve'),
+        evaluateSegregationForUser(user, credit),
+        evaluateDisbursementSegregation(user, credit)
+    ]);
+    const hasDisbursementCheckerRole = ['manager', 'owner', 'super_admin', 'financial', 'admin'].includes(user.role);
+
+    return {
+        canAnalyze: hasAnalyzePerm,
+        canRecommend: hasRecommendPerm,
+        canApprove: hasApprovePerm && approvalSeg.allowed,
+        approvalBlockedBySegregation: hasApprovePerm && !approvalSeg.allowed,
+        approvalSegregationReason: approvalSeg.message || null,
+        approvalOverrideReason: approvalSeg.overrideReason || null,
+        canAuthorizeDisbursement: hasDisbursementCheckerRole && disbSeg.allowed,
+        disbursementBlockedBySegregation: hasDisbursementCheckerRole && !disbSeg.allowed,
+        disbursementOverrideReason: disbSeg.overrideReason || null
+    };
+};
+
 const formatCurrencyPT = (val) => {
     if (val === null || val === undefined || isNaN(Number(val))) return '0,00 MT';
     return `${Number(val).toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT`;
@@ -914,10 +946,12 @@ router.get('/:id', protect, async (req, res) => {
             });
         }
 
+        const permissions = await buildCreditPermissions(req.user, credit);
         res.json({
             success: true,
             data: {
-                credit
+                credit,
+                permissions
             }
         });
     } catch (error) {
@@ -976,7 +1010,8 @@ router.put('/:id/analyze', protect, requirePermission('creditos.analyze'), audit
 
         await credit.save();
         const populated = await populateCredit(credit._id);
-        res.json({ success: true, message: 'Análise de crédito registada com sucesso', data: { credit: populated } });
+        const permissions = await buildCreditPermissions(req.user, populated);
+        res.json({ success: true, message: 'Análise de crédito registada com sucesso', data: { credit: populated, permissions } });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Erro ao registar análise', error: error.message });
     }
@@ -1045,10 +1080,11 @@ router.put(
 
             await credit.save();
             const populated = await populateCredit(credit._id);
+            const permissions = await buildCreditPermissions(req.user, populated);
             res.json({
                 success: true,
                 message: 'Pedido de correcção registado. O estado foi alterado para Aguarda Correcção.',
-                data: { credit: populated }
+                data: { credit: populated, permissions }
             });
         } catch (error) {
             res.status(500).json({ success: false, message: 'Erro ao solicitar correcção', error: error.message });
@@ -1369,10 +1405,11 @@ router.put(
 
             await credit.save();
             const populated = await populateCredit(credit._id);
+            const permissions = await buildCreditPermissions(req.user, populated);
             res.json({
                 success: true,
                 message: 'Correcção aplicada e registada no Histórico do Processo.',
-                data: { credit: populated }
+                data: { credit: populated, permissions }
             });
         } catch (error) {
             res.status(500).json({ success: false, message: 'Erro ao registar correcção', error: error.message });
@@ -1381,7 +1418,7 @@ router.put(
 );
 
 // @route   PUT /api/credits/:id/recommend
-// @desc    Recomendar aprovação ou rejeição
+// @desc    Declarar processo conforme / Recomendar aprovação ou rejeição
 // @access  Private
 router.put('/:id/recommend', protect, requirePermission('creditos.recommend'), auditAction('Credit', 'recommend', 'medium'), async (req, res) => {
     try {
@@ -1389,21 +1426,42 @@ router.put('/:id/recommend', protect, requirePermission('creditos.recommend'), a
         const credit = await Credit.findById(req.params.id);
         if (!credit) return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         if (!ensureSameCreditInstitution(credit, req, res)) return;
+        if (credit.status === 'awaiting_correction') {
+            return res.status(400).json({
+                success: false,
+                message: 'Este processo aguarda correcção. Registe a correcção pendente antes de emitir parecer de conformidade.'
+            });
+        }
         if (!PRE_APPROVAL_STATUSES.includes(credit.status)) {
             return res.status(400).json({ success: false, message: 'Apenas créditos em fase pré-aprovação podem receber recomendação.' });
         }
+
+        const decision = recommendation === 'reject' ? 'reject' : 'approve';
+        const trimmedComment = comment && String(comment).trim()
+            ? String(comment).trim()
+            : (decision === 'reject'
+                ? 'Parecer Técnico: Não Conforme — Recomendado para Rejeição.'
+                : 'Parecer Técnico: Processo Conforme — Recomendado para Aprovação.');
 
         credit.status = 'recommended';
         credit.currentStage = 'recommendation';
         credit.workflowHistory.push({
             stage: 'recommendation',
-            action: recommendation === 'reject' ? 'recommended_rejection' : 'recommended_approval',
+            action: decision === 'reject' ? 'recommended_rejection' : 'recommended_approval',
             performedBy: req.user._id,
-            comment: comment || `Parecer: ${recommendation}`
+            comment: trimmedComment
         });
 
         await credit.save();
-        res.json({ success: true, message: 'Recomendação registada com sucesso', data: { credit } });
+        const populated = await populateCredit(credit._id);
+        const permissions = await buildCreditPermissions(req.user, populated);
+        res.json({
+            success: true,
+            message: decision === 'reject'
+                ? 'Parecer não conforme registado com sucesso'
+                : 'Processo declarado conforme e recomendado para aprovação',
+            data: { credit: populated, permissions }
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Erro ao registar recomendação', error: error.message });
     }
@@ -1528,11 +1586,15 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         credit.approvedBy = req.user._id;
         credit.approvedAt = new Date();
 
+        const overrideSuffix = req.segregationOverride === 'owner_override'
+            ? ' (Aprovação directa pelo Proprietário)'
+            : (req.segregationOverride === 'single_approver_override' ? ' (Aprovação em modo Operador Único)' : '');
+
         credit.workflowHistory.push({
             stage: 'approval',
             action: 'approved',
             performedBy: req.user._id,
-            comment: `Crédito aprovado no valor de ${finalApprovedAmount.toLocaleString()} MT.`
+            comment: `Crédito aprovado no valor de ${finalApprovedAmount.toLocaleString()} MT.${overrideSuffix}`
         });
 
         // O pre-save hook do Mongoose calculará monthlyPayment e totalPayable automaticamente
@@ -1630,11 +1692,13 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         }
 
         const populated = await populateCredit(credit._id);
+        const permissions = await buildCreditPermissions(req.user, populated);
         res.json({
             success: true,
             message: 'Crédito aprovado e contrato gerado com sucesso',
             data: {
-                credit: populated
+                credit: populated,
+                permissions
             }
         });
     } catch (error) {
@@ -1698,11 +1762,13 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), aud
         });
 
         await credit.save();
+        const populated = await populateCredit(credit._id);
+        const permissions = await buildCreditPermissions(req.user, populated);
 
         res.json({
             success: true,
             message: `Pedido de liberação de fundos enviado. Aguardando aprovação de outro colega (Checker).`,
-            data: { credit }
+            data: { credit: populated, permissions }
         });
     } catch (error) {
         res.status(500).json({
@@ -1730,10 +1796,11 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             return res.status(400).json({ success: false, message: 'Este crédito não está aprovado a aguardar liberação de fundos' });
         }
 
-        if (existing.makerChecker?.requestedBy?.toString() === req.user._id.toString()) {
+        const disbSeg = await evaluateDisbursementSegregation(req.user, existing);
+        if (!disbSeg.allowed) {
             return res.status(403).json({
                 success: false,
-                message: 'Acesso Negado: O utilizador que solicitou o desembolso (Maker) não pode ser o mesmo a autorizar (Checker).'
+                message: disbSeg.message
             });
         }
 
@@ -1792,11 +1859,15 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             lockedCredit.remainingBalance = Math.max(0, (lockedCredit.totalPayable || lockedCredit.approvedAmount) - (lockedCredit.totalPaid || 0));
         }
 
+        const disbOverrideSuffix = disbSeg.overrideReason === 'owner_override'
+            ? ' (Autorização directa pelo Proprietário)'
+            : (disbSeg.overrideReason === 'single_operator_override' ? ' (Autorização em modo Operador Único)' : '');
+
         lockedCredit.workflowHistory.push({
             stage: 'disbursement',
             action: 'disbursed',
             performedBy: req.user._id,
-            comment: `Crédito desembolsado definitivamente via ${lockedCredit.disbursementMethod}. Checker: ${req.user.name}`
+            comment: `Crédito desembolsado definitivamente via ${lockedCredit.disbursementMethod}. Checker: ${req.user.name}${disbOverrideSuffix}`
         });
 
         if (mpesaTxId) {
@@ -1847,10 +1918,12 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             ).catch(() => {});
         }
 
+        const populated = await populateCredit(lockedCredit._id);
+        const permissions = await buildCreditPermissions(req.user, populated);
         res.json({
             success: true,
             message: `Desembolso autorizado e concluído com sucesso.`,
-            data: { credit: lockedCredit }
+            data: { credit: populated, permissions }
         });
     } catch (error) {
         if (lockedCredit && lockedCredit.currentStage === 'disbursing') {
