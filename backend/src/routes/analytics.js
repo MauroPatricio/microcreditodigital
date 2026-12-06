@@ -151,6 +151,54 @@ router.get('/dashboard', protect, authorize('manager', 'owner', 'admin', 'financ
             { $sort: { total: -1 } }
         ]);
 
+        // KPI: Canais de Transferência mais solicitados nos desembolsos (VISA, e-Mola, M-Pesa, mKesh, etc.)
+        const channelLabels = {
+            mpesa: 'M-Pesa',
+            emola: 'e-Mola',
+            mkesh: 'mKesh',
+            visa: 'VISA',
+            bank_transfer: 'Transferência Bancária',
+            cash: 'Dinheiro',
+            cheque: 'Cheque'
+        };
+        const channelAgg = await Credit.aggregate([
+            {
+                $match: {
+                    institution: institutionId,
+                    disbursementMethod: { $exists: true, $ne: null, $ne: '' },
+                    status: { $in: ['active', 'paid', 'overdue', 'defaulted', 'disbursed'] }
+                }
+            },
+            {
+                $group: {
+                    _id: '$disbursementMethod',
+                    count: { $sum: 1 },
+                    totalAmount: { $sum: { $ifNull: ['$approvedAmount', '$amount'] } }
+                }
+            },
+            { $sort: { count: -1, totalAmount: -1 } }
+        ]);
+
+        const totalDisbursementCount = channelAgg.reduce((sum, item) => sum + (item.count || 0), 0);
+        const channelMap = new Map(channelAgg.map((item) => [item._id, item]));
+        const coreChannels = ['mpesa', 'emola', 'mkesh', 'visa'];
+        const extraChannels = channelAgg.map((item) => item._id).filter((key) => !coreChannels.includes(key));
+        const disbursementChannels = [...coreChannels, ...extraChannels]
+            .map((method) => {
+                const entry = channelMap.get(method);
+                const count = entry?.count || 0;
+                const totalAmount = Math.round(((entry?.totalAmount || 0)) * 100) / 100;
+                const percentage = totalDisbursementCount > 0 ? Math.round((count / totalDisbursementCount) * 1000) / 10 : 0;
+                return {
+                    method,
+                    label: channelLabels[method] || method,
+                    count,
+                    totalAmount,
+                    percentage
+                };
+            })
+            .sort((a, b) => b.count - a.count || b.totalAmount - a.totalAmount);
+
         res.json({
             success: true,
             data: {
@@ -179,6 +227,8 @@ router.get('/dashboard', protect, authorize('manager', 'owner', 'admin', 'financ
                     revenue: Math.round(revenueThisMonth * 100) / 100,
                     interestIncome: Math.round(monthlyInterestIncome * 100) / 100
                 },
+                disbursementChannels,
+                topDisbursementChannel: disbursementChannels.find((c) => c.count > 0) || null,
                 adminMetrics: {
                     totalUsers,
                     activeUsers,

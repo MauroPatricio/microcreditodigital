@@ -265,7 +265,16 @@ const creditSchema = new mongoose.Schema({
     },
     disbursementMethod: {
         type: String,
-        enum: ['mpesa', 'emola', 'bank_transfer', 'cheque', 'cash']
+        enum: ['mpesa', 'emola', 'mkesh', 'visa', 'bank_transfer', 'cheque', 'cash']
+    },
+    disbursementProof: {
+        fileUrl: String,
+        fileName: String,
+        mimeType: String,
+        reference: String,
+        notes: String,
+        uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        uploadedAt: Date
     },
     contractStatus: {
         type: String,
