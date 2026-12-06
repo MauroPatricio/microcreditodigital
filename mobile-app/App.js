@@ -11,6 +11,7 @@ import { ThemeProvider } from './src/theme/ThemeContext';
 import { AlertProvider } from './src/context/AlertContext';
 import AppNavigator from './src/navigation/AppNavigator';
 import PwaMobileShell from './src/components/PwaMobileShell';
+import { emitNotificationReceived, navigateFromNotification } from './src/navigation/navigationRef';
 
 export default function App() {
   const notificationListener = useRef();
@@ -18,13 +19,23 @@ export default function App() {
 
   useEffect(() => {
     if (Platform.OS === 'web') {
-      return undefined;
+      if (typeof document === 'undefined') return undefined;
+      const handleVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          emitNotificationReceived();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibility);
+      return () => {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      };
     }
 
     // Fired whenever a notification is received while the app is foregrounded
     if (typeof Notifications.addNotificationReceivedListener === 'function') {
       notificationListener.current = Notifications.addNotificationReceivedListener(notification => {
         console.log('Notificação recebida em Foreground:', notification);
+        emitNotificationReceived(notification?.request?.content?.data || {});
       });
     }
 
@@ -32,7 +43,8 @@ export default function App() {
     if (typeof Notifications.addNotificationResponseReceivedListener === 'function') {
       responseListener.current = Notifications.addNotificationResponseReceivedListener(response => {
         console.log('Utilizador interagiu com a Notificação:', response);
-        // Aqui podemos redirecionar o utilizador para a tela específica dependendo de response.notification.request.content.data
+        const data = response?.notification?.request?.content?.data || {};
+        navigateFromNotification(data);
       });
     }
 

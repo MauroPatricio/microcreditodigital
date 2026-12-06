@@ -6,6 +6,7 @@ import User from '../models/User.js';
 import CommunicationTemplate from '../models/CommunicationTemplate.js';
 import MessageSchedule from '../models/MessageSchedule.js';
 import communicationService from './communicationService.js';
+import Notification from '../models/Notification.js';
 import {
     apiGatewayResponse,
     startEsistafeGatewayResponseJob
@@ -208,17 +209,21 @@ class CronService {
 
         const messageContent = communicationService.replaceVariables(template.content, data);
         
-        // Push Notification (Expo / Firebase / Web Push)
+        // Notificação In-App + Push Notification automática via hook post-save de Notification
         if (channels && channels.push && client?._id) {
-            const pushNotificationService = (await import('./pushNotification.js')).default;
-            await pushNotificationService.sendToUser(client._id, {
+            await Notification.create({
+                user: client._id,
+                institution: credit.institution?._id || credit.institution || null,
+                type: templateType.includes('overdue') ? 'overdue_notice' : 'payment_reminder',
                 title: templateType.includes('overdue') ? 'Pagamento em Atraso' : 'Lembrete de Pagamento',
                 message: messageContent,
+                channel: 'push',
                 metadata: {
                     type: templateType,
-                    creditId: credit._id.toString()
+                    creditId: String(credit._id),
+                    ...metadata
                 }
-            });
+            }).catch((err) => console.error('[CronService] Erro ao criar notificação:', err.message));
         }
 
         // WhatsApp / SMS via Communication Queue

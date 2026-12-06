@@ -107,6 +107,11 @@ export const notificationService = {
         const response = await api.put('/notifications/mark-all-read');
         return response.data;
     },
+
+    sendTestNotification: async () => {
+        const response = await api.post('/notifications/test');
+        return response.data;
+    },
 };
 
 // Client Services
