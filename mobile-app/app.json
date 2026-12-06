@@ -23,6 +23,7 @@
     },
     "android": {
       "package": "com.taquimola.app",
+      "versionCode": 1,
       "googleServicesFile": "./google-services.json",
       "useNextNotificationsApi": true,
       "adaptiveIcon": {
@@ -31,15 +32,13 @@
       },
       "edgeToEdgeEnabled": true,
       "permissions": [
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
         "INTERNET",
         "POST_NOTIFICATIONS",
         "VIBRATE",
-        "RECEIVE_BOOT_COMPLETED",
-        "android.permission.CAMERA",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "RECEIVE_BOOT_COMPLETED"
+      ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "web": {
@@ -56,7 +55,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permita que o TaquiMola aceda à câmara para enviar fotos de documentos."
+          "cameraPermission": "Permita que o TaquiMola aceda à câmara para enviar fotos de documentos.",
+          "recordAudioAndroid": false
         }
       ],
       "expo-notifications",

@@ -6,26 +6,110 @@ import {
     TouchableOpacity,
     Alert,
     ScrollView,
-    Modal
+    Modal,
+    Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
 import { useAlert } from '../../context/AlertContext';
-import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass } from 'lucide-react-native';
+import { registerForPushNotificationsAsync, updatePushTokenOnServer } from '../../services/pushNotificationService';
+import { isWebPushSupported, getWebPushPermission, subscribeToWebPush } from '../../services/webPush';
+import { notificationService } from '../../services';
+import { PRIVACY_POLICY_URL, TERMS_URL, openLegalUrl } from '../../constants/legal';
+import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass, Bell, CheckCircle2, Shield } from 'lucide-react-native';
 
 export default function ProfileScreen({ navigation }) {
     const { user, logout, deleteAccount, updateUser } = useAuth();
     const { showAlert } = useAlert();
     const [isDeleteModalVisible, setDeleteModalVisible] = useState(false);
+    const [webPushPerm, setWebPushPerm] = useState(() => (Platform.OS === 'web' ? getWebPushPermission() : 'native'));
+    const [notifBusy, setNotifBusy] = useState(false);
 
     useFocusEffect(
         useCallback(() => {
             if (updateUser) {
                 updateUser();
             }
+            if (Platform.OS === 'web') {
+                setWebPushPerm(getWebPushPermission());
+            }
         }, [])
     );
+
+    const handleConfigurePush = async () => {
+        if (notifBusy) return;
+        setNotifBusy(true);
+        try {
+            if (Platform.OS === 'web') {
+                if (!isWebPushSupported()) {
+                    showAlert(
+                        'Web Push Indisponível',
+                        'Este navegador não suporta notificações Web Push. No iPhone, adicione a app ao ecrã principal pelo Safari.',
+                        'warning'
+                    );
+                    return;
+                }
+                const res = await subscribeToWebPush();
+                const currentPerm = getWebPushPermission();
+                setWebPushPerm(currentPerm);
+                if (res.success) {
+                    showAlert('Sucesso', 'Notificações Push activadas neste dispositivo!', 'success');
+                } else if (currentPerm === 'denied') {
+                    showAlert(
+                        'Permissão Bloqueada',
+                        'As notificações estão bloqueadas nas definições do navegador. Altere a permissão do site para "Permitir".',
+                        'warning'
+                    );
+                } else {
+                    showAlert('Aviso', 'Não foi possível activar as notificações neste momento.', 'warning');
+                }
+            } else {
+                const token = await registerForPushNotificationsAsync();
+                if (token) {
+                    await updatePushTokenOnServer(token);
+                    showAlert('Sucesso', 'Dispositivo sincronizado para receber notificações push!', 'success');
+                } else {
+                    showAlert(
+                        'Permissão Necessária',
+                        'Verifique se as notificações estão permitidas nas definições do telemóvel (requer dispositivo físico).',
+                        'warning'
+                    );
+                }
+            }
+        } catch (err) {
+            showAlert('Erro', err?.response?.data?.message || err?.message || 'Erro ao configurar notificações.', 'error');
+        } finally {
+            setNotifBusy(false);
+        }
+    };
+
+    const handleSendTestNotification = async () => {
+        if (notifBusy) return;
+        setNotifBusy(true);
+        try {
+            await notificationService.sendTestNotification();
+            showAlert(
+                'Teste Enviado',
+                'Notificação de teste criada! Verifique o sino no ecrã inicial e a barra de notificações do dispositivo.',
+                'success'
+            );
+        } catch (err) {
+            showAlert('Erro', err?.response?.data?.message || 'Não foi possível enviar a notificação de teste.', 'error');
+        } finally {
+            setNotifBusy(false);
+        }
+    };
+
+    const pushStatusSubtitle = Platform.OS === 'web'
+        ? (webPushPerm === 'granted'
+            ? 'Activas neste navegador (toque para ressincronizar)'
+            : webPushPerm === 'denied'
+                ? 'Bloqueadas nas definições do navegador'
+                : webPushPerm === 'unsupported'
+                    ? 'Não suportado neste navegador'
+                    : 'Por activar neste navegador')
+        : (user?.pushToken ? 'Dispositivo registado (toque para actualizar)' : 'Activar alertas no telemóvel');
 
     const handleLogout = () => {
         showAlert(
@@ -137,6 +221,42 @@ export default function ProfileScreen({ navigation }) {
                         title="Apresentação do Aplicativo"
                         subtitle="Rever introdução e funcionalidades do TaquiMola"
                         onPress={() => navigation.navigate('OnboardingReplay', { mode: 'replay' })}
+                    />
+                </View>
+
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Notificações</Text>
+
+                    <ProfileOption
+                        icon={<Bell size={22} color="#1D4ED8" />}
+                        title="Notificações Push"
+                        subtitle={pushStatusSubtitle}
+                        onPress={handleConfigurePush}
+                    />
+
+                    <ProfileOption
+                        icon={<CheckCircle2 size={22} color="#10b981" />}
+                        title="Enviar Notificação de Teste"
+                        subtitle="Testar alerta no sino e no dispositivo"
+                        onPress={handleSendTestNotification}
+                    />
+                </View>
+
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Privacidade e Termos</Text>
+
+                    <ProfileOption
+                        icon={<Shield size={22} color="#0284c7" />}
+                        title="Política de Privacidade"
+                        subtitle="Como protegemos e tratamos os seus dados"
+                        onPress={() => openLegalUrl(PRIVACY_POLICY_URL)}
+                    />
+
+                    <ProfileOption
+                        icon={<FileText size={22} color="#475569" />}
+                        title="Termos e Condições"
+                        subtitle="Regras de utilização da plataforma TaquiMola"
+                        onPress={() => openLegalUrl(TERMS_URL)}
                     />
                 </View>
 

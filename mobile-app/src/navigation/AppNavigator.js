@@ -5,6 +5,7 @@ import { createStackNavigator } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useAuth } from '../context/AuthContext';
 import { useOnboarding } from '../context/OnboardingContext';
+import { navigationRef } from './navigationRef';
 
 // Auth & Onboarding Screens
 import BrandedSplash from '../components/onboarding/BrandedSplash';
@@ -239,7 +240,7 @@ export default function AppNavigator() {
     const isOperator = ['agent', 'representative', 'collector'].includes(user?.role);
 
     return (
-        <NavigationContainer>
+        <NavigationContainer ref={navigationRef}>
             {!isAuthenticated ? (
                 <AuthNavigator />
             ) : isOperator ? (

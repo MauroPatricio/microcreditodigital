@@ -21,6 +21,8 @@ const notificationSchema = new mongoose.Schema({
             'subscription_submitted',
             'subscription_approved',
             'subscription_rejected',
+            'credit_requested',
+            'credit_correction',
             'credit_approved',
             'credit_rejected',
             'credit_disbursed',

@@ -34,11 +34,22 @@ import emailService from '../services/emailService.js';
 import notificationService from '../services/notificationService.js';
 import Document from '../models/Document.js';
 import Institution from '../models/Institution.js';
+import Notification from '../models/Notification.js';
 import { getClientEffectiveLimit, evaluateClientLimit } from '../services/creditLimitService.js';
 import { addDays } from 'date-fns';
 
 const router = express.Router();
 router.use(protect, requireFeature('loans'));
+
+const createSafeNotification = async (payload) => {
+    try {
+        if (!payload?.user) return null;
+        return await Notification.create(payload);
+    } catch (err) {
+        console.error('[Notification] Erro ao criar notificação de crédito:', err.message);
+        return null;
+    }
+};
 
 // @route   GET /api/credits/simulator-options
 // @desc    Obter limites personalizados e opções de prazos do simulador
@@ -603,18 +614,22 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         // Enviar Notificações e Emails
         // -----------------------------------------------------
         try {
-            // Notificação App/WhatsApp para o Cliente
-            if (client.phone) {
-                // Se tiver push notification ou outro canal, podemos usar, mas vamos garantir o email
-                // Vamos tentar o sendNotification do notificationService se ele tiver um template apropriado
-                // Por agora enviamos apenas email e uma log-based notification
-            }
+            const targetInstId = req.institutionId || req.institution?._id || req.institution || credit.institution;
+
+            // Notificação In-App + Push para o Cliente
+            await createSafeNotification({
+                user: credit.client,
+                institution: targetInstId,
+                type: 'credit_requested',
+                title: 'Solicitação de Crédito Recebida',
+                message: `O seu pedido de crédito de ${Number(credit.amount || 0).toLocaleString()} MT foi submetido e encontra-se em análise.`,
+                metadata: { creditId: String(credit._id), loanNumber: credit.loanNumber }
+            });
 
             // Email para o Cliente
             await emailService.sendCreditRequestClient(client, credit);
 
             // Obter os proprietários/gestores e a instituição
-            const targetInstId = req.institutionId || req.institution?._id || req.institution;
             const [managers, currentInst] = await Promise.all([
                 User.find({ institution: targetInstId, role: { $in: ['owner', 'manager'] } }),
                 Institution.findById(targetInstId)
@@ -623,6 +638,14 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             // Email e Notificação para cada proprietário/gestor e destinatários de alertas configurados
             const sentEmails = new Set();
             for (const manager of managers) {
+                await createSafeNotification({
+                    user: manager._id,
+                    institution: targetInstId,
+                    type: 'credit_requested',
+                    title: 'Nova Solicitação de Crédito',
+                    message: `${client?.name || 'Cliente'} solicitou um crédito de ${Number(credit.amount || 0).toLocaleString()} MT.`,
+                    metadata: { creditId: String(credit._id), link: `/loans/${credit._id}` }
+                });
                 if (manager.email && !sentEmails.has(manager.email)) {
                     sentEmails.add(manager.email);
                     await emailService.sendCreditRequestOwner(manager.email, client, credit, currentInst);
@@ -1079,6 +1102,14 @@ router.put(
             });
 
             await credit.save();
+            await createSafeNotification({
+                user: credit.client,
+                institution: credit.institution,
+                type: 'credit_correction',
+                title: 'Correcção Solicitada no Crédito',
+                message: `Foi solicitada uma correcção no seu processo de crédito (${String(reason).trim()}) até ${formatDatePT(parsedDeadline)}.`,
+                metadata: { creditId: String(credit._id), deadline: parsedDeadline.toISOString() }
+            });
             const populated = await populateCredit(credit._id);
             const permissions = await buildCreditPermissions(req.user, populated);
             res.json({
@@ -1499,6 +1530,15 @@ router.put('/:id/reject', protect, requirePermission('creditos.reject', ['manage
 
         await credit.save();
 
+        await createSafeNotification({
+            user: credit.client,
+            institution: credit.institution,
+            type: 'credit_rejected',
+            title: 'Solicitação de Crédito Rejeitada',
+            message: `A sua solicitação de crédito foi rejeitada. Motivo: ${credit.rejectionReason || 'Não especificado'}.`,
+            metadata: { creditId: String(credit._id) }
+        });
+
         // Enviar SMS de rejeição se disponível
         try {
             const client = await User.findById(credit.client);
@@ -1690,6 +1730,15 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         } catch (smsErr) {
             console.error('[Credits] Erro ao enviar SMS de aprovação:', smsErr.message);
         }
+
+        await createSafeNotification({
+            user: credit.client,
+            institution: credit.institution,
+            type: 'credit_approved',
+            title: 'Crédito Aprovado!',
+            message: `O seu crédito de ${Number(credit.approvedAmount || 0).toLocaleString()} MT foi aprovado! Aceda à app para assinar o contrato.`,
+            metadata: { creditId: String(credit._id), approvedAmount: credit.approvedAmount }
+        });
 
         const populated = await populateCredit(credit._id);
         const permissions = await buildCreditPermissions(req.user, populated);
@@ -1917,6 +1966,15 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
                 lockedCredit._id
             ).catch(() => {});
         }
+
+        await createSafeNotification({
+            user: lockedCredit.client,
+            institution: lockedCredit.institution,
+            type: 'credit_disbursed',
+            title: 'Crédito Desembolsado!',
+            message: `O valor de ${Number(lockedCredit.approvedAmount || 0).toLocaleString()} MT foi desembolsado via ${(lockedCredit.disbursementMethod || 'transferência').toUpperCase()}.`,
+            metadata: { creditId: String(lockedCredit._id), disbursedAmount: lockedCredit.approvedAmount }
+        });
 
         const populated = await populateCredit(lockedCredit._id);
         const permissions = await buildCreditPermissions(req.user, populated);

@@ -271,6 +271,35 @@ router.get('/', protect, async (req, res) => {
     }
 });
 
+// @route   POST /api/notifications/test
+// @desc    Enviar notificação de teste (In-App + Push Nativo/Web Push) ao utilizador autenticado
+// @access  Private
+router.post('/test', protect, async (req, res) => {
+    try {
+        const instId = req.institutionId || req.institution?._id || req.user?.activeInstitution?._id || req.user?.institution?._id || req.user?.institution || null;
+        const notification = await Notification.create({
+            user: req.user._id,
+            institution: instId,
+            type: 'general',
+            title: 'Notificação de Teste',
+            message: 'As notificações da aplicação TaquiMola estão activas e a funcionar correctamente.',
+            metadata: { source: 'test' }
+        });
+
+        res.json({
+            success: true,
+            message: 'Notificação de teste enviada com sucesso.',
+            data: { notification }
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao enviar notificação de teste',
+            error: error.message
+        });
+    }
+});
+
 // @route   PUT /api/notifications/:id/read
 // @desc    Marcar notificação como lida
 // @access  Private

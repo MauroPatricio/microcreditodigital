@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
 import { useAlert } from '../../context/AlertContext';
+import { subscribeNotificationReceived, navigateFromNotification } from '../../navigation/navigationRef';
 import { Bell, UserPlus, Receipt, AlertCircle, FileSignature, Wallet, CheckCircle2, ShieldCheck, ChevronRight, Activity, Timer, X, Check, CreditCard, FileText, Users, Clock } from 'lucide-react-native';
 
 const CountdownTimer = ({ credit, onInsist }) => {
@@ -131,13 +132,7 @@ export default function HomeScreen({ navigation }) {
         }
     };
 
-    useFocusEffect(
-        useCallback(() => {
-            loadData();
-        }, [])
-    );
-
-    const loadData = async () => {
+    const loadData = useCallback(async () => {
         try {
             if (['agent', 'representative', 'collector'].includes(user?.role)) {
                 const [creditsRes, notificationsRes, summaryRes] = await Promise.all([
@@ -161,12 +156,13 @@ export default function HomeScreen({ navigation }) {
                 }
             } else {
                 const [creditsRes, notificationsRes] = await Promise.all([
-                    api.get('/credits'),
-                    api.get('/notifications'),
+                    api.get('/credits').catch(() => ({ data: { data: {} } })),
+                    api.get('/notifications').catch(() => ({ data: { data: {} } })),
                 ]);
                 setData({
-                    credits: creditsRes.data.data.credits || [],
-                    notifications: notificationsRes.data.data.notifications || []
+                    credits: creditsRes.data?.data?.credits || [],
+                    notifications: notificationsRes.data?.data?.notifications || [],
+                    collections: []
                 });
             }
         } catch (error) {
@@ -175,7 +171,23 @@ export default function HomeScreen({ navigation }) {
             setLoading(false);
             setRefreshing(false);
         }
-    };
+    }, [user?.role]);
+
+    useFocusEffect(
+        useCallback(() => {
+            loadData();
+            const intervalId = setInterval(() => {
+                loadData();
+            }, 60000);
+            return () => clearInterval(intervalId);
+        }, [loadData])
+    );
+
+    useEffect(() => {
+        return subscribeNotificationReceived(() => {
+            loadData();
+        });
+    }, [loadData]);
 
     const onRefresh = () => {
         setRefreshing(true);
@@ -224,7 +236,7 @@ export default function HomeScreen({ navigation }) {
                 <TouchableOpacity 
                     style={styles.notificationBtn} 
                     activeOpacity={0.7}
-                    onPress={() => setModalVisible(true)}
+                    onPress={() => { setModalVisible(true); loadData(); }}
                 >
                     <Bell size={24} color="#1e293b" />
                     {unreadCount > 0 && (
@@ -317,7 +329,7 @@ export default function HomeScreen({ navigation }) {
                     <TouchableOpacity 
                         style={styles.notificationBtn} 
                         activeOpacity={0.7}
-                        onPress={() => setModalVisible(true)}
+                        onPress={() => { setModalVisible(true); loadData(); }}
                     >
                         <Bell size={24} color="#1e293b" />
                         {unreadCount > 0 && (
@@ -560,7 +572,16 @@ export default function HomeScreen({ navigation }) {
                                         !item.isRead && styles.unreadNotificationItem
                                     ]}
                                     activeOpacity={0.7}
-                                    onPress={() => !item.isRead && handleMarkAsRead(item._id)}
+                                    onPress={() => {
+                                        if (!item.isRead) {
+                                            handleMarkAsRead(item._id);
+                                        }
+                                        setModalVisible(false);
+                                        navigateFromNotification(
+                                            { type: item.type, ...(item.metadata || {}) },
+                                            user?.role
+                                        );
+                                    }}
                                 >
                                     <View style={[styles.notifIconBox, !item.isRead ? { backgroundColor: '#dbeafe' } : { backgroundColor: '#f1f5f9' }]}>
                                         <Bell size={18} color={!item.isRead ? '#3b82f6' : '#94a3b8'} />

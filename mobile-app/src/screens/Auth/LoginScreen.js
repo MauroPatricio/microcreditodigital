@@ -13,6 +13,7 @@ import PremiumInput from '../../components/PremiumInput';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../theme/ThemeContext';
 import { spacing, typography, borderRadius } from '../../theme/typography';
+import { PRIVACY_POLICY_URL, TERMS_URL, openLegalUrl } from '../../constants/legal';
 
 export default function LoginScreen({ navigation }) {
     const { login } = useAuth();
@@ -132,6 +133,16 @@ export default function LoginScreen({ navigation }) {
                             <Text style={[styles.securityNoticeText, { color: colors.text.secondary }]}>
                                 <Text style={{ fontWeight: 'bold', color: colors.text.primary }}>Acesso oficial e seguro.</Text> Por segurança, evite iniciar sessão em dispositivos desconhecidos.
                             </Text>
+                        </View>
+
+                        <View style={styles.legalLinksRow}>
+                            <TouchableOpacity onPress={() => openLegalUrl(PRIVACY_POLICY_URL)} activeOpacity={0.7}>
+                                <Text style={[styles.legalLinkText, { color: colors.text.secondary }]}>Política de Privacidade</Text>
+                            </TouchableOpacity>
+                            <Text style={[styles.legalSeparator, { color: colors.text.secondary }]}>•</Text>
+                            <TouchableOpacity onPress={() => openLegalUrl(TERMS_URL)} activeOpacity={0.7}>
+                                <Text style={[styles.legalLinkText, { color: colors.text.secondary }]}>Termos e Condições</Text>
+                            </TouchableOpacity>
                         </View>
                     </View>
                 </View>
@@ -277,5 +288,20 @@ const styles = StyleSheet.create({
         fontSize: 11,
         lineHeight: 15,
         flex: 1,
+    },
+    legalLinksRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginTop: 10,
+        gap: 6,
+    },
+    legalLinkText: {
+        fontFamily: typography.family.regular,
+        fontSize: 11,
+        textDecorationLine: 'underline',
+    },
+    legalSeparator: {
+        fontSize: 11,
     },
 });
