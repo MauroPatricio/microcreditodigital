@@ -11,9 +11,21 @@ import User from '../models/User.js';
 import DiscountFixationRequest from '../models/DiscountFixationRequest.js';
 import PayrollDeductionAccomplished from '../models/PayrollDeductionAccomplished.js';
 import cashflowService from '../services/cashflowService.js';
+import { apiGatewayResponse } from '../jobs/esistafeGatewayResponseJob.js';
 import esistafeGatewayService, {
+    getDefaultDeductionCode,
+    resolveDeductionCode,
+    getDefaultTransactionCode,
     formatMonthYear,
+    computeDefaultFixationPeriod,
     generateBankReference,
+    generateTokenBankReference,
+    resolveNextBankReference,
+    buildNuitFixationItemPayload,
+    buildTokenFixationItemPayload,
+    buildApiGatewayRequestPayload,
+    buildApiGatewayResponsePayload,
+    serializeKuyakanaRequestEntity,
     submitFixationRequest,
     queryFixationResponses,
     buildBatchCsv,
@@ -39,9 +51,9 @@ const getSanitizedEsistafeConfig = (institution) => {
     return {
         enabled: Boolean(cfg.enabled),
         mode: cfg.mode === 'production' ? 'production' : 'sandbox',
-        deductionCode: cfg.deductionCode || '527',
+        deductionCode: resolveDeductionCode(cfg.deductionCode),
         referencePrefix: cfg.referencePrefix || 'MCR',
-        transactionCode: cfg.transactionCode || '001',
+        transactionCode: cfg.transactionCode || getDefaultTransactionCode(),
         authUrl: cfg.authUrl || '',
         requestUrl: cfg.requestUrl || '',
         responseUrl: cfg.responseUrl || '',
@@ -116,7 +128,9 @@ router.put(
             const nextConfig = {
                 enabled: enabled !== undefined ? Boolean(enabled) : Boolean(current.enabled),
                 mode: mode === 'production' ? 'production' : (mode === 'sandbox' ? 'sandbox' : (current.mode || 'sandbox')),
-                deductionCode: deductionCode !== undefined ? String(deductionCode).trim() || '527' : (current.deductionCode || '527'),
+                deductionCode: deductionCode !== undefined
+                    ? resolveDeductionCode(deductionCode)
+                    : resolveDeductionCode(current.deductionCode),
                 referencePrefix: referencePrefix !== undefined
                     ? (String(referencePrefix).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6) || 'MCR')
                     : (current.referencePrefix || 'MCR'),
@@ -320,8 +334,244 @@ router.get('/fixations', async (req, res) => {
     }
 });
 
+// Helper: extrair dados de payload tanto em formato plano (admin-web) quanto no formato Kuyakana ApiGatewayRequestPayload
+const extractFixationInputFromBody = (body = {}) => {
+    if (Array.isArray(body?.payload) && body.payload.length > 0) {
+        const first = body.payload[0] || {};
+        return {
+            isKuyakanaEnvelope: true,
+            transactionCode: body.transactionCode,
+            creditId: body.creditId || body.creditRequestId || first.creditId || first.creditRequestId,
+            employeeNuit: first.employeeNuit || first.nuit || body.employeeNuit,
+            employeeName: body.employeeName || first.employeeName,
+            employeeToken: first.token || first.employeeToken || body.employeeToken || body.token,
+            organicCode: first.organicCode || body.organicCode,
+            organicDescription: body.organicDescription || first.organicDescription,
+            discountValue: first.discountValue ?? body.discountValue,
+            startDate: first.startDate || body.startDate,
+            endDate: first.endDate || body.endDate,
+            deductionCode: first.deductionCode || body.deductionCode,
+            bankReference: first.bankReference || body.bankReference,
+            operatingType: first.operatingType || body.operatingType || 'C',
+            remarks: body.remarks || first.remarks
+        };
+    }
+    return {
+        isKuyakanaEnvelope: false,
+        transactionCode: body.transactionCode,
+        creditId: body.creditId || body.creditRequestId,
+        employeeNuit: body.employeeNuit || body.nuit,
+        employeeName: body.employeeName,
+        employeeToken: body.employeeToken || body.token,
+        organicCode: body.organicCode,
+        organicDescription: body.organicDescription,
+        discountValue: body.discountValue,
+        startDate: body.startDate,
+        endDate: body.endDate,
+        deductionCode: body.deductionCode,
+        bankReference: body.bankReference,
+        operatingType: body.operatingType || 'C',
+        remarks: body.remarks
+    };
+};
+
+// @route   GET /api/esistafe/fixations/bank-reference/:bankReference
+// @desc    Validar unicidade e gerar próxima referência bancária sequencial (equivalente Kuyakana credit-bank-reference)
+// @access  Private (Premium)
+router.get('/fixations/bank-reference/:bankReference', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const candidate = String(req.params.bankReference || '').trim();
+        if (candidate.length < 3) {
+            return res.status(400).json({ success: false, message: 'Referência Bancária Inválida.' });
+        }
+        const existing = await DiscountFixationRequest.find({
+            institution: instId,
+            bankReference: new RegExp(`^${candidate.slice(0, -3).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+        }).select('bankReference').lean();
+
+        const nextRef = resolveNextBankReference(candidate, existing.map((e) => e.bankReference));
+        res.json({ bankReference: nextRef });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message || 'Erro ao gerar referência bancária.' });
+    }
+});
+
+// @route   POST /api/esistafe/fixations/build-payload
+// @desc    Organizar e validar o payload exacto no formato Kuyakana (NUIT ou Token) pronto para a API Gateway e-SISTAFE
+// @access  Private (Premium)
+router.post('/fixations/build-payload', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const institution = await Institution.findById(instId).lean();
+        if (!institution) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+        }
+
+        const cfg = institution.settings?.esistafeConfig || {};
+        const input = extractFixationInputFromBody(req.body || {});
+        let creditDoc = null;
+        let clientDoc = null;
+
+        if (input.creditId) {
+            creditDoc = await Credit.findOne({ _id: input.creditId, institution: instId }).populate('client').lean();
+            if (!creditDoc) {
+                return res.status(404).json({ success: false, message: 'Crédito não encontrado nesta instituição.' });
+            }
+            clientDoc = creditDoc.client || null;
+        }
+
+        const now = new Date();
+        const defaultPeriod = computeDefaultFixationPeriod(creditDoc?.term || 1, now);
+        const formattedStart = formatMonthYear(input.startDate || defaultPeriod.startDate);
+        const formattedEnd = formatMonthYear(input.endDate || defaultPeriod.endDate);
+        const usedDeductionCode = resolveDeductionCode(input.deductionCode, cfg);
+        const txCode = String(input.transactionCode || cfg.transactionCode || getDefaultTransactionCode()).trim();
+        const resolvedToken = String(input.employeeToken || '').trim();
+        const resolvedNuit = String(input.employeeNuit || clientDoc?.publicEmployee?.nuit || clientDoc?.nuit || '').trim();
+        const resolvedOrganic = String(input.organicCode || clientDoc?.publicEmployee?.organicCode || '').trim();
+        const resolvedDiscount = input.discountValue ?? creditDoc?.monthlyPayment ?? creditDoc?.installmentAmount;
+
+        let finalBankReference = input.bankReference ? String(input.bankReference).trim() : '';
+        if (resolvedToken) {
+            if (!finalBankReference) {
+                finalBankReference = generateTokenBankReference(
+                    cfg.referencePrefix || 'MCR',
+                    resolvedNuit || String(creditDoc?.loanNumber || Date.now()).slice(-9),
+                    formattedEnd,
+                    usedDeductionCode
+                );
+            } else if (req.body?.composeTokenBankReference) {
+                finalBankReference = generateTokenBankReference(
+                    cfg.referencePrefix || 'MCR',
+                    finalBankReference,
+                    formattedEnd,
+                    usedDeductionCode
+                );
+            }
+        } else {
+            const existing = await DiscountFixationRequest.find({
+                institution: instId,
+                ...(resolvedNuit ? { employeeNuit: resolvedNuit } : {})
+            }).select('bankReference').lean();
+
+            if (!finalBankReference) {
+                finalBankReference = generateBankReference(
+                    cfg.referencePrefix || 'MCR',
+                    resolvedNuit,
+                    existing.map((e) => e.bankReference),
+                    'CR',
+                    now
+                );
+            } else {
+                finalBankReference = resolveNextBankReference(
+                    finalBankReference,
+                    existing.map((e) => e.bankReference)
+                );
+            }
+        }
+
+        const item = resolvedToken
+            ? buildTokenFixationItemPayload({
+                deductionCode: usedDeductionCode,
+                token: resolvedToken,
+                startDate: formattedStart,
+                endDate: formattedEnd,
+                bankReference: finalBankReference,
+                operatingType: input.operatingType || 'C',
+                discountValue: resolvedDiscount
+            }, cfg)
+            : buildNuitFixationItemPayload({
+                bankReference: finalBankReference,
+                startDate: formattedStart,
+                endDate: formattedEnd,
+                employeeNuit: resolvedNuit,
+                organicCode: resolvedOrganic,
+                discountValue: resolvedDiscount,
+                operatingType: input.operatingType || 'C',
+                deductionCode: usedDeductionCode
+            }, cfg);
+
+        const gatewayPayload = buildApiGatewayRequestPayload({
+            transactionCode: txCode,
+            payload: [item]
+        }, cfg);
+
+        res.json({
+            success: true,
+            mode: resolvedToken ? 'token' : 'nuit',
+            data: gatewayPayload
+        });
+    } catch (error) {
+        res.status(400).json({
+            success: false,
+            message: error.message || 'Erro ao montar payload de fixação e-SISTAFE.'
+        });
+    }
+});
+
+// @route   POST /api/esistafe/fixations/token-discount-fixation-request
+// @desc    Submeter solicitação de fixação de desconto por TOKEN no formato exacto Kuyakana
+// @access  Private (Owner / Manager / Admin / Financial / Analyst - Premium)
+router.post(
+    '/fixations/token-discount-fixation-request',
+    authorize('owner', 'manager', 'admin', 'financial', 'analyst', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'create_token_fixation', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).select('+settings.esistafeConfig.authKey');
+            if (!institution) {
+                return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+            }
+
+            const cfg = institution.settings?.esistafeConfig || {};
+            const rawItems = Array.isArray(req.body?.payload) ? req.body.payload : [req.body];
+            const tokenItems = rawItems.map((item) => buildTokenFixationItemPayload(item, cfg));
+
+            const gatewayResult = await submitFixationRequest(cfg, {
+                transactionCode: req.body?.transactionCode || cfg.transactionCode || '001',
+                payload: tokenItems
+            });
+
+            if (req.body?.persist === true) {
+                const first = gatewayResult.payload[0] || tokenItems[0];
+                await DiscountFixationRequest.create({
+                    institution: instId,
+                    credit: req.body?.creditId || req.body?.creditRequestId || null,
+                    createdBy: req.user._id,
+                    employeeToken: tokenItems[0].token,
+                    transactionCode: gatewayResult.transactionCode,
+                    businessCode: gatewayResult.businessCode,
+                    bankReference: first.bankReference,
+                    deductionCode: first.deductionCode,
+                    discountValue: Number(first.discountValue),
+                    startDate: first.startDate,
+                    endDate: first.endDate,
+                    operatingType: first.operatingType,
+                    statusCode: gatewayResult.statusCode || '200',
+                    fixationStatus: null,
+                    remarks: String(req.body?.remarks || 'Criação do pedido de fixação por token').trim(),
+                    requestType: 'TOKEN',
+                    recordStatus: 'ACTIVE',
+                    gatewayMode: gatewayResult.mode,
+                    rawRequestPayload: gatewayResult.requestPayload,
+                    rawResponsePayload: gatewayResult.raw
+                });
+            }
+
+            res.json(gatewayResult.raw);
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao submeter fixação por token ao e-SISTAFE.'
+            });
+        }
+    }
+);
+
 // @route   POST /api/esistafe/fixations
-// @desc    Submeter novo pedido de fixação de desconto (C) na API Gateway do e-SISTAFE
+// @desc    Submeter novo pedido de fixação de desconto (C) na API Gateway do e-SISTAFE (payload exacto Kuyakana)
 // @access  Private (Owner / Manager / Admin / Financial / Analyst - Premium)
 router.post(
     '/fixations',
@@ -337,6 +587,7 @@ router.post(
 
             const cfg = institution.settings?.esistafeConfig || {};
             const {
+                transactionCode,
                 creditId,
                 employeeNuit,
                 employeeName,
@@ -348,8 +599,9 @@ router.post(
                 endDate,
                 deductionCode,
                 bankReference,
+                operatingType,
                 remarks
-            } = req.body || {};
+            } = extractFixationInputFromBody(req.body || {});
 
             let creditDoc = null;
             let clientDoc = null;
@@ -389,7 +641,8 @@ router.post(
                 });
             }
 
-            const numericDiscount = Number(discountValue || creditDoc?.monthlyPayment || creditDoc?.installmentAmount || 0);
+            const rawDiscount = discountValue ?? creditDoc?.monthlyPayment ?? creditDoc?.installmentAmount ?? 0;
+            const numericDiscount = Number(rawDiscount);
             if (!numericDiscount || numericDiscount <= 0) {
                 return res.status(400).json({
                     success: false,
@@ -398,46 +651,65 @@ router.post(
             }
 
             const now = new Date();
-            const defaultEnd = new Date(now);
-            defaultEnd.setMonth(defaultEnd.getMonth() + (creditDoc?.term || 1));
-
-            const formattedStart = formatMonthYear(startDate || now);
-            const formattedEnd = formatMonthYear(endDate || defaultEnd);
+            const defaultPeriod = computeDefaultFixationPeriod(creditDoc?.term || 1, now);
+            const formattedStart = formatMonthYear(startDate || defaultPeriod.startDate);
+            const formattedEnd = formatMonthYear(endDate || defaultPeriod.endDate);
+            const usedDeductionCode = resolveDeductionCode(deductionCode, cfg);
+            const txCode = String(transactionCode || cfg.transactionCode || getDefaultTransactionCode()).trim();
+            const opType = String(operatingType || 'C').trim().toUpperCase();
 
             let finalBankReference = bankReference ? String(bankReference).trim() : '';
             if (!finalBankReference) {
-                const existing = await DiscountFixationRequest.find({
-                    institution: instId,
-                    ...(resolvedNuit ? { employeeNuit: resolvedNuit } : {})
-                }).select('bankReference').lean();
+                if (resolvedToken) {
+                    finalBankReference = generateTokenBankReference(
+                        cfg.referencePrefix || 'MCR',
+                        resolvedNuit || String(Date.now()).slice(-9),
+                        formattedEnd,
+                        usedDeductionCode
+                    );
+                } else {
+                    const existing = await DiscountFixationRequest.find({
+                        institution: instId,
+                        ...(resolvedNuit ? { employeeNuit: resolvedNuit } : {})
+                    }).select('bankReference').lean();
 
-                finalBankReference = generateBankReference(
-                    cfg.referencePrefix || 'MCR',
-                    resolvedNuit || 'TOKEN',
-                    existing.map((e) => e.bankReference),
-                    'CR',
-                    now
-                );
+                    finalBankReference = generateBankReference(
+                        cfg.referencePrefix || 'MCR',
+                        resolvedNuit,
+                        existing.map((e) => e.bankReference),
+                        'CR',
+                        now
+                    );
+                }
             }
 
-            const usedDeductionCode = String(deductionCode || cfg.deductionCode || '527').trim();
-            const txCode = String(cfg.transactionCode || '001').trim();
-
-            const payloadItem = {
-                deductionCode: usedDeductionCode,
-                organicCode: resolvedOrganic,
-                startDate: formattedStart,
-                endDate: formattedEnd,
-                bankReference: finalBankReference,
-                operatingType: 'C',
-                discountValue: numericDiscount,
-                ...(resolvedToken ? { token: resolvedToken } : { employeeNuit: resolvedNuit })
-            };
+            const payloadItem = resolvedToken
+                ? buildTokenFixationItemPayload({
+                    deductionCode: usedDeductionCode,
+                    token: resolvedToken,
+                    startDate: formattedStart,
+                    endDate: formattedEnd,
+                    bankReference: finalBankReference,
+                    operatingType: opType,
+                    discountValue: rawDiscount
+                }, cfg)
+                : buildNuitFixationItemPayload({
+                    bankReference: finalBankReference,
+                    startDate: formattedStart,
+                    endDate: formattedEnd,
+                    employeeNuit: resolvedNuit,
+                    organicCode: resolvedOrganic,
+                    discountValue: rawDiscount,
+                    operatingType: opType,
+                    deductionCode: usedDeductionCode
+                }, cfg);
 
             const gatewayResult = await submitFixationRequest(cfg, {
                 transactionCode: txCode,
                 payload: [payloadItem]
             });
+
+            const returnedItem = gatewayResult.payload?.[0] || payloadItem;
 
             const fixationDoc = await DiscountFixationRequest.create({
                 institution: instId,
@@ -447,19 +719,21 @@ router.post(
                 employeeNuit: resolvedNuit,
                 employeeName: employeeName || clientDoc?.name || '',
                 employeeToken: resolvedToken,
-                organicCode: resolvedOrganic,
+                organicCode: resolvedToken ? '' : resolvedOrganic,
                 organicDescription: organicDescription || clientDoc?.publicEmployee?.organicDescription || '',
                 transactionCode: gatewayResult.transactionCode || txCode,
                 businessCode: gatewayResult.businessCode,
-                bankReference: finalBankReference,
-                deductionCode: usedDeductionCode,
-                discountValue: numericDiscount,
-                startDate: formattedStart,
-                endDate: formattedEnd,
-                operatingType: 'C',
+                bankReference: returnedItem.bankReference || finalBankReference,
+                deductionCode: returnedItem.deductionCode || usedDeductionCode,
+                discountValue: Number(returnedItem.discountValue || numericDiscount),
+                startDate: returnedItem.startDate || formattedStart,
+                endDate: returnedItem.endDate || formattedEnd,
+                operatingType: returnedItem.operatingType || opType,
                 statusCode: gatewayResult.statusCode || '200',
                 fixationStatus: null,
                 remarks: remarks || 'Criação do pedido de fixação',
+                requestType: resolvedToken ? 'TOKEN' : 'CREDIT',
+                recordStatus: 'ACTIVE',
                 gatewayMode: gatewayResult.mode,
                 rawRequestPayload: gatewayResult.requestPayload,
                 rawResponsePayload: gatewayResult.raw
@@ -488,7 +762,9 @@ router.post(
             res.status(201).json({
                 success: true,
                 message: 'Pedido de fixação submetido à API Gateway e-SISTAFE com sucesso.',
-                data: fixationDoc
+                data: fixationDoc,
+                gatewayPayload: gatewayResult.requestPayload,
+                gatewayResponse: gatewayResult.raw
             });
         } catch (error) {
             res.status(400).json({
@@ -500,7 +776,7 @@ router.post(
 );
 
 // @route   POST /api/esistafe/fixations/sync
-// @desc    Consultar respostas pendentes por businessCodes na API Gateway e-SISTAFE
+// @desc    Consultar respostas pendentes por businessCodes na API Gateway e-SISTAFE (formato exacto Kuyakana)
 // @access  Private (Premium)
 router.post('/fixations/sync', async (req, res) => {
     try {
@@ -514,7 +790,8 @@ router.post('/fixations/sync', async (req, res) => {
         const pendingDocs = await DiscountFixationRequest.find({
             institution: instId,
             fixationStatus: null,
-            businessCode: { $nin: [null, ''] }
+            businessCode: { $nin: [null, ''] },
+            recordStatus: { $ne: 'INACTIVE' }
         }).limit(50);
 
         if (pendingDocs.length === 0) {
@@ -537,7 +814,10 @@ router.post('/fixations/sync', async (req, res) => {
         for (const item of gatewayResp.results) {
             const doc = pendingDocs.find((d) => d.businessCode === item.businessCode);
             if (!doc) continue;
-            doc.fixationStatus = item.fixationStatus || '100';
+            // Regra Kuyakana: só actualiza se o API Gateway devolveu status de fixação efectivamente processado
+            if (!item.fixationStatus) continue;
+
+            doc.fixationStatus = item.fixationStatus;
             if (item.statusCode) doc.statusCode = item.statusCode;
             doc.reason = item.reason || null;
             doc.lastSyncedAt = now;
@@ -550,7 +830,9 @@ router.post('/fixations/sync', async (req, res) => {
             message: `${updatedCount} pedido(s) sincronizado(s) com o e-SISTAFE.`,
             data: {
                 updatedCount,
-                results: gatewayResp.results
+                results: gatewayResp.results,
+                gatewayRequest: gatewayResp.requestPayload,
+                gatewayResponse: gatewayResp.raw
             }
         });
     } catch (error) {
@@ -562,7 +844,7 @@ router.post('/fixations/sync', async (req, res) => {
 });
 
 // @route   POST /api/esistafe/fixations/:id/reprocess
-// @desc    Reprocessar pedido de fixação que retornou erro do e-SISTAFE
+// @desc    Reprocessar pedido de fixação que retornou erro do e-SISTAFE (exacto Kuyakana)
 // @access  Private (Owner / Manager / Admin / Financial - Premium)
 router.post(
     '/fixations/:id/reprocess',
@@ -598,20 +880,38 @@ router.post(
             const cfg = institution?.settings?.esistafeConfig || {};
             const txCode = String(cfg.transactionCode || original.transactionCode || '001');
             const now = new Date();
-            const nextStart = formatMonthYear(req.body?.startDate || original.startDate || now);
-            const nextEnd = formatMonthYear(req.body?.endDate || original.endDate);
+
+            let creditTerm = null;
+            if (original.credit) {
+                const creditDoc = await Credit.findOne({ _id: original.credit, institution: instId }).select('term').lean();
+                if (creditDoc?.term) creditTerm = creditDoc.term;
+            }
+            const defaultPeriod = creditTerm ? computeDefaultFixationPeriod(creditTerm, now) : null;
+
+            const nextStart = formatMonthYear(req.body?.startDate || defaultPeriod?.startDate || original.startDate || now);
+            const nextEnd = formatMonthYear(req.body?.endDate || defaultPeriod?.endDate || original.endDate);
             const nextDiscount = Number(req.body?.discountValue || original.discountValue);
 
-            const payloadItem = {
-                deductionCode: original.deductionCode || cfg.deductionCode || '527',
-                organicCode: original.organicCode,
-                startDate: nextStart,
-                endDate: nextEnd,
-                bankReference: original.bankReference,
-                operatingType: original.operatingType,
-                discountValue: nextDiscount,
-                ...(original.employeeToken ? { token: original.employeeToken } : { employeeNuit: original.employeeNuit })
-            };
+            const payloadItem = original.employeeToken
+                ? buildTokenFixationItemPayload({
+                    deductionCode: resolveDeductionCode(original.deductionCode, cfg),
+                    token: original.employeeToken,
+                    startDate: nextStart,
+                    endDate: nextEnd,
+                    bankReference: original.bankReference,
+                    operatingType: original.operatingType,
+                    discountValue: nextDiscount
+                }, cfg)
+                : buildNuitFixationItemPayload({
+                    bankReference: original.bankReference,
+                    startDate: nextStart,
+                    endDate: nextEnd,
+                    employeeNuit: original.employeeNuit,
+                    organicCode: original.organicCode,
+                    discountValue: nextDiscount,
+                    operatingType: original.operatingType,
+                    deductionCode: resolveDeductionCode(original.deductionCode, cfg)
+                }, cfg);
 
             const gatewayResult = await submitFixationRequest(cfg, {
                 transactionCode: txCode,
@@ -620,6 +920,8 @@ router.post(
 
             original.reprocessed = true;
             await original.save();
+
+            const returnedItem = gatewayResult.payload?.[0] || payloadItem;
 
             const reprocessedDoc = await DiscountFixationRequest.create({
                 institution: instId,
@@ -634,15 +936,17 @@ router.post(
                 organicDescription: original.organicDescription,
                 transactionCode: gatewayResult.transactionCode || txCode,
                 businessCode: gatewayResult.businessCode,
-                bankReference: original.bankReference,
-                deductionCode: original.deductionCode,
-                discountValue: nextDiscount,
-                startDate: nextStart,
-                endDate: nextEnd,
-                operatingType: original.operatingType,
+                bankReference: returnedItem.bankReference || original.bankReference,
+                deductionCode: returnedItem.deductionCode || original.deductionCode,
+                discountValue: Number(returnedItem.discountValue || nextDiscount),
+                startDate: returnedItem.startDate || nextStart,
+                endDate: returnedItem.endDate || nextEnd,
+                operatingType: returnedItem.operatingType || original.operatingType,
                 statusCode: gatewayResult.statusCode || '200',
                 fixationStatus: null,
                 remarks: 'Reprocesso do pedido de fixação',
+                requestType: original.requestType || (original.employeeToken ? 'TOKEN' : 'CREDIT'),
+                recordStatus: 'ACTIVE',
                 gatewayMode: gatewayResult.mode,
                 rawRequestPayload: gatewayResult.requestPayload,
                 rawResponsePayload: gatewayResult.raw
@@ -651,7 +955,9 @@ router.post(
             res.status(201).json({
                 success: true,
                 message: 'Pedido reprocessado e reenviado ao e-SISTAFE com sucesso.',
-                data: reprocessedDoc
+                data: reprocessedDoc,
+                gatewayPayload: gatewayResult.requestPayload,
+                gatewayResponse: gatewayResult.raw
             });
         } catch (error) {
             res.status(400).json({
@@ -690,19 +996,36 @@ router.put(
                 return res.status(400).json({ success: false, message: 'Novo valor mensal inválido.' });
             }
 
-            const gatewayResult = await submitFixationRequest(cfg, {
-                transactionCode: txCode,
-                payload: [{
-                    deductionCode: current.deductionCode || cfg.deductionCode || '527',
-                    organicCode: current.organicCode,
+            const payloadItem = current.employeeToken
+                ? buildTokenFixationItemPayload({
+                    deductionCode: resolveDeductionCode(current.deductionCode, cfg),
+                    token: current.employeeToken,
                     startDate: nextStart,
                     endDate: nextEnd,
                     bankReference: current.bankReference,
                     operatingType: 'U',
+                    discountValue: nextValue
+                }, cfg)
+                : buildNuitFixationItemPayload({
+                    bankReference: current.bankReference,
+                    startDate: nextStart,
+                    endDate: nextEnd,
+                    employeeNuit: current.employeeNuit,
+                    organicCode: current.organicCode,
                     discountValue: nextValue,
-                    ...(current.employeeToken ? { token: current.employeeToken } : { employeeNuit: current.employeeNuit })
-                }]
+                    operatingType: 'U',
+                    deductionCode: resolveDeductionCode(current.deductionCode, cfg)
+                }, cfg);
+
+            const gatewayResult = await submitFixationRequest(cfg, {
+                transactionCode: txCode,
+                payload: [payloadItem]
             });
+
+            current.recordStatus = 'INACTIVE';
+            await current.save();
+
+            const returnedItem = gatewayResult.payload?.[0] || payloadItem;
 
             const updatedHistoryDoc = await DiscountFixationRequest.create({
                 institution: instId,
@@ -717,15 +1040,17 @@ router.put(
                 organicDescription: current.organicDescription,
                 transactionCode: gatewayResult.transactionCode || txCode,
                 businessCode: gatewayResult.businessCode,
-                bankReference: current.bankReference,
-                deductionCode: current.deductionCode,
-                discountValue: nextValue,
-                startDate: nextStart,
-                endDate: nextEnd,
+                bankReference: returnedItem.bankReference || current.bankReference,
+                deductionCode: returnedItem.deductionCode || current.deductionCode,
+                discountValue: Number(returnedItem.discountValue || nextValue),
+                startDate: returnedItem.startDate || nextStart,
+                endDate: returnedItem.endDate || nextEnd,
                 operatingType: 'U',
                 statusCode: gatewayResult.statusCode || '200',
                 fixationStatus: null,
                 remarks: String(req.body?.remarks || 'Alteração do valor/período de desconto').trim(),
+                requestType: current.requestType || (current.employeeToken ? 'TOKEN' : 'CREDIT'),
+                recordStatus: 'ACTIVE',
                 gatewayMode: gatewayResult.mode,
                 rawRequestPayload: gatewayResult.requestPayload,
                 rawResponsePayload: gatewayResult.raw
@@ -734,7 +1059,9 @@ router.put(
             res.json({
                 success: true,
                 message: 'Alteração (U) enviada à API Gateway e-SISTAFE.',
-                data: updatedHistoryDoc
+                data: updatedHistoryDoc,
+                gatewayPayload: gatewayResult.requestPayload,
+                gatewayResponse: gatewayResult.raw
             });
         } catch (error) {
             res.status(400).json({
@@ -767,19 +1094,36 @@ router.post(
             const cfg = institution?.settings?.esistafeConfig || {};
             const txCode = String(cfg.transactionCode || current.transactionCode || '001');
 
-            const gatewayResult = await submitFixationRequest(cfg, {
-                transactionCode: txCode,
-                payload: [{
-                    deductionCode: current.deductionCode || cfg.deductionCode || '527',
-                    organicCode: current.organicCode,
+            const payloadItem = current.employeeToken
+                ? buildTokenFixationItemPayload({
+                    deductionCode: resolveDeductionCode(current.deductionCode, cfg),
+                    token: current.employeeToken,
                     startDate: current.startDate,
                     endDate: current.endDate,
                     bankReference: current.bankReference,
                     operatingType: 'D',
+                    discountValue: current.discountValue
+                }, cfg)
+                : buildNuitFixationItemPayload({
+                    bankReference: current.bankReference,
+                    startDate: current.startDate,
+                    endDate: current.endDate,
+                    employeeNuit: current.employeeNuit,
+                    organicCode: current.organicCode,
                     discountValue: current.discountValue,
-                    ...(current.employeeToken ? { token: current.employeeToken } : { employeeNuit: current.employeeNuit })
-                }]
+                    operatingType: 'D',
+                    deductionCode: resolveDeductionCode(current.deductionCode, cfg)
+                }, cfg);
+
+            const gatewayResult = await submitFixationRequest(cfg, {
+                transactionCode: txCode,
+                payload: [payloadItem]
             });
+
+            current.recordStatus = 'INACTIVE';
+            await current.save();
+
+            const returnedItem = gatewayResult.payload?.[0] || payloadItem;
 
             const cancelledHistoryDoc = await DiscountFixationRequest.create({
                 institution: instId,
@@ -794,15 +1138,17 @@ router.post(
                 organicDescription: current.organicDescription,
                 transactionCode: gatewayResult.transactionCode || txCode,
                 businessCode: gatewayResult.businessCode,
-                bankReference: current.bankReference,
-                deductionCode: current.deductionCode,
-                discountValue: current.discountValue,
-                startDate: current.startDate,
-                endDate: current.endDate,
+                bankReference: returnedItem.bankReference || current.bankReference,
+                deductionCode: returnedItem.deductionCode || current.deductionCode,
+                discountValue: Number(returnedItem.discountValue || current.discountValue),
+                startDate: returnedItem.startDate || current.startDate,
+                endDate: returnedItem.endDate || current.endDate,
                 operatingType: 'D',
                 statusCode: gatewayResult.statusCode || '200',
                 fixationStatus: null,
                 remarks: String(req.body?.remarks || 'Cancelamento de retenção na fonte').trim(),
+                requestType: current.requestType || (current.employeeToken ? 'TOKEN' : 'CREDIT'),
+                recordStatus: 'ACTIVE',
                 gatewayMode: gatewayResult.mode,
                 rawRequestPayload: gatewayResult.requestPayload,
                 rawResponsePayload: gatewayResult.raw
@@ -811,7 +1157,9 @@ router.post(
             res.json({
                 success: true,
                 message: 'Cancelamento (D) submetido à API Gateway e-SISTAFE.',
-                data: cancelledHistoryDoc
+                data: cancelledHistoryDoc,
+                gatewayPayload: gatewayResult.requestPayload,
+                gatewayResponse: gatewayResult.raw
             });
         } catch (error) {
             res.status(400).json({
@@ -829,7 +1177,7 @@ router.get('/fixations/export-csv', async (req, res) => {
     try {
         const instId = resolveInstitutionId(req);
         const institution = await Institution.findById(instId).lean();
-        const deductionCode = institution?.settings?.esistafeConfig?.deductionCode || '527';
+        const deductionCode = resolveDeductionCode(institution?.settings?.esistafeConfig?.deductionCode);
 
         const records = await DiscountFixationRequest.find({ institution: instId })
             .sort({ createdAt: -1 })
@@ -1928,7 +2276,7 @@ router.get('/reports/fixations', async (req, res) => {
                 startDate: r.startDate,
                 endDate: r.endDate,
                 operatingType: r.operatingType,
-                deductionCode: r.deductionCode || '527',
+                deductionCode: resolveDeductionCode(r.deductionCode),
                 fixationStatus: normalizedStatus,
                 reason: r.reason || '',
                 remarks: r.remarks || '',
@@ -1940,6 +2288,754 @@ router.get('/reports/fixations', async (req, res) => {
             success: true,
             data: formatted
         });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// =========================================================================
+// ENDPOINTS ALINHADOS AO CONTRATO KUYAKANA (cedsif-kuyakana-api / web)
+// Payloads exactos: ApiGatewayRequestPayload, ApiGatewayResponsePayload,
+// FixationRequestPayloadModel (NUIT), FixationRequestPayloadByTokenModel (Token),
+// RequestEntity (registo, actualização, cancelamento e listagem)
+// =========================================================================
+
+// @route   GET /api/esistafe/credit-requests/approved
+// @desc    Listar créditos aprovados (espelho de Kuyakana GET /credit-requests/approved)
+router.get('/credit-requests/approved', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const pageNum = Math.max(0, parseInt(req.query.page, 10) || 0);
+        const sizeNum = Math.min(200, Math.max(1, parseInt(req.query.size, 10) || 25));
+        const nuitQuery = String(req.query.nuit || '').trim();
+
+        const credits = await Credit.find({
+            institution: instId,
+            status: { $in: ['approved', 'disbursed', 'active'] }
+        })
+            .populate('client', 'name nuit phone publicEmployee')
+            .sort({ createdAt: -1 })
+            .lean();
+
+        const mapped = credits
+            .map((c) => ({
+                id: String(c._id),
+                _id: c._id,
+                loanNumber: c.loanNumber || '',
+                nuit: c.client?.publicEmployee?.nuit || c.client?.nuit || '',
+                fullName: c.client?.name || '',
+                organicCode: c.client?.publicEmployee?.organicCode || '',
+                requestedAmount: Number(c.approvedAmount || c.amount || 0),
+                installments: Number(c.term || 1),
+                monthlyPayment: Number(c.monthlyPayment || c.installmentAmount || 0),
+                netSalary: Number(c.client?.publicEmployee?.netSalary || 0),
+                approvalStatus: 'APROVADO',
+                discountFixationRequested: Boolean(c.discountFixationRequested),
+                creationTime: c.createdAt
+            }))
+            .filter((item) => !nuitQuery || item.nuit.includes(nuitQuery));
+
+        const totalElements = mapped.length;
+        const content = mapped.slice(pageNum * sizeNum, (pageNum + 1) * sizeNum);
+
+        res.json({
+            content,
+            totalElements,
+            totalPages: Math.max(1, Math.ceil(totalElements / sizeNum)),
+            number: pageNum,
+            size: sizeNum
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/credit-requests/public-employee-data/:id
+// @desc    Obter dados do funcionário público (fullName, nuit, organicCode) de um crédito
+router.get('/credit-requests/public-employee-data/:id', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const credit = await Credit.findOne({ _id: req.params.id, institution: instId })
+            .populate('client', 'name nuit publicEmployee')
+            .lean();
+        if (!credit || !credit.client) {
+            return res.status(404).json({ success: false, message: 'Crédito ou funcionário não encontrado.' });
+        }
+        res.json({
+            fullName: credit.client.name || '',
+            nuit: credit.client.publicEmployee?.nuit || credit.client.nuit || '',
+            organicCode: credit.client.publicEmployee?.organicCode || ''
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/credit-requests/installments/:creditRequestId
+// @desc    Obter número de prestações de um crédito (espelho Kuyakana)
+router.get('/credit-requests/installments/:creditRequestId', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const credit = await Credit.findOne({ _id: req.params.creditRequestId, institution: instId })
+            .select('term')
+            .lean();
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Solicitação de crédito não encontrada.' });
+        }
+        res.json(Number(credit.term || 1));
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/credit-requests/netSalary/:creditRequestId
+// @desc    Obter salário líquido associado a um crédito (espelho Kuyakana)
+router.get('/credit-requests/netSalary/:creditRequestId', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const credit = await Credit.findOne({ _id: req.params.creditRequestId, institution: instId })
+            .populate('client', 'publicEmployee professionalInfo')
+            .lean();
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Solicitação de crédito não encontrada.' });
+        }
+        const salary = Number(
+            credit.client?.publicEmployee?.netSalary ||
+            credit.client?.professionalInfo?.monthlyIncome ||
+            0
+        );
+        res.json(salary);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/esistafe/credit-requests/credit-bank-reference/:bankReference
+// @desc    Validar/incrementar referência bancária única (espelho de Kuyakana CreditRequestResource.getCreditBankReference)
+router.get('/credit-requests/credit-bank-reference/:bankReference', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const candidate = String(req.params.bankReference || '').trim();
+        if (candidate.length < 3) {
+            return res.status(400).json({ success: false, message: 'Referência Bancária Inválida.' });
+        }
+        const existing = await DiscountFixationRequest.find({
+            institution: instId,
+            bankReference: new RegExp(`^${candidate.slice(0, -3).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+        }).select('bankReference').lean();
+
+        const nextRef = resolveNextBankReference(candidate, existing.map((e) => e.bankReference));
+        res.json({ bankReference: nextRef });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message || 'Referência Bancária Inválida.' });
+    }
+});
+
+// @route   GET /api/esistafe/credit-requests/credit-discount-fixation-requests
+// @desc    Listar pedidos activos de fixação de desconto de crédito em formato paginado Kuyakana (RequestEntity)
+router.get('/credit-requests/credit-discount-fixation-requests', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const pageNum = Math.max(0, parseInt(req.query.page, 10) || 0);
+        const sizeNum = Math.min(200, Math.max(1, parseInt(req.query.size, 10) || 25));
+
+        const filter = {
+            institution: instId,
+            recordStatus: { $ne: 'INACTIVE' }
+        };
+
+        const [rows, totalElements] = await Promise.all([
+            DiscountFixationRequest.find(filter)
+                .sort({ updatedAt: -1, createdAt: -1 })
+                .skip(pageNum * sizeNum)
+                .limit(sizeNum)
+                .lean(),
+            DiscountFixationRequest.countDocuments(filter)
+        ]);
+
+        res.json({
+            content: rows.map(serializeKuyakanaRequestEntity),
+            totalElements,
+            totalPages: Math.max(1, Math.ceil(totalElements / sizeNum)),
+            number: pageNum,
+            size: sizeNum
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   POST /api/esistafe/credit-requests/credit-discount-fixation-request
+// @desc    Enviar ApiGatewayRequestPayload de criação (C) ao API Gateway e-SISTAFE (espelho exacto Kuyakana)
+router.post(
+    '/credit-requests/credit-discount-fixation-request',
+    authorize('owner', 'manager', 'admin', 'financial', 'analyst', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'gateway_create_request', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).select('+settings.esistafeConfig.authKey');
+            if (!institution) {
+                return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+            }
+            const cfg = institution.settings?.esistafeConfig || {};
+            const gatewayPayload = buildApiGatewayRequestPayload(req.body || {}, cfg);
+            const gatewayResult = await submitFixationRequest(cfg, gatewayPayload);
+
+            res.json(gatewayResult.raw);
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao solicitar fixação de desconto de crédito na API Gateway.'
+            });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/credit-requests/update-credit-discount-fixation-request
+// @desc    Enviar ApiGatewayRequestPayload de actualização (U) ou cancelamento (D) ao API Gateway (espelho exacto Kuyakana)
+router.post(
+    '/credit-requests/update-credit-discount-fixation-request',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'gateway_update_request', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).select('+settings.esistafeConfig.authKey');
+            if (!institution) {
+                return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+            }
+            const cfg = institution.settings?.esistafeConfig || {};
+            const gatewayPayload = buildApiGatewayRequestPayload(req.body || {}, cfg);
+            const gatewayResult = await submitFixationRequest(cfg, gatewayPayload);
+
+            res.json(gatewayResult.raw);
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao actualizar/cancelar fixação de desconto de crédito na API Gateway.'
+            });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/credit-requests/token-discount-fixation-request
+// @desc    Enviar DiscountFixationRequestByTokenModel ao API Gateway e-SISTAFE (sem employeeNuit/organicCode, espelho Kuyakana)
+router.post(
+    '/credit-requests/token-discount-fixation-request',
+    authorize('owner', 'manager', 'admin', 'financial', 'analyst', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'gateway_token_request', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).select('+settings.esistafeConfig.authKey');
+            if (!institution) {
+                return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+            }
+            const cfg = institution.settings?.esistafeConfig || {};
+            const rawItems = Array.isArray(req.body?.payload) ? req.body.payload : [req.body];
+            const tokenItems = rawItems.map((item) => buildTokenFixationItemPayload(item, cfg));
+
+            const gatewayResult = await submitFixationRequest(cfg, {
+                transactionCode: req.body?.transactionCode || cfg.transactionCode || '001',
+                payload: tokenItems
+            });
+
+            res.json(gatewayResult.raw);
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao enviar pedido de fixação por token à API Gateway.'
+            });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/credit-requests/new-credit-discount-fixation-request
+// @desc    Persistir RequestEntity após resposta da API Gateway (espelho de Kuyakana CreditRequestResource.requestCreditDiscountFixation)
+router.post(
+    '/credit-requests/new-credit-discount-fixation-request',
+    authorize('owner', 'manager', 'admin', 'financial', 'analyst', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'register_kuyakana_fixation', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const institution = await Institution.findById(instId).lean();
+            const cfg = institution?.settings?.esistafeConfig || {};
+            const body = req.body || {};
+
+            const creditRequestId = body.creditRequestId || body.creditId || null;
+            let creditDoc = null;
+            let clientDoc = null;
+
+            if (creditRequestId) {
+                creditDoc = await Credit.findOne({ _id: creditRequestId, institution: instId }).populate('client');
+                if (!creditDoc) {
+                    return res.status(404).json({
+                        success: false,
+                        message: 'Erro ao marcar a solicitação de crédito com o estado de fixação de desconto solicitada.'
+                    });
+                }
+                clientDoc = creditDoc.client || null;
+            }
+
+            if (!body.bankReference || !body.startDate || !body.endDate || !body.discountValue) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Campos obrigatórios: bankReference, startDate, endDate e discountValue.'
+                });
+            }
+
+            const remarks = String(body.remarks || 'Criação do pedido de fixação').trim();
+            const parentId = body.parentId || body.parentRequest || null;
+
+            if (remarks.includes('Reprocesso') && parentId) {
+                const parentDoc = await DiscountFixationRequest.findOne({ _id: parentId, institution: instId });
+                if (!parentDoc) {
+                    return res.status(404).json({
+                        success: false,
+                        message: 'Erro ao marcar a solicitação de fixação de desconto de crédito com o estado de reprocessado.'
+                    });
+                }
+                parentDoc.reprocessed = true;
+                await parentDoc.save();
+            }
+
+            const createdDoc = await DiscountFixationRequest.create({
+                institution: instId,
+                credit: creditDoc?._id || null,
+                client: clientDoc?._id || null,
+                createdBy: req.user._id,
+                parentRequest: parentId || null,
+                employeeNuit: String(body.employeeNuit || clientDoc?.publicEmployee?.nuit || clientDoc?.nuit || '').trim(),
+                employeeName: String(body.employeeName || clientDoc?.name || '').trim(),
+                employeeToken: String(body.token || body.employeeToken || '').trim(),
+                organicCode: String(body.organicCode || clientDoc?.publicEmployee?.organicCode || '').trim(),
+                organicDescription: String(body.organicDescription || clientDoc?.publicEmployee?.organicDescription || '').trim(),
+                transactionCode: String(body.transactionCode || cfg.transactionCode || '001').trim(),
+                businessCode: String(body.businessCode || '').trim(),
+                bankReference: String(body.bankReference).trim(),
+                deductionCode: resolveDeductionCode(body.deductionCode, cfg),
+                discountValue: Number(body.discountValue),
+                startDate: formatMonthYear(body.startDate),
+                endDate: formatMonthYear(body.endDate),
+                operatingType: String(body.operatingType || 'C').trim().toUpperCase(),
+                statusCode: String(body.statusCode || '200').trim(),
+                fixationStatus: body.fixationStatus ?? null,
+                reason: body.reason ?? null,
+                remarks,
+                requestType: body.token || body.employeeToken ? 'TOKEN' : 'CREDIT',
+                recordStatus: 'ACTIVE',
+                gatewayMode: cfg.mode === 'production' ? 'production' : 'sandbox'
+            });
+
+            if (creditDoc) {
+                creditDoc.repaymentChannel = 'esistafe_payroll';
+                creditDoc.discountFixationRequested = true;
+                await creditDoc.save();
+            }
+
+            res.json(serializeKuyakanaRequestEntity(createdDoc));
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao registar pedido de fixação de desconto de crédito.'
+            });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/credit-requests/update-credit-discount-fixation
+// @desc    Persistir actualização (U) de fixação com histórico por bankReference (espelho exacto Kuyakana)
+router.post(
+    '/credit-requests/update-credit-discount-fixation',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'update_kuyakana_fixation', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const body = req.body || {};
+            const bankReference = String(body.bankReference || '').trim();
+            if (!bankReference) {
+                return res.status(400).json({ success: false, message: 'Referência bancária (bankReference) é obrigatória.' });
+            }
+
+            const existing = await DiscountFixationRequest.findOne({
+                institution: instId,
+                bankReference,
+                recordStatus: { $ne: 'INACTIVE' }
+            }).sort({ createdAt: -1 });
+
+            if (!existing) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Nenhuma Fixação de desconto de crédito encontrada.'
+                });
+            }
+
+            existing.recordStatus = 'INACTIVE';
+            await existing.save();
+
+            const newRow = await DiscountFixationRequest.create({
+                institution: instId,
+                credit: existing.credit,
+                client: existing.client,
+                createdBy: req.user._id,
+                parentRequest: existing._id,
+                employeeNuit: existing.employeeNuit,
+                employeeName: existing.employeeName,
+                employeeToken: existing.employeeToken,
+                organicCode: existing.organicCode,
+                organicDescription: existing.organicDescription,
+                transactionCode: String(body.transactionCode || existing.transactionCode || '001').trim(),
+                businessCode: String(body.businessCode || existing.businessCode || '').trim(),
+                bankReference: existing.bankReference,
+                deductionCode: resolveDeductionCode(body.deductionCode || existing.deductionCode),
+                discountValue: Number(body.discountValue || existing.discountValue),
+                startDate: formatMonthYear(body.startDate || existing.startDate),
+                endDate: formatMonthYear(body.endDate || existing.endDate),
+                operatingType: String(body.operatingType || 'U').trim().toUpperCase(),
+                statusCode: String(body.statusCode || existing.statusCode || '200').trim(),
+                fixationStatus: null,
+                remarks: String(body.remarks || 'Actualização do pedido de fixação').trim(),
+                requestType: existing.requestType || 'CREDIT',
+                recordStatus: 'ACTIVE',
+                gatewayMode: existing.gatewayMode || 'sandbox'
+            });
+
+            res.json(serializeKuyakanaRequestEntity(newRow));
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao actualizar fixação de desconto de crédito.'
+            });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/credit-requests/cancel-credit-discount-fixation
+// @desc    Persistir cancelamento (D) de fixação com histórico por bankReference (espelho exacto Kuyakana)
+router.post(
+    '/credit-requests/cancel-credit-discount-fixation',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('DiscountFixationRequest', 'cancel_kuyakana_fixation', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const body = req.body || {};
+            const bankReference = String(body.bankReference || '').trim();
+            if (!bankReference) {
+                return res.status(400).json({ success: false, message: 'Referência bancária (bankReference) é obrigatória.' });
+            }
+
+            const existing = await DiscountFixationRequest.findOne({
+                institution: instId,
+                bankReference,
+                recordStatus: { $ne: 'INACTIVE' }
+            }).sort({ createdAt: -1 });
+
+            if (!existing) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Nenhuma Fixação de desconto de crédito encontrada.'
+                });
+            }
+
+            existing.recordStatus = 'INACTIVE';
+            await existing.save();
+
+            const canceledRow = await DiscountFixationRequest.create({
+                institution: instId,
+                credit: existing.credit,
+                client: existing.client,
+                createdBy: req.user._id,
+                parentRequest: existing._id,
+                employeeNuit: existing.employeeNuit,
+                employeeName: existing.employeeName,
+                employeeToken: existing.employeeToken,
+                organicCode: existing.organicCode,
+                organicDescription: existing.organicDescription,
+                transactionCode: String(body.transactionCode || existing.transactionCode || '001').trim(),
+                businessCode: String(body.businessCode || existing.businessCode || '').trim(),
+                bankReference: existing.bankReference,
+                deductionCode: resolveDeductionCode(body.deductionCode || existing.deductionCode),
+                discountValue: Number(body.discountValue || existing.discountValue),
+                startDate: formatMonthYear(body.startDate || existing.startDate),
+                endDate: formatMonthYear(body.endDate || existing.endDate),
+                operatingType: String(body.operatingType || 'D').trim().toUpperCase(),
+                statusCode: String(body.statusCode || existing.statusCode || '200').trim(),
+                fixationStatus: null,
+                remarks: String(body.remarks || 'Cancelamento de retenção na fonte').trim(),
+                requestType: existing.requestType || 'CREDIT',
+                recordStatus: 'ACTIVE',
+                gatewayMode: existing.gatewayMode || 'sandbox'
+            });
+
+            res.json(serializeKuyakanaRequestEntity(canceledRow));
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao cancelar fixação de desconto de crédito.'
+            });
+        }
+    }
+);
+
+// @route   GET /api/esistafe/credit-requests/success-fixation-credit/:nuit
+// @desc    Listar créditos com fixação confirmada (100) por NUIT (espelho exacto Kuyakana)
+router.get('/credit-requests/success-fixation-credit/:nuit', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const nuit = String(req.params.nuit || '').trim();
+        if (!/^\d{9}$/.test(nuit)) {
+            return res.status(400).json({ success: false, message: 'Informe um NUIT válido com 9 dígitos.' });
+        }
+        const credits = await listGrantableCredits(instId, nuit);
+        if (credits.length === 0) {
+            return res.status(204).send();
+        }
+        res.json(credits);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   PATCH /api/esistafe/credit-requests/grant/:id/:method
+// @desc    Conceder crédito com fixação confirmada (100) — espelho de Kuyakana PATCH /credit-requests/grant/{id}/{method}
+router.patch(
+    '/credit-requests/grant/:id/:method',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    auditAction('Credit', 'grant_esistafe_credit_kuyakana', 'high'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const rawMethod = decodeURIComponent(String(req.params.method || '').trim());
+            if (!rawMethod) {
+                return res.status(400).json({ success: false, message: 'Método de concessão obrigatório.' });
+            }
+
+            const credit = await Credit.findOne({ _id: req.params.id, institution: instId }).populate('client', 'name');
+            if (!credit) {
+                return res.status(404).json({ success: false, message: 'Solicitação de Crédito não encontrada.' });
+            }
+            if (['disbursed', 'active', 'paid', 'overdue'].includes(credit.status) || credit.disbursedAt) {
+                return res.status(400).json({ success: false, message: 'Crédito já concedido para esta solicitação.' });
+            }
+
+            const hasConfirmedFixation = await DiscountFixationRequest.findOne({
+                institution: instId,
+                credit: credit._id,
+                fixationStatus: '100',
+                operatingType: { $ne: 'D' }
+            }).lean();
+
+            if (!hasConfirmedFixation) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Este crédito ainda não possui fixação de desconto confirmada com sucesso (100).'
+                });
+            }
+
+            const methodMap = {
+                'Transferência Bancária': 'bank_transfer',
+                'Cheque': 'cheque',
+                'Numerário': 'cash',
+                'M-Pesa': 'mpesa',
+                'e-Mola': 'emola',
+                bank_transfer: 'bank_transfer',
+                cheque: 'cheque',
+                cash: 'cash',
+                mpesa: 'mpesa',
+                emola: 'emola'
+            };
+            const mappedMethod = methodMap[rawMethod] || 'bank_transfer';
+            const now = new Date();
+            const amount = Number(credit.approvedAmount || credit.amount || 0);
+            const monthly = Number(credit.monthlyPayment || hasConfirmedFixation.discountValue || 0);
+            const term = Math.max(1, Number(credit.term || 1));
+
+            const existingInstallments = await Installment.countDocuments({ credit: credit._id });
+            const createdInstallmentIds = [];
+            if (existingInstallments === 0 && monthly > 0) {
+                const principalPerInstallment = Number((amount / term).toFixed(2));
+                const interestPerInstallment = Math.max(0, Number((monthly - principalPerInstallment).toFixed(2)));
+                for (let i = 1; i <= term; i++) {
+                    const dueDate = new Date(now.getFullYear(), now.getMonth() + i, Math.min(28, now.getDate()));
+                    const instDoc = await Installment.create({
+                        credit: credit._id,
+                        institution: instId,
+                        installmentNumber: i,
+                        dueDate,
+                        amount: monthly,
+                        principal: principalPerInstallment,
+                        interest: interestPerInstallment,
+                        totalAmount: monthly,
+                        status: 'pending'
+                    });
+                    createdInstallmentIds.push(instDoc._id);
+                }
+            }
+
+            const endDate = new Date(now.getFullYear(), now.getMonth() + term, Math.min(28, now.getDate()));
+            await Credit.updateOne(
+                { _id: credit._id },
+                {
+                    $set: {
+                        status: 'active',
+                        disbursedAt: now,
+                        startDate: now,
+                        firstDueDate: new Date(now.getFullYear(), now.getMonth() + 1, Math.min(28, now.getDate())),
+                        endDate,
+                        nextDueDate: new Date(now.getFullYear(), now.getMonth() + 1, Math.min(28, now.getDate())),
+                        disbursementMethod: mappedMethod,
+                        ...(createdInstallmentIds.length > 0 ? { installments: createdInstallmentIds } : {})
+                    }
+                }
+            );
+
+            res.json({
+                id: String(credit._id),
+                granted: true,
+                grantMethod: rawMethod,
+                grantDate: now
+            });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message || 'Erro ao conceder crédito.' });
+        }
+    }
+);
+
+// @route   POST /api/esistafe/gateway/response
+// @desc    Consultar resposta no API Gateway e-SISTAFE enviando ApiGatewayResponsePayload exacto ({ transactionCode, businessCodes })
+router.post('/gateway/response', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const institution = await Institution.findById(instId).select('+settings.esistafeConfig.authKey');
+        if (!institution) {
+            return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
+        }
+
+        const cfg = institution.settings?.esistafeConfig || {};
+        const responsePayload = buildApiGatewayResponsePayload(req.body || {}, cfg);
+        if (responsePayload.businessCodes.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Informe pelo menos um businessCode em businessCodes.'
+            });
+        }
+
+        const relatedDocs = await DiscountFixationRequest.find({
+            institution: instId,
+            businessCode: { $in: responsePayload.businessCodes }
+        }).lean();
+
+        const gatewayResp = await queryFixationResponses(cfg, {
+            transactionCode: responsePayload.transactionCode,
+            businessCodes: responsePayload.businessCodes,
+            requestDocs: relatedDocs
+        });
+
+        res.json(gatewayResp.raw);
+    } catch (error) {
+        res.status(400).json({
+            success: false,
+            message: error.message || 'Erro ao consultar resposta no API Gateway e-SISTAFE.'
+        });
+    }
+});
+
+// @route   POST /api/esistafe/gateway/api-gateway-response
+// @desc    Executar manualmente a task agendada apiGatewayResponse (espelho de Kuyakana PublicEmployeeServiceImpl.apiGatewayResponse)
+router.post(
+    '/gateway/api-gateway-response',
+    authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
+    async (req, res) => {
+        try {
+            const instId = resolveInstitutionId(req);
+            const summary = await apiGatewayResponse({
+                institutionId: instId,
+                fromCron: false
+            });
+            res.json({
+                success: true,
+                message: `Task apiGatewayResponse executada: ${summary.updatedCount} pedido(s) actualizado(s) de ${summary.processed} verificado(s).`,
+                data: summary
+            });
+        } catch (error) {
+            res.status(400).json({
+                success: false,
+                message: error.message || 'Erro ao executar task apiGatewayResponse.'
+            });
+        }
+    }
+);
+
+// @route   GET /api/esistafe/reports/discounts/:startDate/:endDate/:fixationStatus/:reportType
+// @desc    Relatório de descontos por período, estado e tipo (espelho de Kuyakana ReportResource)
+router.get('/reports/discounts/:startDate/:endDate/:fixationStatus/:reportType', async (req, res) => {
+    try {
+        const instId = resolveInstitutionId(req);
+        const { startDate, endDate, fixationStatus, reportType } = req.params;
+        const filter = { institution: instId };
+
+        const upperStatus = String(fixationStatus || '').trim().toUpperCase();
+        if (upperStatus === 'SUCESSO' || upperStatus === '100') {
+            filter.fixationStatus = '100';
+            filter.operatingType = { $ne: 'D' };
+        } else if (upperStatus === 'PENDENTE') {
+            filter.fixationStatus = { $in: [null, '', 'PENDENTE'] };
+            filter.operatingType = { $ne: 'D' };
+        } else if (upperStatus === 'ERRO' || upperStatus === 'INSUCESSO') {
+            filter.$or = [
+                { operatingType: 'D' },
+                { fixationStatus: { $nin: [null, '', 'PENDENTE', '100'] } }
+            ];
+        }
+
+        const upperType = String(reportType || '').trim().toUpperCase();
+        if (upperType === 'CREDITO' || upperType === 'CREDIT') {
+            filter.requestType = { $in: ['CREDIT', null] };
+        } else if (upperType === 'TOKEN') {
+            filter.requestType = 'TOKEN';
+        } else if (upperType === 'CAPITAL') {
+            filter.requestType = 'CAPITAL';
+        }
+
+        const dateFilter = {};
+        if (startDate) {
+            const s = new Date(startDate);
+            if (!Number.isNaN(s.getTime())) {
+                s.setHours(0, 0, 0, 0);
+                dateFilter.$gte = s;
+            }
+        }
+        if (endDate) {
+            const e = new Date(endDate);
+            if (!Number.isNaN(e.getTime())) {
+                e.setHours(23, 59, 59, 999);
+                dateFilter.$lte = e;
+            }
+        }
+        if (Object.keys(dateFilter).length > 0) {
+            filter.createdAt = dateFilter;
+        }
+
+        const rows = await DiscountFixationRequest.find(filter)
+            .sort({ createdAt: 1 })
+            .limit(1000)
+            .lean();
+
+        res.json(rows.map((r) => ({
+            nuit: r.employeeNuit || '',
+            bankReference: r.bankReference,
+            discountValue: Number(r.discountValue) || 0,
+            creationTime: r.createdAt ? new Date(r.createdAt).toISOString().slice(0, 10) : null,
+            startDate: r.startDate,
+            endDate: r.endDate,
+            remarks: r.remarks || '',
+            fixationStatus: r.fixationStatus ?? null,
+            reason: r.reason ?? null
+        })));
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

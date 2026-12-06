@@ -144,7 +144,11 @@ const institutionSchema = new mongoose.Schema({
         esistafeConfig: {
             enabled: { type: Boolean, default: false },
             mode: { type: String, enum: ['sandbox', 'production'], default: 'sandbox' },
-            deductionCode: { type: String, trim: true, default: '527' },
+            deductionCode: {
+                type: String,
+                trim: true,
+                default: () => String(process.env.ESISTAFE_DEDUCTION_CODE || process.env.ESISTAFE_DEFAULT_DEDUCTION_CODE || '527').trim()
+            },
             referencePrefix: { type: String, trim: true, uppercase: true, default: 'MCR' },
             transactionCode: { type: String, trim: true, default: '001' },
             authUrl: { type: String, trim: true, default: '' },

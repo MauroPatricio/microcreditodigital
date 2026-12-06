@@ -70,7 +70,7 @@ const discountFixationRequestSchema = new mongoose.Schema({
     deductionCode: {
         type: String,
         trim: true,
-        default: '527'
+        default: () => String(process.env.ESISTAFE_DEDUCTION_CODE || process.env.ESISTAFE_DEFAULT_DEDUCTION_CODE || '527').trim()
     },
     discountValue: {
         type: Number,
@@ -113,6 +113,17 @@ const discountFixationRequestSchema = new mongoose.Schema({
     reprocessed: {
         type: Boolean,
         default: false
+    },
+    recordStatus: {
+        type: String,
+        enum: ['ACTIVE', 'INACTIVE'],
+        default: 'ACTIVE',
+        index: true
+    },
+    requestType: {
+        type: String,
+        enum: ['CREDIT', 'CAPITAL', 'TOKEN'],
+        default: 'CREDIT'
     },
     gatewayMode: {
         type: String,

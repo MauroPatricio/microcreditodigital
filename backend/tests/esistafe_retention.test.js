@@ -279,8 +279,23 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
     expect(createFix.status).toBe(201);
     const created = createFix.body.data;
     expect(created.operatingType).toBe('C');
-    expect(created.bankReference).toMatch(/^NHQ112233445CR\d{2}001$/);
+    expect(created.bankReference).toMatch(/^NHQ112233445CR\d{6}001$/);
     expect(created.deductionCode).toBe('527');
+    expect(createFix.body.gatewayPayload).toEqual({
+      transactionCode: '001',
+      payload: [
+        {
+          bankReference: created.bankReference,
+          startDate: '122026',
+          endDate: '052027',
+          employeeNuit: '112233445',
+          organicCode: '27A001141',
+          discountValue: '2400',
+          operatingType: 'C',
+          deductionCode: '527',
+        },
+      ],
+    });
     expect(creditDoc.repaymentChannel).toBe('esistafe_payroll');
     expect(creditDoc.discountFixationRequested).toBe(true);
 
@@ -377,5 +392,198 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
     expect(repRes.status).toBe(201);
     expect(fixationsStore[0].reprocessed).toBe(true);
     expect(repRes.body.data.parentRequest).toBe(errFix.body.data._id);
+  });
+
+  test('4. Fluxo Kuyakana completo: bank-reference -> credit-discount-fixation-request -> new -> response -> update -> cancel', async () => {
+    const token = makeToken(premiumOwner);
+
+    // 1. Verificar geração de referência sequencial Kuyakana
+    const refRes = await request(app)
+      .get('/api/esistafe/credit-requests/credit-bank-reference/MCR112233445CR041226001')
+      .set('Authorization', `Bearer ${token}`);
+    expect(refRes.status).toBe(200);
+    expect(refRes.body).toEqual({ bankReference: 'MCR112233445CR041226001' });
+
+    // 2. Enviar ApiGatewayRequestPayload (NUIT) exactamente como no Kuyakana
+    const gwPayload = {
+      transactionCode: '001',
+      payload: [
+        {
+          bankReference: refRes.body.bankReference,
+          startDate: '012027',
+          endDate: '062027',
+          employeeNuit: '112233445',
+          organicCode: '27A001141',
+          discountValue: '2400',
+          operatingType: 'C',
+          deductionCode: '527',
+        },
+      ],
+    };
+
+    const gwRes = await request(app)
+      .post('/api/esistafe/credit-requests/credit-discount-fixation-request')
+      .set('Authorization', `Bearer ${token}`)
+      .send(gwPayload);
+    expect(gwRes.status).toBe(200);
+    expect(gwRes.body.success.content.transactionCode).toBe('001');
+    expect(gwRes.body.success.content.businessCode).toBeTruthy();
+    expect(gwRes.body.success.content.payload[0]).toEqual(gwPayload.payload[0]);
+
+    // 3. Persistir RequestEntity via endpoint Kuyakana
+    const regRes = await request(app)
+      .post('/api/esistafe/credit-requests/new-credit-discount-fixation-request')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        creditRequestId: 'cred_fae_1',
+        businessCode: gwRes.body.success.content.businessCode,
+        transactionCode: gwRes.body.success.content.transactionCode,
+        startDate: gwRes.body.success.content.payload[0].startDate,
+        endDate: gwRes.body.success.content.payload[0].endDate,
+        bankReference: gwRes.body.success.content.payload[0].bankReference,
+        discountValue: gwRes.body.success.content.payload[0].discountValue,
+        operatingType: gwRes.body.success.content.payload[0].operatingType,
+        statusCode: gwRes.body.success.content.statusCode,
+        deductionCode: gwRes.body.success.content.payload[0].deductionCode,
+        remarks: 'Criacao do pedido de fixacao',
+      });
+    expect(regRes.status).toBe(200);
+    expect(regRes.body.bankReference).toBe('MCR112233445CR041226001');
+    expect(regRes.body.creditRequestId).toBe('cred_fae_1');
+
+    // 4. Segunda consulta à mesma referência deve incrementar para 002
+    const nextRefRes = await request(app)
+      .get('/api/esistafe/credit-requests/credit-bank-reference/MCR112233445CR041226001')
+      .set('Authorization', `Bearer ${token}`);
+    expect(nextRefRes.status).toBe(200);
+    expect(nextRefRes.body).toEqual({ bankReference: 'MCR112233445CR041226002' });
+
+    // 5. Consultar resposta no Gateway (formato CEDSIF content[] com statusCode '00')
+    const respRes = await request(app)
+      .post('/api/esistafe/gateway/response')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        transactionCode: '001',
+        businessCodes: [gwRes.body.success.content.businessCode],
+      });
+    expect(respRes.status).toBe(200);
+    expect(Array.isArray(respRes.body.success.content)).toBe(true);
+    expect(respRes.body.success.content[0].statusCode).toBe('00');
+    expect(respRes.body.success.content[0].payload[0].status).toBe('100');
+
+    // 6. Actualizar e cancelar via endpoints Kuyakana
+    const updDb = await request(app)
+      .post('/api/esistafe/credit-requests/update-credit-discount-fixation')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        bankReference: 'MCR112233445CR041226001',
+        businessCode: 'ESF_UPD_1',
+        startDate: '022027',
+        endDate: '072027',
+        discountValue: '2500',
+        operatingType: 'U',
+        remarks: 'Ajuste de prestação',
+      });
+    expect(updDb.status).toBe(200);
+    expect(updDb.body.operatingType).toBe('U');
+    expect(updDb.body.discountValue).toBe('2500');
+
+    const cancelDb = await request(app)
+      .post('/api/esistafe/credit-requests/cancel-credit-discount-fixation')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        bankReference: 'MCR112233445CR041226001',
+        operatingType: 'D',
+        remarks: 'Liquidação total',
+      });
+    expect(cancelDb.status).toBe(200);
+    expect(cancelDb.body.operatingType).toBe('D');
+  });
+
+  test('5. Payload por TOKEN Kuyakana omite estritamente employeeNuit e organicCode', async () => {
+    const token = makeToken(premiumOwner);
+
+    const tokenRes = await request(app)
+      .post('/api/esistafe/credit-requests/token-discount-fixation-request')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        transactionCode: '001',
+        payload: [
+          {
+            deductionCode: '527',
+            token: 'TOK-FAE-998877',
+            startDate: '082026',
+            endDate: '122026',
+            bankReference: 'MCR112233445122026527',
+            operatingType: 'C',
+            discountValue: '1800',
+          },
+        ],
+      });
+
+    expect(tokenRes.status).toBe(200);
+    const sentItem = tokenRes.body.success.content.payload[0];
+    expect(Object.keys(sentItem).sort()).toEqual([
+      'bankReference',
+      'deductionCode',
+      'discountValue',
+      'endDate',
+      'operatingType',
+      'startDate',
+      'token',
+    ]);
+    expect(sentItem.employeeNuit).toBeUndefined();
+    expect(sentItem.organicCode).toBeUndefined();
+  });
+
+  test('6. deductionCode parametrizado via variável de ambiente ESISTAFE_DEDUCTION_CODE + execução da task apiGatewayResponse', async () => {
+    const token = makeToken(premiumOwner);
+    const prevEnv = process.env.ESISTAFE_DEDUCTION_CODE;
+    process.env.ESISTAFE_DEDUCTION_CODE = '612';
+    premiumInst.settings.esistafeConfig.deductionCode = '';
+    premiumInst.settings.esistafeConfig.enabled = true;
+
+    try {
+      const buildRes = await request(app)
+        .post('/api/esistafe/fixations/build-payload')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          employeeNuit: '112233445',
+          organicCode: '27A001141',
+          discountValue: 2000,
+          startDate: '2027-01',
+          endDate: '2027-06',
+        });
+      expect(buildRes.status).toBe(200);
+      expect(buildRes.body.data.payload[0].deductionCode).toBe('612');
+
+      const createFix = await request(app)
+        .post('/api/esistafe/fixations')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          employeeNuit: '112233445',
+          organicCode: '27A001141',
+          discountValue: 2000,
+          startDate: '2027-01',
+          endDate: '2027-06',
+        });
+      expect(createFix.status).toBe(201);
+      expect(createFix.body.data.deductionCode).toBe('612');
+
+      const jobRes = await request(app)
+        .post('/api/esistafe/gateway/api-gateway-response')
+        .set('Authorization', `Bearer ${token}`);
+      expect(jobRes.status).toBe(200);
+      expect(jobRes.body.data.processed).toBe(1);
+      expect(jobRes.body.data.updatedCount).toBe(1);
+      expect(fixationsStore[0].statusCode).toBe('00');
+      expect(fixationsStore[0].fixationStatus).toBe('100');
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.ESISTAFE_DEDUCTION_CODE;
+      } else {
+        process.env.ESISTAFE_DEDUCTION_CODE = prevEnv;
+      }
+    }
   });
 });
