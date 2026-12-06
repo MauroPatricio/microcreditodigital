@@ -9,6 +9,15 @@ class MpesaService {
     this.MPESA_SERVICE_PROVIDER_CODE = process.env.MPESA_SERVICE_PROVIDER_CODE || '171717';
   }
 
+  isConfigured() {
+    if (process.env.MPESA_AUTO_PAYOUT !== 'true') return false;
+    const pub = (process.env.MPESA_PUBLIC_KEY || '').trim();
+    const apiKey = (process.env.MPESA_API_KEY || '').trim();
+    if (!pub || pub === 'SUA_CHAVE_PUBLICA_RSA_M_PESA_AQUI') return false;
+    if (!apiKey || apiKey === 'SEU_API_KEY') return false;
+    return true;
+  }
+
   generateMpesaToken() {
     try {
       const buffer = Buffer.from(this.MPESA_API_KEY);

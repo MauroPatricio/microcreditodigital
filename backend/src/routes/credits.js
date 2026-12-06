@@ -27,9 +27,12 @@ import { addMonths } from 'date-fns';
 import { calculateConfidence } from '../services/confidenceService.js';
 import simulationService from '../services/simulationService.js';
 import cashflowService from '../services/cashflowService.js';
+import fs from 'fs';
+import path from 'path';
 import CashTransaction from '../models/CashTransaction.js';
 import uploadCollateral from '../middleware/uploadCollateralMiddleware.js';
 import uploadCorrectionEvidence from '../middleware/uploadCorrectionEvidenceMiddleware.js';
+import uploadDisbursementProof from '../middleware/uploadDisbursementProofMiddleware.js';
 import emailService from '../services/emailService.js';
 import notificationService from '../services/notificationService.js';
 import Document from '../models/Document.js';
@@ -846,6 +849,7 @@ router.get('/cash-balance', protect, async (req, res) => {
 const populateCredit = (creditId) => Credit.findById(creditId)
     .populate('client', 'name email phone identityDocument address')
     .populate('approvedBy', 'name')
+    .populate('disbursementProof.uploadedBy', 'name')
     .populate('workflowHistory.performedBy', 'name role')
     .populate('correctionRequest.requestedBy', 'name')
     .populate('correctionRequest.resolvedBy', 'name')
@@ -936,6 +940,27 @@ const handleEvidenceUpload = (req, res, next) => {
     uploadCorrectionEvidence.single('evidence')(req, res, (err) => {
         if (err) {
             return res.status(400).json({ success: false, message: err.message || 'Erro ao carregar ficheiro de evidência.' });
+        }
+        next();
+    });
+};
+
+const DISBURSEMENT_CHANNEL_LABELS = {
+    mpesa: 'M-Pesa',
+    emola: 'e-Mola',
+    mkesh: 'mKesh',
+    visa: 'VISA',
+    bank_transfer: 'Transferência Bancária',
+    cash: 'Dinheiro',
+    cheque: 'Cheque'
+};
+
+const ALLOWED_DISBURSEMENT_METHODS = Object.keys(DISBURSEMENT_CHANNEL_LABELS);
+
+const handleDisbursementProofUpload = (req, res, next) => {
+    uploadDisbursementProof.single('proof')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, message: err.message || 'Erro ao carregar o comprovativo de desembolso.' });
         }
         next();
     });
@@ -1762,11 +1787,11 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
 
 
 // @route   PUT /api/credits/:id/disburse
-// @desc    Solicitar desembolso do crédito (Maker Action)
+// @desc    Solicitar desembolso do crédito (Maker Action - Passo 1/2/3 com canal e comprovativo opcional)
 // @access  Private (Permission creditos.disburse / Manager / Owner / Financial)
-router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), auditAction('Credit', 'disburse', 'high'), async (req, res) => {
+router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), handleDisbursementProofUpload, auditAction('Credit', 'disburse', 'high'), async (req, res) => {
     try {
-        const { disbursementMethod } = req.body;
+        const { disbursementMethod, disbursementReference, disbursementNotes } = req.body || {};
 
         const credit = await Credit.findById(req.params.id);
 
@@ -1792,9 +1817,39 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), aud
             });
         }
 
+        const chosenMethod = disbursementMethod ? String(disbursementMethod).trim().toLowerCase() : 'mpesa';
+        if (!ALLOWED_DISBURSEMENT_METHODS.includes(chosenMethod)) {
+            return res.status(400).json({
+                success: false,
+                message: `Método de transferência inválido (${chosenMethod}).`
+            });
+        }
+
+        const channelLabel = DISBURSEMENT_CHANNEL_LABELS[chosenMethod] || chosenMethod.toUpperCase();
+
         // MAKER ACTION: Solicitar Desembolso preservando analyzedBy original
         credit.currentStage = 'awaiting_disbursement';
-        credit.disbursementMethod = disbursementMethod || 'mpesa';
+        credit.disbursementMethod = chosenMethod;
+
+        const cleanRef = disbursementReference !== undefined ? String(disbursementReference).trim() : '';
+        const cleanNotes = disbursementNotes !== undefined ? String(disbursementNotes).trim() : '';
+        if (req.file || cleanRef || cleanNotes) {
+            const prevProof = credit.disbursementProof?.toObject
+                ? credit.disbursementProof.toObject()
+                : (credit.disbursementProof || {});
+            credit.disbursementProof = {
+                ...prevProof,
+                ...(req.file ? {
+                    fileUrl: `/uploads/disbursements/${req.file.filename}`,
+                    fileName: req.file.originalname,
+                    mimeType: req.file.mimetype,
+                    uploadedBy: req.user._id,
+                    uploadedAt: new Date()
+                } : {}),
+                ...(cleanRef ? { reference: cleanRef } : {}),
+                ...(cleanNotes ? { notes: cleanNotes } : {})
+            };
+        }
 
         credit.makerChecker = {
             ...(credit.makerChecker?.toObject ? credit.makerChecker.toObject() : (credit.makerChecker || {})),
@@ -1807,7 +1862,11 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), aud
             stage: 'awaiting_disbursement',
             action: 'disbursement_requested',
             performedBy: req.user._id,
-            comment: `Pedido de desembolso via ${disbursementMethod ? disbursementMethod.toUpperCase() : 'método não especificado'}. Aguardando aprovação do Checker.`
+            comment: `Pedido de desembolso via ${channelLabel}${cleanRef ? ` (Ref: ${cleanRef})` : ''}. Aguardando autorização do Checker.`,
+            ...(req.file ? {
+                evidenceUrl: `/uploads/disbursements/${req.file.filename}`,
+                evidenceName: req.file.originalname
+            } : {})
         });
 
         await credit.save();
@@ -1816,7 +1875,7 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), aud
 
         res.json({
             success: true,
-            message: `Pedido de liberação de fundos enviado. Aguardando aprovação de outro colega (Checker).`,
+            message: `Pedido de liberação de fundos registado via ${channelLabel}. Aguardando autorização para concluir.`,
             data: { credit: populated, permissions }
         });
     } catch (error) {
@@ -1829,11 +1888,12 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), aud
 });
 
 // @route   PUT /api/credits/:id/approve-disbursement
-// @desc    Aprovar e executar desembolso atómico do crédito (Checker Action)
+// @desc    Aprovar e executar desembolso atómico do crédito (Checker Action - Passo 1/2/3 com canal e comprovativo)
 // @access  Private (Manager/Owner/Financial/Super Admin)
-router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', 'super_admin', 'financial', 'admin'), auditAction('Credit', 'approve_disbursement', 'high'), async (req, res) => {
+router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', 'super_admin', 'financial', 'admin'), handleDisbursementProofUpload, auditAction('Credit', 'approve_disbursement', 'high'), async (req, res) => {
     let lockedCredit = null;
     try {
+        const { disbursementMethod, disbursementReference, disbursementNotes, useAutomatedMpesa } = req.body || {};
         const existing = await Credit.findById(req.params.id);
 
         if (!existing) {
@@ -1851,6 +1911,18 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
                 success: false,
                 message: disbSeg.message
             });
+        }
+
+        let resolvedMethod = existing.disbursementMethod || 'mpesa';
+        if (disbursementMethod) {
+            const candidate = String(disbursementMethod).trim().toLowerCase();
+            if (!ALLOWED_DISBURSEMENT_METHODS.includes(candidate)) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Método de transferência inválido (${candidate}).`
+                });
+            }
+            resolvedMethod = candidate;
         }
 
         // Verificar disponibilidade de caixa antes de trancar
@@ -1876,11 +1948,19 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             });
         }
 
+        lockedCredit.disbursementMethod = resolvedMethod;
+        const channelLabel = DISBURSEMENT_CHANNEL_LABELS[resolvedMethod] || resolvedMethod.toUpperCase();
+
         const client = await User.findById(lockedCredit.client);
         let mpesaTxId = null;
 
-        // Desembolso via M-Pesa B2C se escolhido
-        if (lockedCredit.disbursementMethod === 'mpesa') {
+        // Só invocar gateway M-Pesa B2C se explicitamente solicitado e configurado com chaves válidas
+        const shouldUseAutoMpesa =
+            resolvedMethod === 'mpesa' &&
+            (useAutomatedMpesa === true || useAutomatedMpesa === 'true') &&
+            mpesaService.isConfigured();
+
+        if (shouldUseAutoMpesa) {
             const mpesaResult = await mpesaService.executeMpesaPayout({
                 amount: lockedCredit.approvedAmount,
                 phoneNumber: client?.phone,
@@ -1895,6 +1975,26 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
                 });
             }
             mpesaTxId = mpesaResult.transactionId;
+        }
+
+        const cleanRef = disbursementReference !== undefined ? String(disbursementReference).trim() : '';
+        const cleanNotes = disbursementNotes !== undefined ? String(disbursementNotes).trim() : '';
+        if (req.file || cleanRef || cleanNotes) {
+            const prevProof = lockedCredit.disbursementProof?.toObject
+                ? lockedCredit.disbursementProof.toObject()
+                : (lockedCredit.disbursementProof || {});
+            lockedCredit.disbursementProof = {
+                ...prevProof,
+                ...(req.file ? {
+                    fileUrl: `/uploads/disbursements/${req.file.filename}`,
+                    fileName: req.file.originalname,
+                    mimeType: req.file.mimetype,
+                    uploadedBy: req.user._id,
+                    uploadedAt: new Date()
+                } : {}),
+                ...(cleanRef ? { reference: cleanRef } : {}),
+                ...(cleanNotes ? { notes: cleanNotes } : {})
+            };
         }
 
         // Concluir estado de desembolso
@@ -1912,11 +2012,21 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             ? ' (Autorização directa pelo Proprietário)'
             : (disbSeg.overrideReason === 'single_operator_override' ? ' (Autorização em modo Operador Único)' : '');
 
+        const proofUrl = req.file
+            ? `/uploads/disbursements/${req.file.filename}`
+            : lockedCredit.disbursementProof?.fileUrl;
+        const proofName = req.file
+            ? req.file.originalname
+            : lockedCredit.disbursementProof?.fileName;
+        const finalRef = cleanRef || lockedCredit.disbursementProof?.reference || '';
+        const finalNotes = cleanNotes || lockedCredit.disbursementProof?.notes || '';
+
         lockedCredit.workflowHistory.push({
             stage: 'disbursement',
             action: 'disbursed',
             performedBy: req.user._id,
-            comment: `Crédito desembolsado definitivamente via ${lockedCredit.disbursementMethod}. Checker: ${req.user.name}${disbOverrideSuffix}`
+            comment: `Crédito desembolsado definitivamente via ${channelLabel}${finalRef ? ` (Ref: ${finalRef})` : ''}${finalNotes ? ` — ${finalNotes}` : ''}. Checker: ${req.user.name}${disbOverrideSuffix}`,
+            ...(proofUrl ? { evidenceUrl: proofUrl, evidenceName: proofName || 'Comprovativo de Desembolso' } : {})
         });
 
         if (mpesaTxId) {
@@ -1934,6 +2044,8 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
         const cashMethodMap = {
             mpesa: 'mpesa',
             emola: 'emola',
+            mkesh: 'mkesh',
+            visa: 'visa',
             bank_transfer: 'transferencia',
             cash: 'dinheiro'
         };
@@ -1942,9 +2054,9 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             type: 'saida',
             category: 'emprestimo_concedido',
             amount: lockedCredit.approvedAmount,
-            description: `Desembolso de empréstimo para ${client ? client.name : 'Cliente'}`,
-            reference: lockedCredit.loanNumber || lockedCredit._id.toString(),
-            paymentMethod: cashMethodMap[lockedCredit.disbursementMethod] || 'outro',
+            description: `Desembolso de empréstimo (${channelLabel}) para ${client ? client.name : 'Cliente'}`,
+            reference: finalRef || lockedCredit.loanNumber || lockedCredit._id.toString(),
+            paymentMethod: cashMethodMap[resolvedMethod] || 'outro',
             date: lockedCredit.disbursedAt,
             createdBy: req.user._id
         });
@@ -1960,7 +2072,7 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             await smsService.sendDisbursementNotice(
                 client.phone,
                 lockedCredit.approvedAmount,
-                lockedCredit.disbursementMethod,
+                resolvedMethod,
                 req.institution,
                 req.user._id,
                 lockedCredit._id
@@ -1972,15 +2084,15 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
             institution: lockedCredit.institution,
             type: 'credit_disbursed',
             title: 'Crédito Desembolsado!',
-            message: `O valor de ${Number(lockedCredit.approvedAmount || 0).toLocaleString()} MT foi desembolsado via ${(lockedCredit.disbursementMethod || 'transferência').toUpperCase()}.`,
-            metadata: { creditId: String(lockedCredit._id), disbursedAmount: lockedCredit.approvedAmount }
+            message: `O valor de ${Number(lockedCredit.approvedAmount || 0).toLocaleString()} MT foi transferido via ${channelLabel}.`,
+            metadata: { creditId: String(lockedCredit._id), disbursedAmount: lockedCredit.approvedAmount, channel: resolvedMethod }
         });
 
         const populated = await populateCredit(lockedCredit._id);
         const permissions = await buildCreditPermissions(req.user, populated);
         res.json({
             success: true,
-            message: `Desembolso autorizado e concluído com sucesso.`,
+            message: `Desembolso via ${channelLabel} autorizado e registado no histórico com sucesso.`,
             data: { credit: populated, permissions }
         });
     } catch (error) {
@@ -1990,6 +2102,63 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
         res.status(500).json({
             success: false,
             message: 'Erro ao aprovar desembolso',
+            error: error.message
+        });
+    }
+});
+
+// @route   GET /api/credits/:id/disbursement-proof
+// @desc    Visualizar ou baixar comprovativo de desembolso autenticado
+// @access  Private
+router.get('/:id/disbursement-proof', protect, async (req, res) => {
+    try {
+        const credit = await Credit.findById(req.params.id);
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Crédito não encontrado.' });
+        }
+
+        const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+        const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+        const isSuperAdmin = req.user.role === 'super_admin';
+        const isOwnClient = req.user.role === 'client' && String(credit.client) === String(req.user._id);
+        const isSameInstitution = Boolean(creditInstId && currentInstId && creditInstId === currentInstId);
+
+        if (!isSuperAdmin && !isOwnClient && !isSameInstitution) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este comprovativo.' });
+        }
+
+        const fileUrl = credit.disbursementProof?.fileUrl;
+        if (!fileUrl || typeof fileUrl !== 'string') {
+            return res.status(404).json({ success: false, message: 'Este crédito não possui comprovativo de desembolso anexado.' });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), 'uploads', 'disbursements');
+        const cleaned = fileUrl.replace(/^\/+/, '');
+        const candidate = path.resolve(process.cwd(), cleaned);
+
+        if (!candidate.startsWith(uploadsRoot + path.sep) || !fs.existsSync(candidate)) {
+            return res.status(404).json({ success: false, message: 'Ficheiro do comprovativo não encontrado no servidor.' });
+        }
+
+        const ext = path.extname(candidate).toLowerCase();
+        const mimeByExt = {
+            '.pdf': 'application/pdf',
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp'
+        };
+        const contentType = credit.disbursementProof?.mimeType || mimeByExt[ext] || 'application/octet-stream';
+        const downloadName = path.basename(credit.disbursementProof?.fileName || path.basename(candidate)).replace(/["\r\n]/g, '_');
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `inline; filename="${downloadName}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.sendFile(candidate);
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Erro ao carregar comprovativo de desembolso.',
             error: error.message
         });
     }

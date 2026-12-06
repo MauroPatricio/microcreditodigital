@@ -137,6 +137,7 @@ function App() {
             <Route path="/clients/:id" element={<ProtectedRoute><ClientProfile /></ProtectedRoute>} />
             <Route path="/clients/:clientId/request-credit" element={<ProtectedRoute><CreditRequestPremium /></ProtectedRoute>} />
             <Route path="/loans" element={<ProtectedRoute><LoanList /></ProtectedRoute>} />
+            <Route path="/credits" element={<ProtectedRoute><LoanList /></ProtectedRoute>} />
             <Route path="/credits/:id" element={<ProtectedRoute><LoanDetail /></ProtectedRoute>} />
             <Route path="/payments" element={<ProtectedRoute><PaymentList /></ProtectedRoute>} />
             <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />

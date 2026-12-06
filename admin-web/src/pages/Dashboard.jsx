@@ -6,7 +6,7 @@ import {
     FiUsers, FiTrendingUp, FiAlertCircle,
     FiCheckCircle, FiDollarSign, FiCreditCard, FiBarChart2, FiArrowRight
 } from 'react-icons/fi';
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
+import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 
 const fmt = (v) => `${new Intl.NumberFormat('pt-MZ').format(v || 0)} MT`;
 const fmtNum = (v) => new Intl.NumberFormat('pt-MZ').format(v || 0);
@@ -299,6 +299,80 @@ const Dashboard = () => {
                         </ResponsiveContainer>
                     </div>
                 </div>
+            </div>
+
+            {/* KPI: Canais de Transferência nos Desembolsos */}
+            <div className="card" style={{ marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                    <div>
+                        <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <FiCreditCard style={{ color: 'var(--blue-highlight)' }} /> KPI: Canais de Transferência nos Desembolsos
+                        </h3>
+                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+                            Preferência dos clientes por canal (VISA, e-Mola, M-Pesa, mKesh e outros)
+                        </p>
+                    </div>
+                    {stats.topDisbursementChannel && (
+                        <div style={{
+                            padding: '0.45rem 0.85rem',
+                            borderRadius: '999px',
+                            background: 'rgba(16, 185, 129, 0.12)',
+                            border: '1px solid rgba(16, 185, 129, 0.3)',
+                            color: '#10b981',
+                            fontSize: '0.8rem',
+                            fontWeight: 700
+                        }}>
+                            Mais utilizado: {stats.topDisbursementChannel.label} ({stats.topDisbursementChannel.percentage}% • {fmtNum(stats.topDisbursementChannel.count)}x)
+                        </div>
+                    )}
+                </div>
+
+                {Array.isArray(stats.disbursementChannels) && stats.disbursementChannels.length > 0 ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1.3fr) minmax(240px, 1fr)', gap: '1.5rem', alignItems: 'center' }}>
+                        <div style={{ height: 240, minHeight: 240, width: '100%', minWidth: 0 }}>
+                            <ResponsiveContainer width="100%" height={240} minWidth={1} minHeight={200}>
+                                <BarChart data={stats.disbursementChannels} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-light)" vertical={false} />
+                                    <XAxis dataKey="label" stroke="var(--text-muted)" fontSize={12} tickLine={false} axisLine={false} />
+                                    <YAxis allowDecimals={false} stroke="var(--text-muted)" fontSize={12} tickLine={false} axisLine={false} />
+                                    <Tooltip
+                                        contentStyle={{ background: 'var(--bg-card)', border: '1px solid var(--border-light)', borderRadius: '8px' }}
+                                        formatter={(value, name) => name === 'count' ? [`${value} desembolso(s)`, 'Quantidade'] : [fmt(value), 'Volume']}
+                                    />
+                                    <Bar dataKey="count" name="Quantidade" radius={[6, 6, 0, 0]} fill="#0284c7" />
+                                </BarChart>
+                            </ResponsiveContainer>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+                            {stats.disbursementChannels.map((ch) => (
+                                <div key={ch.method} style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    padding: '0.65rem 0.9rem',
+                                    borderRadius: '10px',
+                                    background: 'var(--bg-card-hover)',
+                                    border: '1px solid var(--border-light)'
+                                }}>
+                                    <div>
+                                        <p style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-main)', margin: 0 }}>{ch.label}</p>
+                                        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0.15rem 0 0 0' }}>
+                                            {fmtNum(ch.count)} pedido(s) • {ch.percentage}%
+                                        </p>
+                                    </div>
+                                    <div style={{ textAlign: 'right' }}>
+                                        <p style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--accent)', margin: 0 }}>{fmt(ch.totalAmount)}</p>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                ) : (
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', textAlign: 'center', padding: '1rem 0' }}>
+                        Ainda não existem desembolsos registados para apurar os canais de transferência.
+                    </p>
+                )}
             </div>
 
             {/* Painel Administrativo de Gestão (Visível para cargos administrativos) */}

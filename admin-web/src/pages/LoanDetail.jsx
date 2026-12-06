@@ -10,7 +10,7 @@ import {
     FiPrinter, FiUploadCloud, FiImage, FiLock, FiX,
     FiCheck, FiPhone, FiMapPin, FiCreditCard, FiTrendingUp,
     FiBriefcase, FiLayers, FiRefreshCw, FiPercent,
-    FiEdit3, FiPaperclip, FiExternalLink
+    FiEdit3, FiPaperclip, FiExternalLink, FiEye, FiDownload
 } from 'react-icons/fi';
 import ContractViewer from '../components/ContractViewer.jsx';
 import ConfidenceIndicator from '../components/ConfidenceIndicator.jsx';
@@ -136,6 +136,19 @@ const TIMELINE_ACTION_LABELS = {
     liquidated: 'Liquidação Antecipada Efetuada'
 };
 
+const DISBURSEMENT_CHANNELS = [
+    { value: 'mpesa', label: 'M-Pesa', badge: 'Carteira Móvel', color: '#e11d48' },
+    { value: 'emola', label: 'e-Mola', badge: 'Carteira Móvel', color: '#ea580c' },
+    { value: 'mkesh', label: 'mKesh', badge: 'Carteira Móvel', color: '#16a34a' },
+    { value: 'visa', label: 'VISA', badge: 'Cartão / Banco', color: '#1d4ed8' },
+    { value: 'bank_transfer', label: 'Transferência Bancária', badge: 'NIB / Conta', color: '#0284c7' },
+    { value: 'cash', label: 'Dinheiro', badge: 'Numerário', color: '#475569' }
+];
+
+const DISBURSEMENT_CHANNEL_MAP = Object.fromEntries(
+    DISBURSEMENT_CHANNELS.map((c) => [c.value, c.label])
+);
+
 const LoanDetail = () => {
     const { user, hasPermission } = useAuth();
     const { id } = useParams();
@@ -157,7 +170,15 @@ const LoanDetail = () => {
     const [rejectModalOpen, setRejectModalOpen] = useState(false);
     const [rejectionReason, setRejectionReason] = useState('');
     const [disburseModalOpen, setDisburseModalOpen] = useState(false);
+    const [authorizeDisburseModalOpen, setAuthorizeDisburseModalOpen] = useState(false);
     const [disbursementMethod, setDisbursementMethod] = useState('mpesa');
+    const [disbursementReference, setDisbursementReference] = useState('');
+    const [disbursementNotes, setDisbursementNotes] = useState('');
+    const [disbursementProofFile, setDisbursementProofFile] = useState(null);
+    const [proofViewerOpen, setProofViewerOpen] = useState(false);
+    const [proofBlobUrl, setProofBlobUrl] = useState(null);
+    const [proofMimeType, setProofMimeType] = useState('');
+    const [proofLoading, setProofLoading] = useState(false);
     const [paymentModal, setPaymentModal] = useState({ isOpen: false, installment: null, amount: 0, method: 'mpesa', transactionRef: '', processing: false });
     const [previewPhotoUrl, setPreviewPhotoUrl] = useState(null);
     const [actionLoading, setActionLoading] = useState(false);
@@ -626,18 +647,78 @@ const LoanDetail = () => {
         }
     };
 
+    const openDisburseModal = () => {
+        fetchCashBalance();
+        setDisbursementMethod(loan?.disbursementMethod || 'mpesa');
+        setDisbursementReference(loan?.disbursementProof?.reference || '');
+        setDisbursementNotes(loan?.disbursementProof?.notes || '');
+        setDisbursementProofFile(null);
+        setDisburseModalOpen(true);
+    };
+
+    const openAuthorizeDisburseModal = () => {
+        fetchCashBalance();
+        setDisbursementMethod(loan?.disbursementMethod || 'mpesa');
+        setDisbursementReference(loan?.disbursementProof?.reference || '');
+        setDisbursementNotes(loan?.disbursementProof?.notes || '');
+        setDisbursementProofFile(null);
+        setAuthorizeDisburseModalOpen(true);
+    };
+
+    const handleOpenDisbursementProof = async () => {
+        setProofViewerOpen(true);
+        setProofLoading(true);
+        if (proofBlobUrl) {
+            URL.revokeObjectURL(proofBlobUrl);
+            setProofBlobUrl(null);
+        }
+        try {
+            const res = await api.get(`/credits/${id}/disbursement-proof`, { responseType: 'blob' });
+            const mime = res.headers?.['content-type'] || res.data?.type || loan?.disbursementProof?.mimeType || 'application/octet-stream';
+            const url = URL.createObjectURL(res.data);
+            setProofMimeType(mime);
+            setProofBlobUrl(url);
+        } catch (error) {
+            setProofViewerOpen(false);
+            setFeedbackModal({
+                isOpen: true,
+                title: 'Erro ao Carregar Comprovativo',
+                message: error.response?.data?.message || 'Não foi possível abrir o comprovativo de desembolso.',
+                type: 'error'
+            });
+        } finally {
+            setProofLoading(false);
+        }
+    };
+
+    const handleCloseDisbursementProof = () => {
+        if (proofBlobUrl) {
+            URL.revokeObjectURL(proofBlobUrl);
+        }
+        setProofBlobUrl(null);
+        setProofMimeType('');
+        setProofViewerOpen(false);
+    };
+
     const handleConfirmDisburse = async () => {
         setActionLoading(true);
         try {
-            const res = await api.put(`/credits/${id}/disburse`, { disbursementMethod });
+            const formData = new FormData();
+            formData.append('disbursementMethod', disbursementMethod || 'mpesa');
+            if (disbursementReference.trim()) formData.append('disbursementReference', disbursementReference.trim());
+            if (disbursementNotes.trim()) formData.append('disbursementNotes', disbursementNotes.trim());
+            if (disbursementProofFile) formData.append('proof', disbursementProofFile);
+
+            const res = await api.put(`/credits/${id}/disburse`, formData);
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
                 if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
                 setDisburseModalOpen(false);
+                setDisbursementProofFile(null);
                 setFeedbackModal({
                     isOpen: true,
-                    title: 'Pedido de Desembolso Efetuado',
-                    message: res.data.message || 'O pedido de desembolso aguarda a autorização do responsável (Checker).',
+                    title: 'Pedido de Desembolso Registado',
+                    message: res.data.message || 'O pedido de desembolso aguarda autorização para conclusão.',
                     type: 'success'
                 });
             }
@@ -656,14 +737,22 @@ const LoanDetail = () => {
     const handleApproveDisbursement = async () => {
         setActionLoading(true);
         try {
-            const res = await api.put(`/credits/${id}/approve-disbursement`);
+            const formData = new FormData();
+            formData.append('disbursementMethod', disbursementMethod || loan?.disbursementMethod || 'mpesa');
+            if (disbursementReference.trim()) formData.append('disbursementReference', disbursementReference.trim());
+            if (disbursementNotes.trim()) formData.append('disbursementNotes', disbursementNotes.trim());
+            if (disbursementProofFile) formData.append('proof', disbursementProofFile);
+
+            const res = await api.put(`/credits/${id}/approve-disbursement`, formData);
             if (res.data?.success) {
                 setLoan(res.data.data.credit);
                 if (res.data.data?.permissions) setLoanPermissions(res.data.data.permissions);
+                setAuthorizeDisburseModalOpen(false);
+                setDisbursementProofFile(null);
                 setFeedbackModal({
                     isOpen: true,
                     title: 'Desembolso Autorizado!',
-                    message: res.data.message || 'O desembolso foi concluído com sucesso e os fundos foram libertados.',
+                    message: res.data.message || 'O desembolso foi concluído com sucesso e o comprovativo ficou registado no histórico.',
                     type: 'success'
                 });
             }
@@ -943,12 +1032,9 @@ const LoanDetail = () => {
                             )}
 
                             {/* Desembolso */}
-                            {hasPermission('creditos.disburse') && (loan.status === 'approved' || loan.status === 'awaiting_disbursement') && (
+                            {hasPermission('creditos.disburse') && loan.status === 'approved' && loan.currentStage !== 'awaiting_disbursement' && (
                                 <button
-                                    onClick={() => {
-                                        fetchCashBalance();
-                                        setDisburseModalOpen(true);
-                                    }}
+                                    onClick={openDisburseModal}
                                     className="ld-btn-action ld-btn-disburse"
                                 >
                                     <FiDollarSign size={16} /> Efectuar Desembolso
@@ -962,7 +1048,7 @@ const LoanDetail = () => {
                                         <FiClock size={16} /> Aguardando Autorização de Colega
                                     </button>
                                 ) : (
-                                    <button onClick={handleApproveDisbursement} className="ld-btn-action ld-btn-approve">
+                                    <button onClick={openAuthorizeDisburseModal} className="ld-btn-action ld-btn-approve">
                                         <FiCheckCircle size={16} /> Autorizar Desembolso (Checker)
                                     </button>
                                 )
@@ -1030,6 +1116,50 @@ const LoanDetail = () => {
                                 className="ld-btn-action ld-btn-correction-primary"
                             >
                                 <FiEdit3 size={16} /> Registar Correcção Agora
+                            </button>
+                        )}
+                    </div>
+                )}
+
+                {/* Banner de Registo de Desembolso & Comprovativo */}
+                {(loan.disbursementProof?.fileUrl || loan.disbursementProof?.reference || loan.disbursedAt) && (
+                    <div className="ld-disbursement-proof-banner">
+                        <div className="ld-correction-banner-main">
+                            <div className="ld-disbursement-proof-icon">
+                                <FiCheckCircle size={22} />
+                            </div>
+                            <div className="ld-correction-banner-content">
+                                <div className="ld-correction-banner-title-row">
+                                    <strong>
+                                        Desembolso via {DISBURSEMENT_CHANNEL_MAP[loan.disbursementMethod] || (loan.disbursementMethod || 'Transferência').toUpperCase()}
+                                    </strong>
+                                    {loan.disbursementProof?.reference && (
+                                        <span className="ld-disbursement-ref-pill">
+                                            Ref: {loan.disbursementProof.reference}
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="ld-correction-banner-meta" style={{ marginTop: '0.35rem' }}>
+                                    <span>Valor: <strong>{formatCurrency(loan.approvedAmount || loan.amount)}</strong></span>
+                                    {loan.disbursedAt && <span> • Concluído em {formatDateTime(loan.disbursedAt)}</span>}
+                                    {loan.disbursementProof?.uploadedBy?.name && (
+                                        <span> • Comprovativo por <strong>{loan.disbursementProof.uploadedBy.name}</strong></span>
+                                    )}
+                                </div>
+                                {loan.disbursementProof?.notes && (
+                                    <p className="ld-correction-banner-reason" style={{ marginTop: '0.3rem' }}>
+                                        {loan.disbursementProof.notes}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                        {loan.disbursementProof?.fileUrl && (
+                            <button
+                                type="button"
+                                onClick={handleOpenDisbursementProof}
+                                className="ld-btn-action ld-btn-approve"
+                            >
+                                <FiEye size={16} /> Ver Comprovativo
                             </button>
                         )}
                     </div>
@@ -1662,16 +1792,29 @@ const LoanDetail = () => {
                                                         </div>
                                                     )}
                                                     {evidenceFullUrl && (
-                                                        <a
-                                                            href={evidenceFullUrl}
-                                                            target="_blank"
-                                                            rel="noopener noreferrer"
-                                                            className="ld-timeline-evidence-link"
-                                                        >
-                                                            <FiPaperclip size={12} />
-                                                            <span>{step.evidenceName || 'Ver documento justificativo'}</span>
-                                                            <FiExternalLink size={11} />
-                                                        </a>
+                                                        step.evidenceUrl?.startsWith('/uploads/disbursements/') ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={handleOpenDisbursementProof}
+                                                                className="ld-timeline-evidence-link"
+                                                                style={{ cursor: 'pointer' }}
+                                                            >
+                                                                <FiPaperclip size={12} />
+                                                                <span>{step.evidenceName || 'Ver comprovativo de desembolso'}</span>
+                                                                <FiEye size={11} />
+                                                            </button>
+                                                        ) : (
+                                                            <a
+                                                                href={evidenceFullUrl}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="ld-timeline-evidence-link"
+                                                            >
+                                                                <FiPaperclip size={12} />
+                                                                <span>{step.evidenceName || 'Ver documento justificativo'}</span>
+                                                                <FiExternalLink size={11} />
+                                                            </a>
+                                                        )
                                                     )}
                                                     {step.financialConditionsChanged && step.clientConfirmed && (
                                                         <div className="ld-timeline-client-confirm">
@@ -2278,82 +2421,327 @@ const LoanDetail = () => {
                     </div>
                 )}
 
-                {/* Modal Desembolso */}
+                {/* Modal Desembolso (Maker - Passo a Passo) */}
                 {disburseModalOpen && (
                     <div className="ld-modal-overlay">
-                        <div className="ld-modal-box">
+                        <div className="ld-modal-box ld-modal-box-lg">
                             <div className="ld-modal-header">
                                 <h3 className="ld-modal-title">Efectuar Desembolso de Fundos</h3>
                                 <button onClick={() => setDisburseModalOpen(false)} className="ld-modal-close"><FiX size={20} /></button>
                             </div>
-                            <p className="ld-modal-text">
-                                Valor a desembolsar para o cliente: <strong>{formatCurrency(loan.approvedAmount || loan.amount)}</strong>.
-                            </p>
 
-                            {/* Saldo Disponível em Caixa */}
-                            <div className={`ld-cash-balance-box ${cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount) ? 'insufficient' : 'sufficient'}`} style={{ marginBottom: '1.25rem' }}>
-                                <div className="ld-cash-balance-header">
-                                    <div className="ld-cash-balance-icon">
-                                        <FiDollarSign size={18} />
+                            {/* Passo 1 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">1</span>
+                                    <div>
+                                        <strong>Enviar Valor Solicitado ao Cliente</strong>
+                                        <p>Transfira manualmente o montante aprovado para a conta/carteira do cliente.</p>
                                     </div>
-                                    <div className="ld-cash-balance-info">
-                                        <span className="ld-cash-balance-label">Saldo Disponível em Caixa</span>
-                                        <div className="ld-cash-balance-amount">
-                                            {loadingCashBalance ? (
-                                                <span className="ld-cash-loading">A consultar caixa...</span>
-                                            ) : (
-                                                formatCurrency(cashBalance !== null ? cashBalance : 0)
-                                            )}
-                                        </div>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={fetchCashBalance}
-                                        className="ld-cash-refresh-btn"
-                                        title="Atualizar saldo do caixa"
-                                    >
-                                        <FiRefreshCw size={13} className={loadingCashBalance ? 'spin' : ''} />
-                                    </button>
                                 </div>
-                                {!loadingCashBalance && cashBalance !== null && (
-                                    <div className="ld-cash-balance-status">
-                                        {cashBalance >= (loan.approvedAmount || loan.amount) ? (
-                                            <span className="ld-cash-tag-ok">
-                                                <FiCheckCircle size={13} /> Fundos suficientes para desembolso imediato
-                                            </span>
-                                        ) : (
-                                            <span className="ld-cash-tag-warn">
-                                                <FiAlertTriangle size={13} /> Saldo em caixa insuficiente para o desembolso
-                                            </span>
-                                        )}
+                                <div className="ld-approve-summary-box" style={{ marginBottom: '0.75rem' }}>
+                                    <p><strong>Beneficiário:</strong> {loan.client?.name} ({loan.client?.phone || 'Sem contacto'})</p>
+                                    <p><strong>Valor a Transferir:</strong> {formatCurrency(loan.approvedAmount || loan.amount)}</p>
+                                </div>
+                                <div className={`ld-cash-balance-box ${cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount) ? 'insufficient' : 'sufficient'}`}>
+                                    <div className="ld-cash-balance-header">
+                                        <div className="ld-cash-balance-icon"><FiDollarSign size={18} /></div>
+                                        <div className="ld-cash-balance-info">
+                                            <span className="ld-cash-balance-label">Saldo Disponível em Caixa</span>
+                                            <div className="ld-cash-balance-amount">
+                                                {loadingCashBalance ? (
+                                                    <span className="ld-cash-loading">A consultar caixa...</span>
+                                                ) : (
+                                                    formatCurrency(cashBalance !== null ? cashBalance : 0)
+                                                )}
+                                            </div>
+                                        </div>
+                                        <button type="button" onClick={fetchCashBalance} className="ld-cash-refresh-btn" title="Atualizar saldo do caixa">
+                                            <FiRefreshCw size={13} className={loadingCashBalance ? 'spin' : ''} />
+                                        </button>
                                     </div>
-                                )}
+                                </div>
                             </div>
-                            <div className="ld-form-group">
-                                <label className="ld-form-label">Canal / Método de Desembolso</label>
-                                <select
-                                    value={disbursementMethod}
-                                    onChange={(e) => setDisbursementMethod(e.target.value)}
-                                    className="ld-form-select"
-                                >
-                                    <option value="mpesa">M-Pesa</option>
-                                    <option value="emola">e-Mola</option>
-                                    <option value="bank_transfer">Transferência Bancária</option>
-                                    <option value="cash">Dinheiro (Numerário)</option>
-                                </select>
+
+                            {/* Passo 2 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">2</span>
+                                    <div>
+                                        <strong>Tipo de Transferência (Reflecte nas Estatísticas KPI)</strong>
+                                        <p>Seleccione o canal utilizado pelo cliente para esta transferência.</p>
+                                    </div>
+                                </div>
+                                <div className="ld-channel-grid">
+                                    {DISBURSEMENT_CHANNELS.map((ch) => (
+                                        <button
+                                            key={ch.value}
+                                            type="button"
+                                            onClick={() => setDisbursementMethod(ch.value)}
+                                            className={`ld-channel-card ${disbursementMethod === ch.value ? 'active' : ''}`}
+                                        >
+                                            <span className="ld-channel-dot" style={{ background: ch.color }}></span>
+                                            <div>
+                                                <strong>{ch.label}</strong>
+                                                <span>{ch.badge}</span>
+                                            </div>
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                    <label className="ld-form-label">Referência da Transferência (Opcional)</label>
+                                    <input
+                                        type="text"
+                                        value={disbursementReference}
+                                        onChange={(e) => setDisbursementReference(e.target.value)}
+                                        placeholder="Ex.: MP261206.1426.A001 ou NIB/VISA Ref"
+                                        className="ld-form-input"
+                                    />
+                                </div>
                             </div>
+
+                            {/* Passo 3 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">3</span>
+                                    <div>
+                                        <strong>Upload do Comprovativo para Histórico</strong>
+                                        <p>Anexe o recibo ou talão da transferência (PDF, JPG, PNG ou WEBP).</p>
+                                    </div>
+                                </div>
+                                <label className="ld-proof-upload-box">
+                                    <FiUploadCloud size={20} color="#0284c7" />
+                                    <span>
+                                        {disbursementProofFile
+                                            ? `Selecionado: ${disbursementProofFile.name}`
+                                            : 'Clique para carregar o comprovativo (opcional nesta fase)'}
+                                    </span>
+                                    <input
+                                        type="file"
+                                        accept=".pdf,.jpg,.jpeg,.png,.webp"
+                                        style={{ display: 'none' }}
+                                        onChange={(e) => setDisbursementProofFile(e.target.files?.[0] || null)}
+                                    />
+                                </label>
+                                <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                    <label className="ld-form-label">Observações do Desembolso (Opcional)</label>
+                                    <textarea
+                                        rows="2"
+                                        value={disbursementNotes}
+                                        onChange={(e) => setDisbursementNotes(e.target.value)}
+                                        placeholder="Notas adicionais sobre a transferência..."
+                                        className="ld-form-textarea"
+                                    />
+                                </div>
+                            </div>
+
                             <div className="ld-modal-actions">
                                 <button onClick={() => setDisburseModalOpen(false)} className="ld-btn-cancel">
                                     Cancelar
                                 </button>
                                 <button
                                     onClick={handleConfirmDisburse}
-                                    disabled={actionLoading}
+                                    disabled={actionLoading || (cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount))}
                                     className="ld-btn-confirm-purple"
                                 >
                                     {actionLoading ? 'A submeter...' : 'Confirmar Pedido de Desembolso'}
                                 </button>
                             </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Modal Autorizar e Concluir Desembolso (Checker - Passo a Passo) */}
+                {authorizeDisburseModalOpen && (
+                    <div className="ld-modal-overlay">
+                        <div className="ld-modal-box ld-modal-box-lg">
+                            <div className="ld-modal-header">
+                                <h3 className="ld-modal-title" style={{ color: '#047857' }}>Autorizar e Concluir Desembolso</h3>
+                                <button onClick={() => setAuthorizeDisburseModalOpen(false)} className="ld-modal-close"><FiX size={20} /></button>
+                            </div>
+
+                            {/* Passo 1 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">1</span>
+                                    <div>
+                                        <strong>Confirmar Valor Enviado ao Cliente</strong>
+                                        <p>Valide que a transferência do valor aprovado foi efectuada ao beneficiário.</p>
+                                    </div>
+                                </div>
+                                <div className="ld-approve-summary-box" style={{ marginBottom: '0.75rem' }}>
+                                    <p><strong>Beneficiário:</strong> {loan.client?.name} ({loan.client?.phone || 'Sem contacto'})</p>
+                                    <p><strong>Valor Enviado:</strong> {formatCurrency(loan.approvedAmount || loan.amount)}</p>
+                                </div>
+                                <div className={`ld-cash-balance-box ${cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount) ? 'insufficient' : 'sufficient'}`}>
+                                    <div className="ld-cash-balance-header">
+                                        <div className="ld-cash-balance-icon"><FiDollarSign size={18} /></div>
+                                        <div className="ld-cash-balance-info">
+                                            <span className="ld-cash-balance-label">Saldo Disponível em Caixa</span>
+                                            <div className="ld-cash-balance-amount">
+                                                {loadingCashBalance ? (
+                                                    <span className="ld-cash-loading">A consultar caixa...</span>
+                                                ) : (
+                                                    formatCurrency(cashBalance !== null ? cashBalance : 0)
+                                                )}
+                                            </div>
+                                        </div>
+                                        <button type="button" onClick={fetchCashBalance} className="ld-cash-refresh-btn" title="Atualizar saldo do caixa">
+                                            <FiRefreshCw size={13} className={loadingCashBalance ? 'spin' : ''} />
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Passo 2 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">2</span>
+                                    <div>
+                                        <strong>Tipo de Transferência (Estatísticas KPI)</strong>
+                                        <p>Confirme ou ajuste o canal utilizado (VISA, e-Mola, M-Pesa, mKesh, etc.).</p>
+                                    </div>
+                                </div>
+                                <div className="ld-channel-grid">
+                                    {DISBURSEMENT_CHANNELS.map((ch) => (
+                                        <button
+                                            key={ch.value}
+                                            type="button"
+                                            onClick={() => setDisbursementMethod(ch.value)}
+                                            className={`ld-channel-card ${disbursementMethod === ch.value ? 'active' : ''}`}
+                                        >
+                                            <span className="ld-channel-dot" style={{ background: ch.color }}></span>
+                                            <div>
+                                                <strong>{ch.label}</strong>
+                                                <span>{ch.badge}</span>
+                                            </div>
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                    <label className="ld-form-label">Referência da Transação (Opcional)</label>
+                                    <input
+                                        type="text"
+                                        value={disbursementReference}
+                                        onChange={(e) => setDisbursementReference(e.target.value)}
+                                        placeholder="Ex.: Código da transação ou comprovativo bancário"
+                                        className="ld-form-input"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Passo 3 */}
+                            <div className="ld-disburse-step">
+                                <div className="ld-disburse-step-header">
+                                    <span className="ld-step-num">3</span>
+                                    <div>
+                                        <strong>Comprovativo da Transferência <span style={{ color: '#ef4444' }}>*</span></strong>
+                                        <p>O ficheiro ficará arquivado permanentemente no Histórico do Processo.</p>
+                                    </div>
+                                </div>
+                                {loan.disbursementProof?.fileUrl && !disbursementProofFile && (
+                                    <div className="ld-existing-proof-pill">
+                                        <span>Anexado anteriormente: <strong>{loan.disbursementProof.fileName || 'Comprovativo'}</strong></span>
+                                        <button type="button" onClick={handleOpenDisbursementProof} className="ld-inline-preview-btn">
+                                            <FiEye size={13} /> Ver
+                                        </button>
+                                    </div>
+                                )}
+                                <label className="ld-proof-upload-box">
+                                    <FiUploadCloud size={20} color="#047857" />
+                                    <span>
+                                        {disbursementProofFile
+                                            ? `Novo ficheiro: ${disbursementProofFile.name}`
+                                            : (loan.disbursementProof?.fileUrl
+                                                ? 'Substituir comprovativo (opcional)'
+                                                : 'Clique para fazer upload do comprovativo (PDF ou Imagem) *')}
+                                    </span>
+                                    <input
+                                        type="file"
+                                        accept=".pdf,.jpg,.jpeg,.png,.webp"
+                                        style={{ display: 'none' }}
+                                        onChange={(e) => setDisbursementProofFile(e.target.files?.[0] || null)}
+                                    />
+                                </label>
+                                <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                    <label className="ld-form-label">Observações (Opcional)</label>
+                                    <textarea
+                                        rows="2"
+                                        value={disbursementNotes}
+                                        onChange={(e) => setDisbursementNotes(e.target.value)}
+                                        placeholder="Ex.: Transferido e confirmado pelo cliente."
+                                        className="ld-form-textarea"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="ld-modal-actions">
+                                <button onClick={() => setAuthorizeDisburseModalOpen(false)} className="ld-btn-cancel">
+                                    Cancelar
+                                </button>
+                                <button
+                                    onClick={handleApproveDisbursement}
+                                    disabled={
+                                        actionLoading ||
+                                        (cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount)) ||
+                                        (!disbursementProofFile && !loan.disbursementProof?.fileUrl)
+                                    }
+                                    className="ld-btn-confirm-green"
+                                    title={(!disbursementProofFile && !loan.disbursementProof?.fileUrl) ? 'Faça o upload do comprovativo no Passo 3 antes de concluir' : 'Autorizar e Registar Desembolso'}
+                                >
+                                    {actionLoading ? 'A concluir...' : 'Autorizar e Registar Desembolso'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Modal Visualizador Autenticado de Comprovativo de Desembolso */}
+                {proofViewerOpen && (
+                    <div className="ld-modal-overlay">
+                        <div className="ld-modal-box ld-modal-box-lg">
+                            <div className="ld-modal-header">
+                                <h3 className="ld-modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                    <FiFileText size={18} color="#0284c7" /> Comprovativo de Desembolso
+                                </h3>
+                                <button onClick={handleCloseDisbursementProof} className="ld-modal-close"><FiX size={20} /></button>
+                            </div>
+                            {proofLoading ? (
+                                <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>
+                                    <FiRefreshCw className="ld-spin" size={24} /> A carregar comprovativo...
+                                </div>
+                            ) : proofBlobUrl ? (
+                                <div>
+                                    {proofMimeType.includes('pdf') ? (
+                                        <iframe
+                                            src={proofBlobUrl}
+                                            title="Comprovativo de Desembolso"
+                                            style={{ width: '100%', height: '62vh', border: '1px solid #e2e8f0', borderRadius: '10px' }}
+                                        />
+                                    ) : (
+                                        <div style={{ textAlign: 'center', background: '#f8fafc', padding: '1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                                            <img
+                                                src={proofBlobUrl}
+                                                alt="Comprovativo de Desembolso"
+                                                style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain', borderRadius: '8px' }}
+                                            />
+                                        </div>
+                                    )}
+                                    <div className="ld-modal-actions" style={{ marginTop: '1rem' }}>
+                                        <a
+                                            href={proofBlobUrl}
+                                            download={loan.disbursementProof?.fileName || `comprovativo-${protocolCode}`}
+                                            className="ld-btn-action ld-btn-disburse"
+                                            style={{ textDecoration: 'none' }}
+                                        >
+                                            <FiDownload size={16} /> Baixar Ficheiro
+                                        </a>
+                                        <button onClick={handleCloseDisbursementProof} className="ld-btn-cancel">
+                                            Fechar
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : null}
                         </div>
                     </div>
                 )}
@@ -2454,11 +2842,14 @@ const LoanDetail = () => {
             {/* Estilos Scoped Fintech Mozambican Microcredit */}
             <style>{`
                 .ld-page {
+                    width: 100%;
                     max-width: 1200px;
                     margin: 0 auto;
                     padding: 1.5rem 1rem 4rem 1rem;
                     color: #0f172a;
                     font-family: inherit;
+                    box-sizing: border-box;
+                    overflow-x: hidden;
                 }
 
                 .ld-loading-container, .ld-not-found-card {
@@ -2632,6 +3023,8 @@ const LoanDetail = () => {
                 }
                 .ld-top-client-card, .ld-top-conditions-card {
                     margin-bottom: 0;
+                    min-width: 0;
+                    max-width: 100%;
                 }
                 .ld-conditions-grid {
                     display: grid;
@@ -2642,7 +3035,7 @@ const LoanDetail = () => {
                 /* Resumo financeiro - 4 cards */
                 .ld-summary-cards-grid {
                     display: grid;
-                    grid-template-columns: repeat(4, 1fr);
+                    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
                     gap: 1.25rem;
                     margin-bottom: 2rem;
                 }
@@ -2654,6 +3047,8 @@ const LoanDetail = () => {
                     box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.04);
                     display: flex;
                     flex-direction: column;
+                    min-width: 0;
+                    max-width: 100%;
                 }
                 .ld-summary-card-header {
                     display: flex;
@@ -2677,11 +3072,12 @@ const LoanDetail = () => {
                     justify-content: center;
                 }
                 .ld-summary-amount {
-                    font-size: 1.55rem;
+                    font-size: clamp(1.2rem, 2vw, 1.55rem);
                     font-weight: 800;
                     color: #0f172a;
                     letter-spacing: -0.02em;
                     line-height: 1.2;
+                    word-break: break-word;
                 }
                 .ld-summary-subtext {
                     font-size: 0.78rem;
@@ -2706,13 +3102,15 @@ const LoanDetail = () => {
                 /* Layout Principal em 2 Colunas */
                 .ld-main-layout-grid {
                     display: grid;
-                    grid-template-columns: 1.8fr 1.2fr;
+                    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.2fr);
                     gap: 1.75rem;
                 }
                 .ld-col-left, .ld-col-right {
                     display: flex;
                     flex-direction: column;
                     gap: 1.75rem;
+                    min-width: 0;
+                    max-width: 100%;
                 }
 
                 /* Cards gerais */
@@ -2722,6 +3120,8 @@ const LoanDetail = () => {
                     border-radius: 18px;
                     padding: 1.5rem;
                     box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.04);
+                    min-width: 0;
+                    max-width: 100%;
                 }
                 .ld-card-header {
                     display: flex;
@@ -3620,6 +4020,168 @@ const LoanDetail = () => {
                     font-size: 0.8rem;
                     line-height: 1.4;
                 }
+                .ld-disbursement-proof-banner {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    flex-wrap: wrap;
+                    gap: 1rem;
+                    padding: 1.05rem 1.35rem;
+                    margin-bottom: 1.5rem;
+                    border-radius: 16px;
+                    background: #ecfdf5;
+                    border: 1.5px solid #6ee7b7;
+                    color: #065f46;
+                }
+                .ld-disbursement-proof-icon {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 12px;
+                    background: #d1fae5;
+                    color: #047857;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                }
+                .ld-disbursement-ref-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    padding: 0.2rem 0.6rem;
+                    border-radius: 999px;
+                    background: #d1fae5;
+                    border: 1px solid #34d399;
+                    color: #065f46;
+                    font-size: 0.75rem;
+                    font-weight: 700;
+                }
+                .ld-disburse-step {
+                    padding: 1rem;
+                    background: #f8fafc;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 14px;
+                    margin-bottom: 1rem;
+                }
+                .ld-disburse-step-header {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 0.75rem;
+                    margin-bottom: 0.85rem;
+                }
+                .ld-disburse-step-header strong {
+                    display: block;
+                    font-size: 0.92rem;
+                    color: #0f172a;
+                }
+                .ld-disburse-step-header p {
+                    margin: 0.15rem 0 0 0;
+                    font-size: 0.78rem;
+                    color: #64748b;
+                }
+                .ld-step-num {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 999px;
+                    background: #0284c7;
+                    color: #ffffff;
+                    font-size: 0.8rem;
+                    font-weight: 800;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex-shrink: 0;
+                    margin-top: 0.1rem;
+                }
+                .ld-channel-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, 1fr);
+                    gap: 0.6rem;
+                }
+                .ld-channel-card {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.55rem;
+                    padding: 0.65rem 0.75rem;
+                    border-radius: 10px;
+                    border: 1.5px solid #e2e8f0;
+                    background: #ffffff;
+                    color: #334155;
+                    text-align: left;
+                    cursor: pointer;
+                    transition: all 0.15s ease;
+                }
+                .ld-channel-card:hover {
+                    border-color: #94a3b8;
+                }
+                .ld-channel-card.active {
+                    border-color: #0284c7;
+                    background: #eff6ff;
+                    color: #0c4a6e;
+                    box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.15);
+                }
+                .ld-channel-card div {
+                    display: flex;
+                    flex-direction: column;
+                }
+                .ld-channel-card strong {
+                    font-size: 0.83rem;
+                    line-height: 1.2;
+                }
+                .ld-channel-card span {
+                    font-size: 0.7rem;
+                    color: #64748b;
+                }
+                .ld-channel-dot {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 999px;
+                    flex-shrink: 0;
+                }
+                .ld-proof-upload-box {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 0.6rem;
+                    padding: 0.9rem 1rem;
+                    border-radius: 12px;
+                    border: 1.5px dashed #93c5fd;
+                    background: #ffffff;
+                    color: #0369a1;
+                    font-size: 0.83rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    transition: all 0.15s ease;
+                }
+                .ld-proof-upload-box:hover {
+                    background: #f0f9ff;
+                    border-color: #0284c7;
+                }
+                .ld-existing-proof-pill {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    padding: 0.6rem 0.85rem;
+                    margin-bottom: 0.65rem;
+                    border-radius: 10px;
+                    background: #ecfdf5;
+                    border: 1px solid #a7f3d0;
+                    color: #065f46;
+                    font-size: 0.8rem;
+                }
+                .ld-inline-preview-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.3rem;
+                    padding: 0.3rem 0.65rem;
+                    border-radius: 8px;
+                    border: 1px solid #34d399;
+                    background: #ffffff;
+                    color: #047857;
+                    font-size: 0.76rem;
+                    font-weight: 700;
+                    cursor: pointer;
+                }
                 .ld-btn-confirm-amber {
                     padding: 0.65rem 1.25rem;
                     background: #ea580c;
@@ -3877,23 +4439,41 @@ const LoanDetail = () => {
                     font-weight: 700;
                 }
 
-                /* Responsividade (Tablet & Mobile - Secção 14) */
-                @media (max-width: 1024px) {
+                .ld-correction-banner-content {
+                    flex: 1;
+                    min-width: 0;
+                }
+
+                /* Responsividade (Tablet, Laptop & Mobile - Secção 14) */
+                @media (max-width: 1180px) {
                     .ld-top-cards-grid {
                         grid-template-columns: 1fr;
-                    }
-                    .ld-summary-cards-grid {
-                        grid-template-columns: repeat(2, 1fr);
                     }
                     .ld-main-layout-grid {
                         grid-template-columns: 1fr;
                     }
                 }
 
+                @media (max-width: 1024px) {
+                    .ld-summary-cards-grid {
+                        grid-template-columns: repeat(2, 1fr);
+                    }
+                }
+
                 @media (max-width: 640px) {
+                    .ld-page {
+                        padding: 1rem 0.65rem 3rem;
+                    }
+                    .ld-card {
+                        padding: 1.1rem;
+                    }
                     .ld-conditions-grid,
-                    .ld-correction-grid {
+                    .ld-correction-grid,
+                    .ld-recommend-choice-grid {
                         grid-template-columns: 1fr;
+                    }
+                    .ld-channel-grid {
+                        grid-template-columns: repeat(2, 1fr);
                     }
                     .ld-summary-cards-grid {
                         grid-template-columns: 1fr;
@@ -3906,11 +4486,47 @@ const LoanDetail = () => {
                         width: 100%;
                     }
                     .ld-btn-action {
-                        flex: 1;
+                        flex: 1 1 auto;
                         justify-content: center;
                     }
                     .ld-main-title {
-                        font-size: 1.5rem;
+                        font-size: 1.45rem;
+                    }
+                    .ld-correction-banner-main {
+                        min-width: 0;
+                    }
+                    .ld-modal-overlay {
+                        padding: 0.75rem;
+                    }
+                    .ld-modal-box,
+                    .ld-modal-box-lg {
+                        padding: 1.15rem;
+                        max-height: 92vh;
+                        overflow-y: auto;
+                    }
+                    .ld-modal-actions {
+                        flex-wrap: wrap;
+                    }
+                    .ld-modal-actions > button,
+                    .ld-modal-actions > a {
+                        flex: 1 1 auto;
+                        justify-content: center;
+                        text-align: center;
+                    }
+                    .ld-amortization-totals {
+                        width: 100%;
+                        justify-content: space-between;
+                        flex-wrap: wrap;
+                    }
+                }
+
+                @media (max-width: 420px) {
+                    .ld-channel-grid {
+                        grid-template-columns: 1fr;
+                    }
+                    .ld-btn-action {
+                        width: 100%;
+                        justify-content: center;
                     }
                 }
             `}</style>
