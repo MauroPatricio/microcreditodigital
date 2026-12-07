@@ -24,8 +24,16 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
     const now = new Date();
     const remainingDays = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / (1000 * 60 * 60 * 24))) : 0;
     const isExpired =
-        (subscription?.status === 'expired' || subscription?.status === 'pending' || subscription?.status === 'rejected' || (expiresAt && remainingDays <= 0)) &&
+        (['expired', 'cancelled', 'pending', 'rejected'].includes(subscription?.status) || (expiresAt && remainingDays <= 0)) &&
         user?.role !== 'super_admin';
+    const blockedLabel =
+        subscription?.status === 'cancelled'
+            ? 'Cancelada'
+            : subscription?.status === 'pending'
+                ? 'Pendente'
+                : subscription?.status === 'rejected'
+                    ? 'Rejeitada'
+                    : 'Expirada';
 
     React.useEffect(() => {
         if (!user) return;
@@ -220,7 +228,7 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                                         : (subscription?.packageName || subscription?.plan || 'Subscrição')}
                                 </div>
                                 <div style={{ fontSize: '12px', fontWeight: 700, color: daysColor }}>
-                                    {isExpired ? 'Expirada' : `${remainingDays} ${remainingDays === 1 ? 'dia restante' : 'dias restantes'}`}
+                                    {isExpired ? blockedLabel : `${remainingDays} ${remainingDays === 1 ? 'dia restante' : 'dias restantes'}`}
                                 </div>
                             </div>
                             <span style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 600, flexShrink: 0 }}>Gerir →</span>
