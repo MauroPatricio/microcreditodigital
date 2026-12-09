@@ -1,7 +1,12 @@
 import admin from 'firebase-admin';
 import { Expo } from 'expo-server-sdk';
 import mongoose from 'mongoose';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import webPushService from './webPushService.js';
+
+const BACKEND_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /**
  * Serviço unificado de notificações push via Expo Push API e Firebase Cloud Messaging (FCM v1)
@@ -26,17 +31,36 @@ class PushNotificationService {
 
     initializeFirebase() {
         try {
-            if (!process.env.FIREBASE_PROJECT_ID) {
+            let serviceAccount = null;
+
+            if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PRIVATE_KEY && process.env.FIREBASE_CLIENT_EMAIL) {
+                serviceAccount = {
+                    type: 'service_account',
+                    project_id: process.env.FIREBASE_PROJECT_ID,
+                    private_key: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+                    client_email: process.env.FIREBASE_CLIENT_EMAIL
+                };
+            } else {
+                const envFile = process.env.FIREBASE_SERVICE_ACCOUNT_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS;
+                let candidatePath = envFile ? path.resolve(BACKEND_ROOT, envFile) : null;
+
+                if (!candidatePath || !fs.existsSync(candidatePath)) {
+                    const files = fs.existsSync(BACKEND_ROOT) ? fs.readdirSync(BACKEND_ROOT) : [];
+                    const jsonMatch = files.find((f) => f.endsWith('.json') && f.includes('-firebase-adminsdk-'));
+                    if (jsonMatch) {
+                        candidatePath = path.join(BACKEND_ROOT, jsonMatch);
+                    }
+                }
+
+                if (candidatePath && fs.existsSync(candidatePath)) {
+                    serviceAccount = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
+                }
+            }
+
+            if (!serviceAccount?.project_id || !serviceAccount?.private_key || !serviceAccount?.client_email) {
                 console.warn('⚠️  Firebase não configurado. Apenas tokens Expo serão encaminhados via Expo Push Service.');
                 return;
             }
-
-            const serviceAccount = {
-                type: 'service_account',
-                project_id: process.env.FIREBASE_PROJECT_ID,
-                private_key: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-                client_email: process.env.FIREBASE_CLIENT_EMAIL
-            };
 
             if (!admin.apps.length) {
                 admin.initializeApp({
@@ -60,6 +84,8 @@ class PushNotificationService {
         const messages = validTokens.map((to) => ({
             to,
             sound: 'default',
+            priority: 'high',
+            channelId: notification.channelId || 'default',
             title: notification.title,
             body: notification.message,
             data: notification.metadata || {}
@@ -68,6 +94,11 @@ class PushNotificationService {
         const tickets = [];
         for (const chunk of chunks) {
             const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            for (const ticket of ticketChunk) {
+                if (ticket?.status === 'error') {
+                    console.warn('⚠️  Expo Push ticket error:', ticket.message, ticket.details || '');
+                }
+            }
             tickets.push(...ticketChunk);
         }
         return { success: true, tickets };

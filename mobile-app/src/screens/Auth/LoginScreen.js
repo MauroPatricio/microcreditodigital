@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+    Image,
     View,
     Text,
     StyleSheet,
@@ -14,6 +15,8 @@ import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../theme/ThemeContext';
 import { spacing, typography, borderRadius } from '../../theme/typography';
 import { PRIVACY_POLICY_URL, TERMS_URL, openLegalUrl } from '../../constants/legal';
+
+const BRAND_ICON = require('../../../assets/icon.png');
 
 export default function LoginScreen({ navigation }) {
     const { login } = useAuth();
@@ -58,8 +61,9 @@ export default function LoginScreen({ navigation }) {
 
                 <View style={styles.inner}>
                     <View style={styles.header}>
-                        <Text style={styles.logo}>💰</Text>
-                        <Text style={[styles.title, { color: colors.primary, fontWeight: 'bold' }]}>TaquiMola</Text>
+                        <View style={[styles.logoFrame, { borderColor: colors.border, shadowColor: colors.shadow }]}>
+                            <Image source={BRAND_ICON} style={styles.logoImage} resizeMode="contain" accessibilityLabel="TaquiMola" />
+                        </View>
                         <Text style={[styles.subtitle, { color: colors.text.secondary }]}>O crédito que acompanha os seus planos.</Text>
 
                         <View style={styles.featuresContainer}>
@@ -187,14 +191,24 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         marginBottom: spacing.md,
     },
-    logo: {
-        fontSize: 38,
-        marginBottom: 2,
+    logoFrame: {
+        width: 160,
+        height: 64,
+        borderRadius: 18,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        overflow: 'hidden',
+        marginBottom: 8,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.08,
+        shadowRadius: 10,
+        elevation: 2,
     },
-    title: {
-        fontFamily: typography.family.bold,
-        fontSize: 26,
-        marginBottom: 2,
+    logoImage: {
+        width: 146,
+        height: 146,
     },
     subtitle: {
         fontFamily: typography.family.regular,

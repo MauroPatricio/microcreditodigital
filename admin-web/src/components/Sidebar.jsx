@@ -75,7 +75,7 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 { name: 'Empréstimos', icon: <FiBriefcase size={17} />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans' },
                 { name: 'Modelos de Contratos', icon: <FiFileText size={17} />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
                 { name: 'Cobranças e Pagamentos', icon: <FiDollarSign size={17} />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
-                { name: 'Gestão de Risco', icon: <FiShield size={17} />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'] },
+                { name: 'Gestão de Risco', icon: <FiShield size={17} />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'], feature: 'risk_management' },
             ]
         },
         {

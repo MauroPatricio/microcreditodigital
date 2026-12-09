@@ -347,7 +347,17 @@ const Login = () => {
                         {/* Mobile App Reminder */}
                         <div className="mobile-app-subnote">
                             <FiSmartphone size={16} style={{ marginRight: 6, color: '#059669' }} />
-                            <span>É cliente individual? Use o aplicativo móvel <strong>TaquiMola</strong>.</span>
+                            <span>
+                                É cliente individual? Aceda ao aplicativo móvel{' '}
+                                <a
+                                    href="https://cliente.gestaomodernaonline.com/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{ color: '#2563eb', fontWeight: 700, textDecoration: 'underline' }}
+                                >
+                                    TaquiMola (iOS & Android)
+                                </a>.
+                            </span>
                         </div>
                     </div>
                 </div>

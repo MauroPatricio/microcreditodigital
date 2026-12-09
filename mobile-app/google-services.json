@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "1098780973693",
-    "project_id": "credismart-notifications",
-    "storage_bucket": "credismart-notifications.firebasestorage.app"
+    "project_number": "475945547402",
+    "project_id": "taquimola-notificacoes",
+    "storage_bucket": "taquimola-notificacoes.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1098780973693:android:d78396064961ae2efaaf14",
+        "mobilesdk_app_id": "1:475945547402:android:bd4c3b1ee19bc86f129f73",
         "android_client_info": {
           "package_name": "com.taquimola.app"
         }
@@ -15,26 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyDmNT958FpLzNwUHFLyY2IZkgRH-cmxuE0"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": []
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1098780973693:android:d78396064961ae2efaaf14",
-        "android_client_info": {
-          "package_name": "com.microcreditodigital.mobileapp"
-        }
-      },
-      "oauth_client": [],
-      "api_key": [
-        {
-          "current_key": "AIzaSyDmNT958FpLzNwUHFLyY2IZkgRH-cmxuE0"
+          "current_key": "AIzaSyA_SlQE58ZvsBVz95S05eAMfXsR--stPXY"
         }
       ],
       "services": {

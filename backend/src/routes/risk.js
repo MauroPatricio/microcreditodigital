@@ -3,6 +3,7 @@ import User from '../models/User.js';
 import Credit from '../models/Credit.js';
 import Institution from '../models/Institution.js';
 import { protect, authorize } from '../middleware/auth.js';
+import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import { 
     evaluateClientLimit, 
@@ -12,8 +13,12 @@ import {
 
 const router = express.Router();
 
-// Todas as rotas de risco são protegidas para operadores autorizados
-router.use(protect, authorize('owner', 'manager', 'admin', 'supervisor', 'super_admin', 'analyst', 'auditor'));
+// Todas as rotas de risco são protegidas para operadores autorizados (funcionalidade Premium)
+router.use(
+    protect,
+    requireFeature('risk_management'),
+    authorize('owner', 'manager', 'admin', 'supervisor', 'super_admin', 'analyst', 'auditor')
+);
 
 /**
  * @route   GET /api/risk/credit-limits
