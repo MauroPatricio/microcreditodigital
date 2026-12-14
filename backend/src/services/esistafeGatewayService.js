@@ -205,13 +205,13 @@ export function buildNuitFixationItemPayload(item = {}, config = {}) {
 
     return {
         bankReference,
-        startDate: formatMonthYear(item.startDate),
-        endDate: formatMonthYear(item.endDate),
+        deductionCode,
+        discountValue: formatDiscountValue(item.discountValue),
         employeeNuit,
         organicCode,
-        discountValue: formatDiscountValue(item.discountValue),
+        endDate: formatMonthYear(item.endDate),
         operatingType,
-        deductionCode
+        startDate: formatMonthYear(item.startDate)
     };
 }
 
@@ -304,79 +304,77 @@ export function parseApiGatewayRequestResponse(data, fallback = {}) {
 
 /**
  * Parses CEDSIF API Gateway /response matching Kuyakana PublicEmployeeServiceImpl.apiGatewayResponse():
- * Primary CEDSIF format:
- *   { success: { content: [ { businessCode, statusCode: "00", payload: [ { status: "100", reason: "" } ] } ] } }
- * Also supports legacy fallback formats where businessCodes is an array inside content.
+ * Expected CEDSIF format:
+ *   {
+ *     "success": {
+ *       "content": [
+ *         {
+ *           "businessCode": "94d1eff8-a1ee-4d8b-a2e6-880ee0fd2ee3",
+ *           "transactionCode": "001",
+ *           "statusCode": "00",
+ *           "payload": [
+ *             {
+ *               "reason": "",
+ *               "deductionCode": "527",
+ *               "bankReference": "KYK10379120CT021226001",
+ *               "endDate": "012027",
+ *               "employeeNuit": "100379120",
+ *               "discountValue": "200",
+ *               "organicCode": "27A001141",
+ *               "startDate": "012027",
+ *               "operatingType": "C",
+ *               "status": "100"
+ *             }
+ *           ]
+ *         }
+ *       ]
+ *     }
+ *   }
+ *
+ * Strictly follows Kuyakana rule: only when statusCode === "00" and payload[0] is present
+ * is fixationStatus populated from payload[0].status (where "100" = Desconto Fixado com Sucesso).
  */
 export function parseApiGatewayStatusResponse(data) {
-    const contentNode = data?.success?.content ?? data?.content ?? data;
+    const contentNode = data?.success?.content ?? data?.content;
 
-    // 1. Real CEDSIF / Kuyakana format: success.content is a JSONArray of content items
-    if (Array.isArray(contentNode)) {
-        return contentNode
-            .map((contentItem) => {
-                if (!contentItem || typeof contentItem !== 'object') return null;
-                const businessCode = String(contentItem.businessCode || contentItem.code || '').trim();
-                if (!businessCode) return null;
-
-                const statusCode = contentItem.statusCode != null ? String(contentItem.statusCode).trim() : '';
-
-                // Kuyakana rule: when statusCode === "00" and payload[0] exists, read payload[0].status & payload[0].reason
-                if (statusCode === '00' && Array.isArray(contentItem.payload) && contentItem.payload.length > 0) {
-                    const first = contentItem.payload[0] || {};
-                    const rawStatus = first.status != null ? String(first.status).trim() : '';
-                    const rawReason = first.reason != null ? String(first.reason).trim() : '';
-                    return {
-                        businessCode,
-                        statusCode,
-                        fixationStatus: rawStatus || null,
-                        reason: rawReason || null
-                    };
-                }
-
-                // If payload exists with another statusCode or flat fields
-                if (Array.isArray(contentItem.payload) && contentItem.payload.length > 0) {
-                    const first = contentItem.payload[0] || {};
-                    const rawStatus = first.status != null ? String(first.status).trim() : '';
-                    const rawReason = first.reason != null ? String(first.reason).trim() : '';
-                    return {
-                        businessCode,
-                        statusCode,
-                        fixationStatus: rawStatus || null,
-                        reason: rawReason || null
-                    };
-                }
-
-                const flatStatus = contentItem.fixationStatus != null
-                    ? String(contentItem.fixationStatus).trim()
-                    : (contentItem.status != null ? String(contentItem.status).trim() : null);
-
-                return {
-                    businessCode,
-                    statusCode,
-                    fixationStatus: flatStatus || null,
-                    reason: contentItem.reason || contentItem.message || null
-                };
-            })
-            .filter(Boolean);
+    if (!Array.isArray(contentNode)) {
+        return [];
     }
 
-    // 2. Fallback legacy format: { success: { content: { businessCodes: [...] } } }
-    const legacyItems =
-        contentNode?.businessCodes ||
-        data?.businessCodes ||
-        [];
+    return contentNode
+        .map((contentItem) => {
+            if (!contentItem || typeof contentItem !== 'object') return null;
+            const businessCode = String(contentItem.businessCode || '').trim();
+            if (!businessCode) return null;
 
-    return (Array.isArray(legacyItems) ? legacyItems : [])
-        .map((item) => ({
-            businessCode: String(item.businessCode || item.code || '').trim(),
-            fixationStatus: item.fixationStatus != null
-                ? String(item.fixationStatus).trim()
-                : (item.status != null ? String(item.status).trim() : (item.statusCode != null ? String(item.statusCode).trim() : null)),
-            statusCode: item.statusCode != null ? String(item.statusCode).trim() : '',
-            reason: item.reason || item.message || null
-        }))
-        .filter((r) => r.businessCode);
+            const statusCode = contentItem.statusCode != null ? String(contentItem.statusCode).trim() : '';
+            const transactionCode = contentItem.transactionCode != null ? String(contentItem.transactionCode).trim() : '';
+
+            // Kuyakana rule: only when statusCode === "00" and payload[0] exists has CEDSIF finished processing
+            if (statusCode === '00' && Array.isArray(contentItem.payload) && contentItem.payload.length > 0) {
+                const first = contentItem.payload[0] || {};
+                const rawStatus = first.status != null ? String(first.status).trim() : '';
+                const rawReason = first.reason != null ? String(first.reason).trim() : '';
+                return {
+                    businessCode,
+                    transactionCode,
+                    statusCode,
+                    fixationStatus: rawStatus || null,
+                    reason: rawReason || null,
+                    payloadItem: first
+                };
+            }
+
+            return {
+                businessCode,
+                transactionCode,
+                statusCode,
+                fixationStatus: null,
+                reason: null,
+                payloadItem: null
+            };
+        })
+        .filter(Boolean);
 }
 
 /**
@@ -453,19 +451,10 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEO
 }
 
 export async function authenticate(config = {}) {
-    const mode = config.mode === 'production' ? 'production' : 'sandbox';
-    if (mode === 'sandbox') {
-        return {
-            mode: 'sandbox',
-            accessToken: 'sandbox-esistafe-bearer-token',
-            headerValue: 'Bearer sandbox-esistafe-bearer-token'
-        };
-    }
-
-    const authUrl = validateGatewayUrl(config.authUrl || process.env.ESISTAFE_AUTH_URL, 'URL de Autenticação API Gateway');
+    const authUrl = validateGatewayUrl(config.authUrl || process.env.ESISTAFE_AUTH_URL, 'URL de Autenticação API Gateway (ESISTAFE_AUTH_URL)');
     const authKey = String(config.authKey || process.env.ESISTAFE_AUTH_KEY || '').trim();
     if (!authKey) {
-        throw new Error('Chave Basic Auth (authKey) do e-SISTAFE não configurada.');
+        throw new Error('Chave Basic Auth (authKey / ESISTAFE_AUTH_KEY) do e-SISTAFE não configurada.');
     }
 
     const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_TIMEOUT_MS;
@@ -496,36 +485,16 @@ export async function authenticate(config = {}) {
 }
 
 /**
- * Sends ApiGatewayRequestPayload to CEDSIF API Gateway /request (matching ApiGatewayServiceImpl.requestToApiGateway).
+ * Sends ApiGatewayRequestPayload to CEDSIF API Gateway /request (ESISTAFE_REQUEST_URL),
+ * matching ApiGatewayServiceImpl.requestToApiGateway. No mocks — always performs real HTTP call.
  */
 export async function submitFixationRequest(config = {}, { transactionCode, payload = [] } = {}) {
-    const mode = config.mode === 'production' ? 'production' : 'sandbox';
     const gatewayPayload = buildApiGatewayRequestPayload({ transactionCode, payload }, config);
 
-    if (mode === 'sandbox') {
-        const businessCode = `ESF${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
-        const raw = {
-            success: {
-                content: {
-                    transactionCode: gatewayPayload.transactionCode,
-                    businessCode,
-                    statusCode: '200',
-                    payload: gatewayPayload.payload
-                }
-            }
-        };
-        return {
-            mode: 'sandbox',
-            requestPayload: gatewayPayload,
-            businessCode,
-            statusCode: '200',
-            transactionCode: gatewayPayload.transactionCode,
-            payload: gatewayPayload.payload,
-            raw
-        };
-    }
-
-    const requestUrl = validateGatewayUrl(config.requestUrl || process.env.ESISTAFE_REQUEST_URL, 'URL de Envio de Fixação API Gateway');
+    const requestUrl = validateGatewayUrl(
+        config.requestUrl || process.env.ESISTAFE_REQUEST_URL,
+        'URL de Envio de Fixação API Gateway (ESISTAFE_REQUEST_URL)'
+    );
     const auth = await authenticate(config);
     const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_TIMEOUT_MS;
 
@@ -539,7 +508,7 @@ export async function submitFixationRequest(config = {}, { transactionCode, payl
     }, timeoutMs);
 
     if (!res.ok) {
-        const msg = data?.message || data?.error || `HTTP ${res.status}`;
+        const msg = data?.message || data?.error || data?.rawText || `HTTP ${res.status}`;
         throw new Error(`Erro ao enviar pedido ao API Gateway e-SISTAFE: ${msg}`);
     }
 
@@ -548,6 +517,10 @@ export async function submitFixationRequest(config = {}, { transactionCode, payl
         statusCode: String(res.status),
         payload: gatewayPayload.payload
     });
+
+    if (!parsed.businessCode) {
+        throw new Error('API Gateway e-SISTAFE não devolveu businessCode válido na resposta do pedido de fixação.');
+    }
 
     return {
         mode: 'production',
@@ -561,49 +534,21 @@ export async function submitFixationRequest(config = {}, { transactionCode, payl
 }
 
 /**
- * Queries CEDSIF API Gateway /response with ApiGatewayResponsePayload
- * (matching ApiGatewayServiceImpl.responseFromApiGateway & PublicEmployeeServiceImpl.apiGatewayResponse).
+ * Queries CEDSIF API Gateway /response (ESISTAFE_RESPONSE_URL) with ApiGatewayResponsePayload,
+ * matching ApiGatewayServiceImpl.responseFromApiGateway & PublicEmployeeServiceImpl.apiGatewayResponse.
+ * No mocks — always performs real HTTP call.
  */
-export async function queryFixationResponses(config = {}, { transactionCode, businessCodes = [], requestDocs = [] } = {}) {
-    const mode = config.mode === 'production' ? 'production' : 'sandbox';
+export async function queryFixationResponses(config = {}, { transactionCode, businessCodes = [] } = {}) {
     const queryBody = buildApiGatewayResponsePayload({ transactionCode, businessCodes }, config);
 
     if (queryBody.businessCodes.length === 0) {
-        return { mode, requestPayload: queryBody, results: [], raw: { success: { content: [] } } };
+        return { mode: 'production', requestPayload: queryBody, results: [], raw: { success: { content: [] } } };
     }
 
-    if (mode === 'sandbox') {
-        const docsByCode = new Map(
-            (requestDocs || []).map((d) => [String(d.businessCode || ''), d])
-        );
-
-        const contentItems = queryBody.businessCodes.map((code) => {
-            const doc = docsByCode.get(code);
-            const simulateErr = doc?.remarks && String(doc.remarks).includes('[SIMULATE_ERROR]');
-            return {
-                businessCode: code,
-                statusCode: '00',
-                payload: [
-                    {
-                        status: simulateErr ? '402' : '100',
-                        reason: simulateErr
-                            ? 'Margem salarial insuficiente ou NUIT não elegível (simulação).'
-                            : ''
-                    }
-                ]
-            };
-        });
-
-        const raw = { success: { content: contentItems } };
-        return {
-            mode: 'sandbox',
-            requestPayload: queryBody,
-            results: parseApiGatewayStatusResponse(raw),
-            raw
-        };
-    }
-
-    const responseUrl = validateGatewayUrl(config.responseUrl || process.env.ESISTAFE_RESPONSE_URL, 'URL de Resposta API Gateway');
+    const responseUrl = validateGatewayUrl(
+        config.responseUrl || process.env.ESISTAFE_RESPONSE_URL,
+        'URL de Resposta API Gateway (ESISTAFE_RESPONSE_URL)'
+    );
     const auth = await authenticate(config);
     const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_TIMEOUT_MS;
 
@@ -617,7 +562,7 @@ export async function queryFixationResponses(config = {}, { transactionCode, bus
     }, timeoutMs);
 
     if (!res.ok) {
-        const msg = data?.message || data?.error || `HTTP ${res.status}`;
+        const msg = data?.message || data?.error || data?.rawText || `HTTP ${res.status}`;
         throw new Error(`Erro ao consultar estado no API Gateway e-SISTAFE: ${msg}`);
     }
 
@@ -675,15 +620,6 @@ export function buildBatchCsv(deductionCode, records = [], date = new Date()) {
 }
 
 export async function testConnection(config = {}) {
-    const mode = config.mode === 'production' ? 'production' : 'sandbox';
-    if (mode === 'sandbox') {
-        return {
-            connected: true,
-            mode: 'sandbox',
-            message: 'Modo Sandbox e-SISTAFE operacional (sem chamadas externas ao CEDSIF).'
-        };
-    }
-
     const auth = await authenticate(config);
     return {
         connected: Boolean(auth?.accessToken),

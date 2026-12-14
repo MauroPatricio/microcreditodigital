@@ -143,7 +143,7 @@ const institutionSchema = new mongoose.Schema({
         },
         esistafeConfig: {
             enabled: { type: Boolean, default: false },
-            mode: { type: String, enum: ['sandbox', 'production'], default: 'sandbox' },
+            mode: { type: String, enum: ['production', 'sandbox'], default: 'production' },
             deductionCode: {
                 type: String,
                 trim: true,

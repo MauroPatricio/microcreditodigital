@@ -127,8 +127,8 @@ const discountFixationRequestSchema = new mongoose.Schema({
     },
     gatewayMode: {
         type: String,
-        enum: ['sandbox', 'production'],
-        default: 'sandbox'
+        enum: ['production', 'sandbox'],
+        default: 'production'
     },
     lastSyncedAt: {
         type: Date,

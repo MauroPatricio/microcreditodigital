@@ -45,6 +45,10 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
   let accomplishedStore;
   let paymentsStore;
   let registerTxSpy;
+  let gatewayFetchMock;
+  let nextGatewayStatus;
+  let lastRequestUrl;
+  let lastRequestBody;
 
   const app = express();
   app.use(express.json());
@@ -54,6 +58,84 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
 
   beforeEach(() => {
     jest.restoreAllMocks();
+    process.env.ESISTAFE_AUTH_URL = 'http://172.31.4.239:8081/gatewayapi/services/api/v1.0/secure/autenticate';
+    process.env.ESISTAFE_REQUEST_URL = 'http://172.31.4.239:8081/gatewayapi/services/api/v1.0/request';
+    process.env.ESISTAFE_RESPONSE_URL = 'http://172.31.4.239:8081/gatewayapi/services/api/v1.0/response';
+    process.env.ESISTAFE_AUTH_KEY = 'dGVzdF9hdXRoX2tleQ==';
+    nextGatewayStatus = { statusCode: '00', status: '100', reason: '' };
+    lastRequestUrl = '';
+    lastRequestBody = null;
+
+    let businessCounter = 0;
+    const submittedByBusinessCode = new Map();
+
+    gatewayFetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, opts = {}) => {
+      const target = String(url);
+      if (target === process.env.ESISTAFE_AUTH_URL) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ Authorization: 'Bearer real_gw_jwt_token' }),
+          text: async () => '',
+        };
+      }
+      if (target === process.env.ESISTAFE_REQUEST_URL) {
+        lastRequestUrl = target;
+        lastRequestBody = JSON.parse(opts.body);
+        businessCounter += 1;
+        const businessCode = `94d1eff8-a1ee-4d8b-a2e6-880ee0fd2e0${businessCounter}`;
+        submittedByBusinessCode.set(businessCode, lastRequestBody);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          text: async () => JSON.stringify({
+            success: {
+              content: {
+                transactionCode: lastRequestBody.transactionCode,
+                businessCode,
+                statusCode: '200',
+                payload: lastRequestBody.payload,
+              },
+            },
+          }),
+        };
+      }
+      if (target === process.env.ESISTAFE_RESPONSE_URL) {
+        const reqBody = JSON.parse(opts.body);
+        const content = (reqBody.businessCodes || []).map((bc) => {
+          const orig = submittedByBusinessCode.get(bc)?.payload?.[0] || {};
+          return {
+            businessCode: bc,
+            transactionCode: reqBody.transactionCode || '001',
+            statusCode: nextGatewayStatus.statusCode,
+            payload: nextGatewayStatus.statusCode === '00'
+              ? [
+                  {
+                    reason: nextGatewayStatus.reason,
+                    deductionCode: orig.deductionCode || '527',
+                    bankReference: orig.bankReference || '',
+                    endDate: orig.endDate || '012027',
+                    employeeNuit: orig.employeeNuit || '112233445',
+                    discountValue: orig.discountValue || '2400',
+                    organicCode: orig.organicCode || '27A001141',
+                    startDate: orig.startDate || '012027',
+                    operatingType: orig.operatingType || 'C',
+                    status: nextGatewayStatus.status,
+                  },
+                ]
+              : [],
+          };
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          text: async () => JSON.stringify({ success: { content } }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL in test: ${target}`);
+    });
 
     const futureDate = new Date(Date.now() + 20 * 86400000);
     trialInst = {
@@ -67,7 +149,7 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
         expiresAt: futureDate,
         enabledFeatures: DEFAULT_FEATURES_BY_LEGACY_PLAN.trial,
       },
-      settings: { esistafeConfig: { mode: 'sandbox', deductionCode: '527', referencePrefix: 'MCR' } },
+      settings: { esistafeConfig: { mode: 'production', deductionCode: '527', referencePrefix: 'MCR' } },
       save: async function () { return this; },
     };
 
@@ -82,7 +164,15 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
         expiresAt: futureDate,
         enabledFeatures: DEFAULT_FEATURES_BY_LEGACY_PLAN.premium,
       },
-      settings: { esistafeConfig: { mode: 'sandbox', deductionCode: '527', referencePrefix: 'MCR', authKey: '' } },
+      settings: {
+        esistafeConfig: {
+          enabled: true,
+          mode: 'production',
+          deductionCode: '527',
+          referencePrefix: 'MCR',
+          authKey: 'dGVzdF9hdXRoX2tleQ==',
+        },
+      },
       save: async function () { return this; },
     };
 
@@ -252,7 +342,7 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
     const putCfg = await request(app)
       .put('/api/esistafe/config')
       .set('Authorization', `Bearer ${token}`)
-      .send({ mode: 'sandbox', deductionCode: '527', referencePrefix: 'NHQ', authKey: 'c2VjcmV0X2tleQ==' });
+      .send({ enabled: true, deductionCode: '527', referencePrefix: 'NHQ', authKey: 'c2VjcmV0X2tleQ==' });
     expect(putCfg.status).toBe(200);
     expect(putCfg.body.data.hasAuthKey).toBe(true);
     expect(putCfg.body.data.authKey).toBeUndefined();
@@ -264,7 +354,7 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
     expect(getCfg.body.data.referencePrefix).toBe('NHQ');
     expect(getCfg.body.data.authKey).toBeUndefined();
 
-    // Criar Fixação (C) associada ao crédito
+    // Criar Fixação (C) associada ao crédito — envia HTTP POST real para ESISTAFE_REQUEST_URL
     const createFix = await request(app)
       .post('/api/esistafe/fixations')
       .set('Authorization', `Bearer ${token}`)
@@ -278,33 +368,45 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
       });
     expect(createFix.status).toBe(201);
     const created = createFix.body.data;
+    expect(lastRequestUrl).toBe(process.env.ESISTAFE_REQUEST_URL);
     expect(created.operatingType).toBe('C');
+    expect(created.fixationStatus).toBeNull();
     expect(created.bankReference).toMatch(/^NHQ112233445CR\d{6}001$/);
     expect(created.deductionCode).toBe('527');
-    expect(createFix.body.gatewayPayload).toEqual({
+    expect(lastRequestBody).toEqual({
       transactionCode: '001',
       payload: [
         {
           bankReference: created.bankReference,
-          startDate: '122026',
-          endDate: '052027',
+          deductionCode: '527',
+          discountValue: '2400',
           employeeNuit: '112233445',
           organicCode: '27A001141',
-          discountValue: '2400',
+          endDate: '052027',
           operatingType: 'C',
-          deductionCode: '527',
+          startDate: '122026',
         },
       ],
     });
     expect(creditDoc.repaymentChannel).toBe('esistafe_payroll');
     expect(creditDoc.discountFixationRequested).toBe(true);
 
-    // Sincronizar API Gateway (Sandbox promove pendentes a '100')
+    // Tentativa de confirmar manualmente '100' sem passar pelo Gateway deve ser bloqueada
+    const manual100 = await request(app)
+      .put(`/api/esistafe/fixations/${created._id}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ fixationStatus: '100' });
+    expect(manual100.status).toBe(400);
+    expect(fixationsStore[0].fixationStatus).toBeNull();
+
+    // Sincronizar API Gateway via ESISTAFE_RESPONSE_URL (statusCode '00' + payload[0].status '100')
     const syncRes = await request(app)
       .post('/api/esistafe/fixations/sync')
       .set('Authorization', `Bearer ${token}`);
     expect(syncRes.status).toBe(200);
     expect(syncRes.body.data.updatedCount).toBe(1);
+    expect(syncRes.body.data.fixedCount).toBe(1);
+    expect(fixationsStore[0].statusCode).toBe('00');
     expect(fixationsStore[0].fixationStatus).toBe('100');
 
     // Alterar (U)
@@ -364,8 +466,13 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
     expect(cancelRes.body.data.operatingType).toBe('D');
   });
 
-  test('3. Fluxo de erro [SIMULATE_ERROR] e reprocessamento de fixação', async () => {
+  test('3. Fluxo de erro devolvido pelo Gateway (status != 100) e reprocessamento de fixação', async () => {
     const token = makeToken(premiumOwner);
+    nextGatewayStatus = {
+      statusCode: '00',
+      status: '402',
+      reason: 'Margem salarial insuficiente',
+    };
 
     const errFix = await request(app)
       .post('/api/esistafe/fixations')
@@ -376,14 +483,16 @@ describe('e-SISTAFE Retenção na Fonte (Premium Feature + API Gateway)', () => 
         discountValue: 1500,
         startDate: '2026-12',
         endDate: '2027-06',
-        remarks: 'Teste [SIMULATE_ERROR]',
+        remarks: 'Criação do pedido de fixação',
       });
     expect(errFix.status).toBe(201);
 
     await request(app)
       .post('/api/esistafe/fixations/sync')
       .set('Authorization', `Bearer ${token}`);
+    expect(fixationsStore[0].statusCode).toBe('00');
     expect(fixationsStore[0].fixationStatus).toBe('402');
+    expect(fixationsStore[0].reason).toBe('Margem salarial insuficiente');
 
     const repRes = await request(app)
       .post(`/api/esistafe/fixations/${errFix.body.data._id}/reprocess`)

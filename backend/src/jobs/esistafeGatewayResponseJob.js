@@ -9,22 +9,16 @@ import {
 let isRunning = false;
 let scheduledTask = null;
 
-const hasEnvGatewayCredentials = () =>
-    Boolean(
-        String(process.env.ESISTAFE_RESPONSE_URL || '').trim() &&
-        String(process.env.ESISTAFE_AUTH_URL || '').trim() &&
-        String(process.env.ESISTAFE_AUTH_KEY || '').trim()
-    );
-
 /**
  * Equivalent to Kuyakana's PublicEmployeeServiceImpl.apiGatewayResponse()
  * (@Scheduled(cron = "0 0/5 * * * ?")):
- * Polls CEDSIF API Gateway /response for all active pending DiscountFixationRequest records
- * (fixationStatus === null) and updates statusCode, fixationStatus, and reason when statusCode === '00'.
+ * Polls the real CEDSIF API Gateway (ESISTAFE_RESPONSE_URL) for all active pending
+ * DiscountFixationRequest records (fixationStatus === null) and updates the request record
+ * when the gateway responds with statusCode === "00" and payload[0].status (only "100" means fixed).
  *
  * @param {Object} [options]
  * @param {string|null} [options.institutionId] Restrict polling to a single institution
- * @param {boolean} [options.fromCron=false] When true, skips institutions without e-SISTAFE enabled
+ * @param {boolean} [options.fromCron=false] True when triggered automatically by node-cron
  * @param {number} [options.limit=100] Max pending requests processed per run
  */
 export async function apiGatewayResponse({
@@ -38,6 +32,7 @@ export async function apiGatewayResponse({
             skippedOverlap: true,
             processed: 0,
             updatedCount: 0,
+            fixedCount: 0,
             skippedCount: 0,
             errorCount: 0,
             results: []
@@ -49,6 +44,7 @@ export async function apiGatewayResponse({
         skippedOverlap: false,
         processed: 0,
         updatedCount: 0,
+        fixedCount: 0,
         skippedCount: 0,
         errorCount: 0,
         results: []
@@ -75,7 +71,7 @@ export async function apiGatewayResponse({
             return summary;
         }
 
-        // Group pending requests by institution so each tenant uses its own e-SISTAFE configuration
+        // Group pending requests by institution so each tenant uses its own e-SISTAFE config with .env fallbacks
         const byInstitution = new Map();
         for (const reqDoc of pendingRequests) {
             const instKey = String(reqDoc.institution);
@@ -85,30 +81,40 @@ export async function apiGatewayResponse({
             byInstitution.get(instKey).push(reqDoc);
         }
 
-        const envHasGateway = hasEnvGatewayCredentials();
-
         for (const [instKey, docs] of byInstitution.entries()) {
             const institution = await Institution.findById(instKey).select('+settings.esistafeConfig.authKey');
             const cfg = institution?.settings?.esistafeConfig || {};
 
-            // In scheduled background runs, only poll institutions with e-SISTAFE enabled
-            // (or when global production gateway credentials are configured via environment variables)
-            if (fromCron && !cfg.enabled && !envHasGateway) {
-                summary.skippedCount += docs.length;
-                continue;
-            }
-
             const effectiveConfig = {
-                mode: cfg.mode || (envHasGateway ? 'production' : 'sandbox'),
+                mode: 'production',
                 transactionCode: cfg.transactionCode || getDefaultTransactionCode(),
-                authUrl: cfg.authUrl || process.env.ESISTAFE_AUTH_URL || '',
-                requestUrl: cfg.requestUrl || process.env.ESISTAFE_REQUEST_URL || '',
-                responseUrl: cfg.responseUrl || process.env.ESISTAFE_RESPONSE_URL || '',
-                authKey: cfg.authKey || process.env.ESISTAFE_AUTH_KEY || '',
+                authUrl: String(cfg.authUrl || process.env.ESISTAFE_AUTH_URL || '').trim(),
+                requestUrl: String(cfg.requestUrl || process.env.ESISTAFE_REQUEST_URL || '').trim(),
+                responseUrl: String(cfg.responseUrl || process.env.ESISTAFE_RESPONSE_URL || '').trim(),
+                authKey: String(cfg.authKey || process.env.ESISTAFE_AUTH_KEY || '').trim(),
                 timeoutMs: Number(cfg.timeoutMs) || 30000
             };
 
-            // Matches Kuyakana: query each pending businessCode individually so one error does not abort others
+            const hasGatewayCredentials = Boolean(
+                effectiveConfig.authUrl &&
+                effectiveConfig.responseUrl &&
+                effectiveConfig.authKey
+            );
+
+            if (!hasGatewayCredentials) {
+                summary.skippedCount += docs.length;
+                if (fromCron) {
+                    console.warn(
+                        `[EsistafeGatewayResponseJob] Instituição ${instKey}: credenciais do API Gateway (ESISTAFE_AUTH_URL, ESISTAFE_RESPONSE_URL, ESISTAFE_AUTH_KEY) não configuradas; ${docs.length} pedido(s) ignorado(s).`
+                    );
+                    continue;
+                }
+                throw new Error(
+                    'Credenciais do API Gateway e-SISTAFE não configuradas (ESISTAFE_AUTH_URL, ESISTAFE_RESPONSE_URL e ESISTAFE_AUTH_KEY).'
+                );
+            }
+
+            // Matches Kuyakana: query each pending businessCode individually so one failure does not abort others
             for (const requestEntity of docs) {
                 summary.processed += 1;
                 const txCode = String(
@@ -118,17 +124,19 @@ export async function apiGatewayResponse({
                 try {
                     const gatewayResp = await queryFixationResponses(effectiveConfig, {
                         transactionCode: txCode,
-                        businessCodes: [requestEntity.businessCode],
-                        requestDocs: [requestEntity]
+                        businessCodes: [requestEntity.businessCode]
                     });
 
                     const matched = (gatewayResp.results || []).find(
                         (item) => item.businessCode === requestEntity.businessCode
                     );
 
+                    // Regra Kuyakana / CEDSIF:
+                    // Só actualiza quando o API Gateway devolve statusCode === "00" e payload[0].status preenchido.
+                    // Apenas fixationStatus === "100" indica Desconto Fixado com Sucesso.
                     if (
                         matched &&
-                        matched.statusCode &&
+                        matched.statusCode === '00' &&
                         matched.fixationStatus &&
                         (matched.statusCode !== requestEntity.statusCode ||
                             matched.fixationStatus !== requestEntity.fixationStatus)
@@ -138,14 +146,31 @@ export async function apiGatewayResponse({
                         requestEntity.reason = matched.reason || null;
                         requestEntity.lastSyncedAt = new Date();
                         requestEntity.rawResponsePayload = gatewayResp.raw;
+
+                        if (matched.payloadItem) {
+                            if (!requestEntity.employeeNuit && matched.payloadItem.employeeNuit) {
+                                requestEntity.employeeNuit = String(matched.payloadItem.employeeNuit).trim();
+                            }
+                            if (!requestEntity.organicCode && matched.payloadItem.organicCode) {
+                                requestEntity.organicCode = String(matched.payloadItem.organicCode).trim();
+                            }
+                        }
+
                         await requestEntity.save();
 
+                        const isFixed = matched.fixationStatus === '100';
                         summary.updatedCount += 1;
+                        if (isFixed) {
+                            summary.fixedCount += 1;
+                        }
+
                         summary.results.push({
                             id: String(requestEntity._id),
                             businessCode: requestEntity.businessCode,
+                            transactionCode: matched.transactionCode || txCode,
                             statusCode: matched.statusCode,
                             fixationStatus: matched.fixationStatus,
+                            fixed: isFixed,
                             reason: matched.reason || null,
                             updated: true
                         });
@@ -153,8 +178,10 @@ export async function apiGatewayResponse({
                         summary.results.push({
                             id: String(requestEntity._id),
                             businessCode: requestEntity.businessCode,
+                            transactionCode: matched?.transactionCode || txCode,
                             statusCode: matched?.statusCode || requestEntity.statusCode || '',
-                            fixationStatus: matched?.fixationStatus || null,
+                            fixationStatus: null,
+                            fixed: false,
                             reason: matched?.reason || null,
                             updated: false
                         });
@@ -171,7 +198,7 @@ export async function apiGatewayResponse({
 
         if (summary.updatedCount > 0 || summary.errorCount > 0) {
             console.log(
-                `[EsistafeGatewayResponseJob] Ciclo concluído: ${summary.processed} verificado(s), ${summary.updatedCount} actualizado(s), ${summary.errorCount} erro(s).`
+                `[EsistafeGatewayResponseJob] Ciclo concluído: ${summary.processed} verificado(s), ${summary.updatedCount} actualizado(s) (${summary.fixedCount} fixado(s) com 100), ${summary.errorCount} erro(s).`
             );
         }
 

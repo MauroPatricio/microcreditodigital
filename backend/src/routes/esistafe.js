@@ -50,17 +50,20 @@ const getSanitizedEsistafeConfig = (institution) => {
     const cfg = institution?.settings?.esistafeConfig || {};
     return {
         enabled: Boolean(cfg.enabled),
-        mode: cfg.mode === 'production' ? 'production' : 'sandbox',
+        mode: 'production',
         deductionCode: resolveDeductionCode(cfg.deductionCode),
         referencePrefix: cfg.referencePrefix || 'MCR',
         transactionCode: cfg.transactionCode || getDefaultTransactionCode(),
-        authUrl: cfg.authUrl || '',
-        requestUrl: cfg.requestUrl || '',
-        responseUrl: cfg.responseUrl || '',
+        authUrl: cfg.authUrl || process.env.ESISTAFE_AUTH_URL || '',
+        requestUrl: cfg.requestUrl || process.env.ESISTAFE_REQUEST_URL || '',
+        responseUrl: cfg.responseUrl || process.env.ESISTAFE_RESPONSE_URL || '',
         scvdBaseUrl: cfg.scvdBaseUrl || '',
         mexEarningsBaseUrl: cfg.mexEarningsBaseUrl || '',
         timeoutMs: Number(cfg.timeoutMs) || 30000,
-        hasAuthKey: Boolean(cfg.authKey && String(cfg.authKey).trim())
+        hasAuthKey: Boolean(
+            (cfg.authKey && String(cfg.authKey).trim()) ||
+            (process.env.ESISTAFE_AUTH_KEY && String(process.env.ESISTAFE_AUTH_KEY).trim())
+        )
     };
 };
 
@@ -127,7 +130,7 @@ router.put(
 
             const nextConfig = {
                 enabled: enabled !== undefined ? Boolean(enabled) : Boolean(current.enabled),
-                mode: mode === 'production' ? 'production' : (mode === 'sandbox' ? 'sandbox' : (current.mode || 'sandbox')),
+                mode: 'production',
                 deductionCode: deductionCode !== undefined
                     ? resolveDeductionCode(deductionCode)
                     : resolveDeductionCode(current.deductionCode),
@@ -776,7 +779,7 @@ router.post(
 );
 
 // @route   POST /api/esistafe/fixations/sync
-// @desc    Consultar respostas pendentes por businessCodes na API Gateway e-SISTAFE (formato exacto Kuyakana)
+// @desc    Consultar respostas pendentes por businessCodes na API Gateway e-SISTAFE (ESISTAFE_RESPONSE_URL)
 // @access  Private (Premium)
 router.post('/fixations/sync', async (req, res) => {
     try {
@@ -786,54 +789,17 @@ router.post('/fixations/sync', async (req, res) => {
             return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
         }
 
-        const cfg = institution.settings?.esistafeConfig || {};
-        const pendingDocs = await DiscountFixationRequest.find({
-            institution: instId,
-            fixationStatus: null,
-            businessCode: { $nin: [null, ''] },
-            recordStatus: { $ne: 'INACTIVE' }
-        }).limit(50);
-
-        if (pendingDocs.length === 0) {
-            return res.json({
-                success: true,
-                message: 'Não existem pedidos pendentes de sincronização.',
-                data: { updatedCount: 0, results: [] }
-            });
-        }
-
-        const businessCodes = pendingDocs.map((d) => d.businessCode);
-        const gatewayResp = await queryFixationResponses(cfg, {
-            transactionCode: cfg.transactionCode || '001',
-            businessCodes,
-            requestDocs: pendingDocs
+        const summary = await apiGatewayResponse({
+            institutionId: instId,
+            fromCron: false
         });
-
-        let updatedCount = 0;
-        const now = new Date();
-        for (const item of gatewayResp.results) {
-            const doc = pendingDocs.find((d) => d.businessCode === item.businessCode);
-            if (!doc) continue;
-            // Regra Kuyakana: só actualiza se o API Gateway devolveu status de fixação efectivamente processado
-            if (!item.fixationStatus) continue;
-
-            doc.fixationStatus = item.fixationStatus;
-            if (item.statusCode) doc.statusCode = item.statusCode;
-            doc.reason = item.reason || null;
-            doc.lastSyncedAt = now;
-            await doc.save();
-            updatedCount++;
-        }
 
         res.json({
             success: true,
-            message: `${updatedCount} pedido(s) sincronizado(s) com o e-SISTAFE.`,
-            data: {
-                updatedCount,
-                results: gatewayResp.results,
-                gatewayRequest: gatewayResp.requestPayload,
-                gatewayResponse: gatewayResp.raw
-            }
+            message: summary.processed === 0
+                ? 'Não existem pedidos pendentes de sincronização.'
+                : `${summary.updatedCount} pedido(s) sincronizado(s) com o e-SISTAFE (${summary.fixedCount} fixado(s) com sucesso - código 100).`,
+            data: summary
         });
     } catch (error) {
         res.status(400).json({
@@ -1913,7 +1879,7 @@ router.get('/fixations/pending-credits', async (req, res) => {
 });
 
 // @route   PUT /api/esistafe/fixations/:id/status
-// @desc    Actualizar estado local de uma fixação (Confirmar '100' ou Rejeitar 'REJEITADO')
+// @desc    Actualizar estado local de uma fixação (Rejeitar/Cancelar localmente; código '100' só via resposta real do API Gateway)
 router.put(
     '/fixations/:id/status',
     authorize('owner', 'manager', 'admin', 'financial', 'super_admin'),
@@ -1923,7 +1889,14 @@ router.put(
             const instId = resolveInstitutionId(req);
             const { fixationStatus, reason } = req.body || {};
 
-            if (!fixationStatus || !['PENDENTE', '100', 'REJEITADO', 'CANCELADO'].includes(fixationStatus)) {
+            if (fixationStatus === '100') {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A confirmação de fixação com sucesso (100) só pode ser obtida através da resposta do API Gateway e-SISTAFE (task agendada apiGatewayResponse ou POST /api/esistafe/fixations/sync).'
+                });
+            }
+
+            if (!fixationStatus || !['PENDENTE', 'REJEITADO', 'CANCELADO'].includes(fixationStatus)) {
                 return res.status(400).json({ success: false, message: 'Estado de fixação inválido.' });
             }
 
@@ -1936,15 +1909,13 @@ router.put(
             if (fixationStatus === 'CANCELADO') {
                 doc.operatingType = 'D';
             }
-            doc.reason = reason?.trim() || (fixationStatus === '100' ? 'Fixação confirmada com sucesso' : doc.reason);
+            doc.reason = reason?.trim() || doc.reason;
             doc.lastSyncedAt = new Date();
             await doc.save();
 
             res.json({
                 success: true,
-                message: fixationStatus === '100'
-                    ? `Fixação ${doc.bankReference} confirmada com sucesso (100). Crédito pronto para concessão.`
-                    : `Estado da fixação actualizado para ${fixationStatus}.`,
+                message: `Estado da fixação actualizado para ${fixationStatus}.`,
                 data: doc
             });
         } catch (error) {
@@ -2579,10 +2550,10 @@ router.post(
                 clientDoc = creditDoc.client || null;
             }
 
-            if (!body.bankReference || !body.startDate || !body.endDate || !body.discountValue) {
+            if (!body.businessCode || !body.bankReference || !body.startDate || !body.endDate || !body.discountValue) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Campos obrigatórios: bankReference, startDate, endDate e discountValue.'
+                    message: 'Campos obrigatórios: businessCode (devolvido pelo API Gateway), bankReference, startDate, endDate e discountValue.'
                 });
             }
 
@@ -2621,12 +2592,12 @@ router.post(
                 endDate: formatMonthYear(body.endDate),
                 operatingType: String(body.operatingType || 'C').trim().toUpperCase(),
                 statusCode: String(body.statusCode || '200').trim(),
-                fixationStatus: body.fixationStatus ?? null,
-                reason: body.reason ?? null,
+                fixationStatus: null,
+                reason: null,
                 remarks,
                 requestType: body.token || body.employeeToken ? 'TOKEN' : 'CREDIT',
                 recordStatus: 'ACTIVE',
-                gatewayMode: cfg.mode === 'production' ? 'production' : 'sandbox'
+                gatewayMode: 'production'
             });
 
             if (creditDoc) {
@@ -2700,7 +2671,7 @@ router.post(
                 remarks: String(body.remarks || 'Actualização do pedido de fixação').trim(),
                 requestType: existing.requestType || 'CREDIT',
                 recordStatus: 'ACTIVE',
-                gatewayMode: existing.gatewayMode || 'sandbox'
+                gatewayMode: 'production'
             });
 
             res.json(serializeKuyakanaRequestEntity(newRow));
@@ -2768,7 +2739,7 @@ router.post(
                 remarks: String(body.remarks || 'Cancelamento de retenção na fonte').trim(),
                 requestType: existing.requestType || 'CREDIT',
                 recordStatus: 'ACTIVE',
-                gatewayMode: existing.gatewayMode || 'sandbox'
+                gatewayMode: 'production'
             });
 
             res.json(serializeKuyakanaRequestEntity(canceledRow));
@@ -2924,15 +2895,9 @@ router.post('/gateway/response', async (req, res) => {
             });
         }
 
-        const relatedDocs = await DiscountFixationRequest.find({
-            institution: instId,
-            businessCode: { $in: responsePayload.businessCodes }
-        }).lean();
-
         const gatewayResp = await queryFixationResponses(cfg, {
             transactionCode: responsePayload.transactionCode,
-            businessCodes: responsePayload.businessCodes,
-            requestDocs: relatedDocs
+            businessCodes: responsePayload.businessCodes
         });
 
         res.json(gatewayResp.raw);
