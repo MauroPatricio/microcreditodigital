@@ -82,16 +82,22 @@ export function formatMonthYear(input) {
 
 /**
  * Computes default Kuyakana fixation period for a credit request:
- * startDate = next month (MMYYYY), endDate = current month + installments (MMYYYY).
+ * startDate = next month N+1 (MMYYYY), endDate = N + installments (MMYYYY),
+ * handling 12-month year rollover cleanly (e.g., month 12 + 6 months => 01(Y+1) to 06(Y+1)).
  */
 export function computeDefaultFixationPeriod(installments = 1, refDate = new Date()) {
     const base = refDate instanceof Date && !Number.isNaN(refDate.getTime()) ? refDate : new Date();
     const count = Math.max(1, parseInt(installments, 10) || 1);
-    const start = new Date(base.getFullYear(), base.getMonth() + 1, 1);
-    const end = new Date(base.getFullYear(), base.getMonth() + count, 1);
+    const startTotalMonths = base.getFullYear() * 12 + base.getMonth() + 1;
+    const endTotalMonths = startTotalMonths + count - 1;
+    const toMMYYYY = (total) => {
+        const year = Math.floor(total / 12);
+        const month = (total % 12) + 1;
+        return `${String(month).padStart(2, '0')}${year}`;
+    };
     return {
-        startDate: formatMonthYear(start),
-        endDate: formatMonthYear(end)
+        startDate: toMMYYYY(startTotalMonths),
+        endDate: toMMYYYY(endTotalMonths)
     };
 }
 
@@ -432,6 +438,17 @@ function validateGatewayUrl(rawUrl, label) {
     return parsed.toString();
 }
 
+function extractGatewayErrorMessage(data, status) {
+    const rawError = data?.error;
+    const nestedMsg =
+        (typeof rawError === 'object' && rawError !== null ? rawError.message : null) ||
+        (typeof rawError === 'string' ? rawError : null) ||
+        data?.message ||
+        data?.rawText;
+    const clean = nestedMsg ? String(nestedMsg).trim() : '';
+    return clean ? `${clean} (HTTP ${status})` : `HTTP ${status}`;
+}
+
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -452,7 +469,8 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEO
 
 export async function authenticate(config = {}) {
     const authUrl = validateGatewayUrl(config.authUrl || process.env.ESISTAFE_AUTH_URL, 'URL de Autenticação API Gateway (ESISTAFE_AUTH_URL)');
-    const authKey = String(config.authKey || process.env.ESISTAFE_AUTH_KEY || '').trim();
+    const rawAuthKey = String(config.authKey || process.env.ESISTAFE_AUTH_KEY || '').trim();
+    const authKey = rawAuthKey.replace(/^Basic\s+/i, '').trim();
     if (!authKey) {
         throw new Error('Chave Basic Auth (authKey / ESISTAFE_AUTH_KEY) do e-SISTAFE não configurada.');
     }
@@ -461,14 +479,13 @@ export async function authenticate(config = {}) {
     const { res, data } = await fetchJsonWithTimeout(authUrl, {
         method: 'POST',
         headers: {
-            'Content-Type': 'application/json',
             Authorization: `Basic ${authKey}`
-        },
-        body: authKey
+        }
     }, timeoutMs);
 
     if (!res.ok) {
-        throw new Error(`Falha na autenticação e-SISTAFE API Gateway (HTTP ${res.status}).`);
+        const detail = extractGatewayErrorMessage(data, res.status);
+        throw new Error(`Falha na autenticação e-SISTAFE API Gateway: ${detail}.`);
     }
 
     const authHeader = res.headers.get('authorization') || res.headers.get('Authorization') || data?.access_token || '';
@@ -495,6 +512,7 @@ export async function submitFixationRequest(config = {}, { transactionCode, payl
         config.requestUrl || process.env.ESISTAFE_REQUEST_URL,
         'URL de Envio de Fixação API Gateway (ESISTAFE_REQUEST_URL)'
     );
+    console.log(`[e-SISTAFE /request] URL: ${requestUrl} | Payload:`, JSON.stringify(gatewayPayload));
     const auth = await authenticate(config);
     const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_TIMEOUT_MS;
 
@@ -508,7 +526,7 @@ export async function submitFixationRequest(config = {}, { transactionCode, payl
     }, timeoutMs);
 
     if (!res.ok) {
-        const msg = data?.message || data?.error || data?.rawText || `HTTP ${res.status}`;
+        const msg = extractGatewayErrorMessage(data, res.status);
         throw new Error(`Erro ao enviar pedido ao API Gateway e-SISTAFE: ${msg}`);
     }
 
@@ -562,7 +580,7 @@ export async function queryFixationResponses(config = {}, { transactionCode, bus
     }, timeoutMs);
 
     if (!res.ok) {
-        const msg = data?.message || data?.error || data?.rawText || `HTTP ${res.status}`;
+        const msg = extractGatewayErrorMessage(data, res.status);
         throw new Error(`Erro ao consultar estado no API Gateway e-SISTAFE: ${msg}`);
     }
 

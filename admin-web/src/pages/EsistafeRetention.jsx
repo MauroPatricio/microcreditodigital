@@ -4,6 +4,7 @@ import Layout from '../components/Layout';
 import Modal from '../components/Modal';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import { computeEndMonthFromStart, computeFixationPeriod } from '../utils/esistafeFormat';
 import {
     FiShield, FiCheckCircle, FiClock, FiXCircle, FiRefreshCw,
     FiDownload, FiPlus, FiEdit2, FiTrash2, FiSettings, FiDollarSign,
@@ -64,6 +65,7 @@ const EsistafeRetention = () => {
     // Modals
     const [createModal, setCreateModal] = useState(false);
     const [createMode, setCreateMode] = useState('nuit'); // 'nuit' | 'token'
+    const defaultPeriod = computeFixationPeriod(6);
     const [createForm, setCreateForm] = useState({
         creditId: '',
         employeeNuit: '',
@@ -72,8 +74,9 @@ const EsistafeRetention = () => {
         organicCode: '',
         organicDescription: '',
         discountValue: '',
-        startDate: new Date().toISOString().slice(0, 7),
-        endDate: '',
+        installments: '6',
+        startDate: defaultPeriod.startMonthInput,
+        endDate: defaultPeriod.endMonthInput,
         remarks: 'Criação do pedido de fixação'
     });
     const [submittingFixation, setSubmittingFixation] = useState(false);
@@ -145,8 +148,8 @@ const EsistafeRetention = () => {
             setCreateForm((prev) => ({ ...prev, creditId: '' }));
             return;
         }
-        const now = new Date();
-        const end = selected.endDate ? new Date(selected.endDate) : new Date(now.getFullYear(), now.getMonth() + (selected.term || 1), 1);
+        const months = Math.max(1, parseInt(selected.term, 10) || 1);
+        const period = computeFixationPeriod(months);
         setCreateForm((prev) => ({
             ...prev,
             creditId,
@@ -154,9 +157,10 @@ const EsistafeRetention = () => {
             employeeName: selected.client?.name || '',
             organicCode: selected.client?.publicEmployee?.organicCode || prev.organicCode,
             organicDescription: selected.client?.publicEmployee?.organicDescription || prev.organicDescription,
-            discountValue: String(selected.installmentAmount || Math.round((selected.amount || 0) / Math.max(1, selected.term || 1))),
-            startDate: now.toISOString().slice(0, 7),
-            endDate: end.toISOString().slice(0, 7)
+            discountValue: String(selected.installmentAmount || Math.round((selected.amount || 0) / months)),
+            installments: String(months),
+            startDate: period.startMonthInput,
+            endDate: period.endMonthInput
         }));
     };
 
@@ -164,23 +168,31 @@ const EsistafeRetention = () => {
         e.preventDefault();
         setSubmittingFixation(true);
         try {
-            const payload = {
+            const buildInput = {
                 creditId: createForm.creditId || undefined,
-                employeeName: createForm.employeeName,
                 organicCode: createForm.organicCode,
-                organicDescription: createForm.organicDescription,
                 discountValue: Number(createForm.discountValue),
+                installments: Number(createForm.installments) || 1,
                 startDate: createForm.startDate,
                 endDate: createForm.endDate,
-                remarks: createForm.remarks
+                operatingType: 'C'
             };
             if (createMode === 'token') {
-                payload.employeeToken = createForm.employeeToken;
+                buildInput.employeeToken = createForm.employeeToken;
             } else {
-                payload.employeeNuit = createForm.employeeNuit;
+                buildInput.employeeNuit = createForm.employeeNuit;
             }
 
-            const res = await api.post('/esistafe/fixations', payload);
+            const buildRes = await api.post('/esistafe/fixations/build-payload', buildInput);
+            const gatewayPayload = buildRes.data?.data;
+
+            const res = await api.post('/esistafe/fixations', {
+                ...gatewayPayload,
+                creditId: createForm.creditId || undefined,
+                employeeName: createForm.employeeName,
+                organicDescription: createForm.organicDescription,
+                remarks: createForm.remarks
+            });
             if (res.data?.success) {
                 setCreateModal(false);
                 showFeedback('Fixação Submetida', res.data.message);
@@ -847,7 +859,7 @@ const EsistafeRetention = () => {
                             </div>
                         )}
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.65rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
                             <div>
                                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>Valor Mensal (MT) *</label>
                                 <input
@@ -861,12 +873,49 @@ const EsistafeRetention = () => {
                                 />
                             </div>
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>Mês Início *</label>
+                                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>Prazo (Meses) *</label>
+                                <input
+                                    type="number"
+                                    required
+                                    min="1"
+                                    max="120"
+                                    value={createForm.installments}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        const num = parseInt(val, 10);
+                                        setCreateForm((p) => {
+                                            if (!num || num < 1) return { ...p, installments: val };
+                                            const period = computeFixationPeriod(num);
+                                            const startMonth = p.startDate || period.startMonthInput;
+                                            return {
+                                                ...p,
+                                                installments: val,
+                                                startDate: startMonth,
+                                                endDate: computeEndMonthFromStart(startMonth, num)
+                                            };
+                                        });
+                                    }}
+                                    style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid var(--border-light)', background: 'var(--bg-main)', color: 'var(--text-main)' }}
+                                />
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                            <div>
+                                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>Mês Início (N+1) *</label>
                                 <input
                                     type="month"
                                     required
                                     value={createForm.startDate}
-                                    onChange={(e) => setCreateForm((p) => ({ ...p, startDate: e.target.value }))}
+                                    onChange={(e) => {
+                                        const nextStart = e.target.value;
+                                        const num = parseInt(createForm.installments, 10);
+                                        setCreateForm((p) => ({
+                                            ...p,
+                                            startDate: nextStart,
+                                            endDate: num >= 1 ? computeEndMonthFromStart(nextStart, num) : p.endDate
+                                        }));
+                                    }}
                                     style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid var(--border-light)', background: 'var(--bg-main)', color: 'var(--text-main)' }}
                                 />
                             </div>

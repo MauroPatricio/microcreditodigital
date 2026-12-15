@@ -351,6 +351,7 @@ const extractFixationInputFromBody = (body = {}) => {
             organicCode: first.organicCode || body.organicCode,
             organicDescription: body.organicDescription || first.organicDescription,
             discountValue: first.discountValue ?? body.discountValue,
+            installments: body.installments ?? body.months ?? body.term ?? first.installments ?? first.months,
             startDate: first.startDate || body.startDate,
             endDate: first.endDate || body.endDate,
             deductionCode: first.deductionCode || body.deductionCode,
@@ -369,6 +370,7 @@ const extractFixationInputFromBody = (body = {}) => {
         organicCode: body.organicCode,
         organicDescription: body.organicDescription,
         discountValue: body.discountValue,
+        installments: body.installments ?? body.months ?? body.term,
         startDate: body.startDate,
         endDate: body.endDate,
         deductionCode: body.deductionCode,
@@ -425,7 +427,7 @@ router.post('/fixations/build-payload', async (req, res) => {
         }
 
         const now = new Date();
-        const defaultPeriod = computeDefaultFixationPeriod(creditDoc?.term || 1, now);
+        const defaultPeriod = computeDefaultFixationPeriod(input.installments || creditDoc?.term || 1, now);
         const formattedStart = formatMonthYear(input.startDate || defaultPeriod.startDate);
         const formattedEnd = formatMonthYear(input.endDate || defaultPeriod.endDate);
         const usedDeductionCode = resolveDeductionCode(input.deductionCode, cfg);
@@ -598,6 +600,7 @@ router.post(
                 organicCode,
                 organicDescription,
                 discountValue,
+                installments,
                 startDate,
                 endDate,
                 deductionCode,
@@ -654,7 +657,7 @@ router.post(
             }
 
             const now = new Date();
-            const defaultPeriod = computeDefaultFixationPeriod(creditDoc?.term || 1, now);
+            const defaultPeriod = computeDefaultFixationPeriod(installments || creditDoc?.term || 1, now);
             const formattedStart = formatMonthYear(startDate || defaultPeriod.startDate);
             const formattedEnd = formatMonthYear(endDate || defaultPeriod.endDate);
             const usedDeductionCode = resolveDeductionCode(deductionCode, cfg);
