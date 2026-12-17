@@ -7,12 +7,17 @@ import CommunicationTemplate from '../models/CommunicationTemplate.js';
 import MessageSchedule from '../models/MessageSchedule.js';
 import communicationService from './communicationService.js';
 import Notification from '../models/Notification.js';
+import {
+    apiGatewayResponse,
+    startEsistafeGatewayResponseJob
+} from '../jobs/esistafeGatewayResponseJob.js';
 import { differenceInDays, startOfDay } from 'date-fns';
 
 class CronService {
     constructor() {
         this.dailyJob = null;
         this.queueJob = null;
+        this.esistafeResponseJob = null;
     }
 
     start() {
@@ -40,7 +45,14 @@ class CronService {
             }
         });
 
+        // 3. Job e-SISTAFE / API Gateway Response (Corre a cada 5 minutos por padrão — espelho de Kuyakana apiGatewayResponse)
+        this.esistafeResponseJob = startEsistafeGatewayResponseJob();
+
         console.log('[CronService] Serviços iniciados com sucesso.');
+    }
+
+    async runEsistafeGatewayResponse(options = {}) {
+        return apiGatewayResponse(options);
     }
 
     async processDailyCollectionRules() {

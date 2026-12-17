@@ -4,7 +4,7 @@ import { FiRefreshCw, FiSearch, FiSend, FiLock, FiArrowRight, FiAlertCircle, FiC
 import Layout from '../components/Layout';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency, formatDate, getApiError } from '../utils/esistafeFormat';
+import { computeFixationPeriod, formatCurrency, formatDate, getApiError } from '../utils/esistafeFormat';
 
 const EsistafeRequestFixation = () => {
     const { user, hasFeature } = useAuth();
@@ -66,20 +66,26 @@ const EsistafeRequestFixation = () => {
         setProcessingId(cr.id);
         setFeedback({ type: '', text: '' });
         try {
-            const now = new Date();
-            const start = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-            const end = new Date(now.getFullYear(), now.getMonth() + Math.max(1, cr.installments), 1);
-            const fmtYM = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            const period = computeFixationPeriod(cr.installments || 1);
 
-            const res = await api.post('/esistafe/fixations', {
+            const buildRes = await api.post('/esistafe/fixations/build-payload', {
                 creditId: cr.id,
                 employeeNuit: cr.nuit,
-                employeeName: cr.fullName,
                 organicCode: cr.organicCode || '0000',
-                organicDescription: cr.organicDescription || '',
                 discountValue: cr.monthlyPayment,
-                startDate: fmtYM(start),
-                endDate: fmtYM(end),
+                installments: cr.installments || 1,
+                startDate: period.startDate,
+                endDate: period.endDate,
+                operatingType: 'C',
+            });
+
+            const gatewayPayload = buildRes.data?.data;
+
+            const res = await api.post('/esistafe/fixations', {
+                ...gatewayPayload,
+                creditId: cr.id,
+                employeeName: cr.fullName,
+                organicDescription: cr.organicDescription || '',
                 remarks: 'Criação do pedido de fixação de desconto de crédito',
             });
             const ref = res.data?.data?.bankReference || '';

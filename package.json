@@ -10,7 +10,9 @@
   ],
   "scripts": {
     "start:backend": "npm run start --workspace=backend",
+    "start:backend:local": "npm run start:local --workspace=backend",
     "dev:backend": "npm run dev --workspace=backend",
+    "dev:backend:local": "npm run dev:local --workspace=backend",
     "dev:admin": "npm run dev --workspace=admin-web",
     "dev:mobile": "npm run start --workspace=mobile-app",
     "build:admin": "npm run build --workspace=admin-web",
