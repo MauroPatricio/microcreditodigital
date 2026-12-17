@@ -48,6 +48,11 @@ export function navigateFromNotification(data = {}, userRole = null) {
             return;
         }
 
+        if (type === 'funds_available') {
+            navigationRef.navigate('MainTabs', { screen: 'CreditSimulator' });
+            return;
+        }
+
         if (
             [
                 'credit_approved',

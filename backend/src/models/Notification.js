@@ -31,6 +31,7 @@ const notificationSchema = new mongoose.Schema({
             'document_update',
             'account_verified',
             'bonus_received',
+            'funds_available',
             'general'
         ],
         required: true

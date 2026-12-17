@@ -4,8 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
     FiUsers, FiTrendingUp, FiAlertCircle,
-    FiCheckCircle, FiDollarSign, FiCreditCard, FiBarChart2, FiArrowRight
+    FiCheckCircle, FiDollarSign, FiCreditCard, FiBarChart2, FiArrowRight, FiBell
 } from 'react-icons/fi';
+import NotifyFundsModal from '../components/NotifyFundsModal';
 import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 
 const fmt = (v) => `${new Intl.NumberFormat('pt-MZ').format(v || 0)} MT`;
@@ -26,6 +27,9 @@ const Dashboard = () => {
     const [portfolioData, setPortfolioData] = useState(null);
     const [revenueData, setRevenueData] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [showNotifyFundsModal, setShowNotifyFundsModal] = useState(false);
+
+    const canNotifyFunds = ['owner', 'admin', 'manager', 'financial', 'supervisor'].includes(user?.role);
 
     useEffect(() => {
         const fetchAll = async () => {
@@ -92,13 +96,35 @@ const Dashboard = () => {
 
     return (
         <div>
-            <div style={{ marginBottom: '2rem' }}>
-                <h1 style={{ fontSize: '2rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-main)' }}>
-                    Olá, {user?.name?.split(' ')[0]}!
-                </h1>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                    Bem-vindo ao painel — <strong style={{ color: 'var(--text-main)' }}>{user?.institution?.name || 'Administração Global'}</strong>
-                </p>
+            <div style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                <div>
+                    <h1 style={{ fontSize: '2rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-main)' }}>
+                        Olá, {user?.name?.split(' ')[0]}!
+                    </h1>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+                        Bem-vindo ao painel — <strong style={{ color: 'var(--text-main)' }}>{user?.institution?.name || 'Administração Global'}</strong>
+                    </p>
+                </div>
+                {canNotifyFunds && (
+                    <button
+                        type="button"
+                        onClick={() => setShowNotifyFundsModal(true)}
+                        className="btn-primary"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                            padding: '0.7rem 1.25rem',
+                            background: '#10b981',
+                            border: 'none',
+                            borderRadius: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                        }}
+                    >
+                        <FiBell size={16} /> Notificar Saldo Disponível
+                    </button>
+                )}
             </div>
 
             {user?.role === 'super_admin' && (
@@ -454,6 +480,12 @@ const Dashboard = () => {
                     </div>
                 </div>
             )}
+            <NotifyFundsModal
+                isOpen={showNotifyFundsModal}
+                onClose={() => setShowNotifyFundsModal(false)}
+                currentBalance={stats?.portfolio?.currentBalance}
+                institutionName={user?.activeInstitution?.name || user?.institution?.name}
+            />
         </div>
     );
 };

@@ -3,10 +3,13 @@ import Notification from '../models/Notification.js';
 import Payment from '../models/Payment.js';
 import SubscriptionRequest from '../models/SubscriptionRequest.js';
 import User from '../models/User.js';
+import Institution from '../models/Institution.js';
+import AuditLog from '../models/AuditLog.js';
 import emailService from '../services/emailService.js';
 import webPushService from '../services/webPushService.js';
 import pushNotificationService from '../services/pushNotification.js';
-import { protect } from '../middleware/auth.js';
+import cashflowService from '../services/cashflowService.js';
+import { protect, authorize } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -389,5 +392,174 @@ router.put('/mark-all-read', protect, async (req, res) => {
         });
     }
 });
+
+// @route   POST /api/notifications/notify-funds-available
+// @desc    Notificar clientes da instituição que há saldo disponível para novos créditos
+// @access  Private (Owner, Admin, Manager, Financial, Supervisor, Super Admin)
+router.post(
+    '/notify-funds-available',
+    protect,
+    authorize('owner', 'admin', 'manager', 'financial', 'supervisor', 'super_admin'),
+    async (req, res) => {
+        try {
+            const instId =
+                req.institutionId ||
+                req.institution?._id ||
+                req.user?.activeInstitution?._id ||
+                req.user?.activeInstitution ||
+                req.user?.institution?._id ||
+                req.user?.institution;
+
+            if (!instId) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Instituição não identificada para enviar notificações.',
+                });
+            }
+
+            const institution = await Institution.findById(instId).select('name');
+            const instName = institution?.name || 'a nossa instituição';
+
+            let currentBalance = 0;
+            try {
+                currentBalance = await cashflowService.getCurrentBalance(instId);
+            } catch (balErr) {
+                console.warn('[NotifyFunds] Não foi possível calcular saldo actual:', balErr.message);
+            }
+
+            const title = String(req.body?.title || '').trim() || 'Saldo Disponível!';
+            const message =
+                String(req.body?.message || '').trim() ||
+                `A ${instName} tem saldo disponível para novos empréstimos! Aceda à app TaquiMola para simular e solicitar o seu crédito.`;
+            const onlyVerified = req.body?.onlyVerified === true;
+
+            const clientQuery = {
+                institution: instId,
+                role: 'client',
+                isBlocked: { $ne: true },
+                isActive: { $ne: false },
+            };
+            if (onlyVerified) {
+                clientQuery.isVerified = true;
+            }
+
+            const clients = await User.find(clientQuery).select('_id pushToken webPushSubscriptions');
+
+            if (!clients.length) {
+                return res.json({
+                    success: true,
+                    message: 'Nenhum cliente elegível encontrado para notificar.',
+                    data: {
+                        totalClients: 0,
+                        notifiedInApp: 0,
+                        nativeTokensTargeted: 0,
+                        webPushSent: 0,
+                        currentBalance,
+                    },
+                });
+            }
+
+            const docs = clients.map((client) => ({
+                user: client._id,
+                institution: instId,
+                type: 'funds_available',
+                title,
+                message,
+                channel: 'push',
+                metadata: {
+                    source: 'funds_available',
+                    institutionId: String(instId),
+                    type: 'funds_available',
+                    url: '/',
+                },
+            }));
+
+            const inserted = await Notification.insertMany(docs);
+            const insertedIds = inserted.map((n) => n._id);
+
+            const pushPayload = {
+                title,
+                message,
+                metadata: {
+                    source: 'funds_available',
+                    institutionId: String(instId),
+                    type: 'funds_available',
+                    url: '/',
+                },
+            };
+
+            const uniqueTokens = Array.from(
+                new Set(clients.map((c) => c.pushToken).filter((t) => typeof t === 'string' && t.trim().length > 0))
+            );
+
+            let nativeResult = null;
+            if (uniqueTokens.length > 0) {
+                nativeResult = await pushNotificationService.sendToMultipleDevices(uniqueTokens, pushPayload);
+            }
+
+            const webClients = clients.filter(
+                (c) => Array.isArray(c.webPushSubscriptions) && c.webPushSubscriptions.length > 0
+            );
+            let webPushSent = 0;
+            if (webClients.length > 0) {
+                const webResults = await Promise.allSettled(
+                    webClients.map((client) => pushNotificationService.sendWebPushToUser(client, pushPayload))
+                );
+                for (const item of webResults) {
+                    if (item.status === 'fulfilled' && item.value?.sentCount > 0) {
+                        webPushSent += item.value.sentCount;
+                    }
+                }
+            }
+
+            const anyNativeSuccess = Boolean(nativeResult?.expo?.success || (nativeResult?.fcm?.successCount || 0) > 0);
+            if ((anyNativeSuccess || webPushSent > 0) && insertedIds.length > 0) {
+                await Notification.updateMany(
+                    { _id: { $in: insertedIds } },
+                    { $set: { sent: true, sentAt: new Date() } }
+                ).catch(() => {});
+            }
+
+            await AuditLog.create({
+                institution: instId,
+                user: req.user._id,
+                action: 'create',
+                entityType: 'Notification',
+                changes: {
+                    after: {
+                        type: 'funds_available',
+                        title,
+                        message,
+                        onlyVerified,
+                        totalClients: clients.length,
+                        nativeTokensTargeted: uniqueTokens.length,
+                        webPushSent,
+                        currentBalance,
+                    },
+                },
+                severity: 'medium',
+                metadata: { path: req.originalUrl, method: req.method },
+            }).catch(() => {});
+
+            res.json({
+                success: true,
+                message: `Notificação de saldo disponível enviada para ${clients.length} cliente(s).`,
+                data: {
+                    totalClients: clients.length,
+                    notifiedInApp: inserted.length,
+                    nativeTokensTargeted: uniqueTokens.length,
+                    webPushSent,
+                    currentBalance,
+                },
+            });
+        } catch (error) {
+            res.status(500).json({
+                success: false,
+                message: 'Erro ao notificar clientes sobre saldo disponível',
+                error: error.message,
+            });
+        }
+    }
+);
 
 export default router;
