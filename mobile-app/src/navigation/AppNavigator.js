@@ -48,49 +48,29 @@ function AuthNavigator() {
 import ProfileScreen from '../screens/Profile/ProfileScreen';
 import ClientPortfolioScreen from '../screens/Credit/ClientPortfolioScreen';
 import AgentRequestCreditScreen from '../screens/Credit/AgentRequestCreditScreen';
-import { Home, Users, Wallet, Activity, CreditCard, User, UserPlus, Briefcase } from 'lucide-react-native';
+import ModernTabBar from '../components/ModernTabBar';
+import { Home, Users, Wallet, Calculator, CreditCard, User, UserPlus } from 'lucide-react-native';
 
-const premiumTabOptions = {
+const modernTabScreenOptions = {
     headerShown: false,
-    tabBarShowLabel: true,
-    tabBarActiveTintColor: '#0284c7',
-    tabBarInactiveTintColor: '#94a3b8',
-    tabBarStyle: {
-        position: 'absolute',
-        bottom: 20,
-        left: 16,
-        right: 16,
-        elevation: 10,
-        backgroundColor: '#ffffff',
-        borderRadius: 24,
-        height: 68,
-        paddingBottom: 8,
-        paddingTop: 8,
-        shadowColor: '#0f172a',
-        shadowOffset: { width: 0, height: 12 },
-        shadowOpacity: 0.12,
-        shadowRadius: 24,
-        borderTopWidth: 0,
-        borderWidth: 1,
-        borderColor: 'rgba(241, 245, 249, 0.9)',
-    },
-    tabBarLabelStyle: {
-        fontSize: 11,
-        fontWeight: '700',
-        marginTop: 2,
-    }
+    tabBarHideOnKeyboard: true,
 };
 
 // Agent Navigator (Field Agents / Operadores)
 function AgentNavigator() {
     return (
-        <Tab.Navigator screenOptions={premiumTabOptions}>
+        <Tab.Navigator
+            screenOptions={modernTabScreenOptions}
+            tabBar={(props) => <ModernTabBar {...props} />}
+        >
             <Tab.Screen
                 name="AgentHome"
                 component={HomeScreen}
                 options={{
                     title: 'Início',
-                    tabBarIcon: ({ color, size }) => <Home color={color} size={22} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <Home color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                     headerShown: true,
                     headerTitle: 'Painel do Operador',
                     headerStyle: { backgroundColor: '#fcfcfc', elevation: 0, shadowOpacity: 0 },
@@ -101,7 +81,9 @@ function AgentNavigator() {
                 component={ClientPortfolioScreen}
                 options={{
                     title: 'Carteira',
-                    tabBarIcon: ({ color, size }) => <Users color={color} size={22} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <Users color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                     headerShown: false,
                 }}
             />
@@ -109,8 +91,10 @@ function AgentNavigator() {
                 name="AddClient"
                 component={RegisterScreen}
                 options={{
-                    title: 'Novo Cliente',
-                    tabBarIcon: ({ color, size }) => <UserPlus color={color} size={22} strokeWidth={2.5} />,
+                    title: 'Novo',
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <UserPlus color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                     headerShown: true,
                     headerTitle: 'Registar Cliente',
                     headerStyle: { backgroundColor: '#fcfcfc', elevation: 0, shadowOpacity: 0 },
@@ -121,7 +105,9 @@ function AgentNavigator() {
                 component={CollectionsScreen}
                 options={{
                     title: 'Cobranças',
-                    tabBarIcon: ({ color, size }) => <Wallet color={color} size={22} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <Wallet color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                     headerShown: true,
                     headerTitle: 'Minhas Cobranças',
                     headerStyle: { backgroundColor: '#fcfcfc', elevation: 0, shadowOpacity: 0 },
@@ -132,7 +118,9 @@ function AgentNavigator() {
                 component={ProfileScreen}
                 options={{
                     title: 'Perfil',
-                    tabBarIcon: ({ color, size }) => <User color={color} size={22} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <User color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                 }}
             />
         </Tab.Navigator>
@@ -159,13 +147,18 @@ function AgentStack() {
 // Client Tab Navigator
 function ClientTabNavigator() {
     return (
-        <Tab.Navigator screenOptions={premiumTabOptions}>
+        <Tab.Navigator
+            screenOptions={modernTabScreenOptions}
+            tabBar={(props) => <ModernTabBar {...props} />}
+        >
             <Tab.Screen
                 name="Home"
                 component={HomeScreen}
                 options={{
                     title: 'Início',
-                    tabBarIcon: ({ color, size }) => <Home color={color} size={24} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <Home color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                 }}
             />
             <Tab.Screen
@@ -173,7 +166,9 @@ function ClientTabNavigator() {
                 component={CreditSimulatorScreen}
                 options={{
                     title: 'Simular',
-                    tabBarIcon: ({ color, size }) => <Activity color={color} size={24} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <Calculator color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                 }}
             />
             <Tab.Screen
@@ -181,7 +176,9 @@ function ClientTabNavigator() {
                 component={MyCreditsScreen}
                 options={{
                     title: 'Créditos',
-                    tabBarIcon: ({ color, size }) => <CreditCard color={color} size={24} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <CreditCard color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                 }}
             />
             <Tab.Screen
@@ -189,7 +186,9 @@ function ClientTabNavigator() {
                 component={ProfileScreen}
                 options={{
                     title: 'Perfil',
-                    tabBarIcon: ({ color, size }) => <User color={color} size={24} strokeWidth={2.5} />,
+                    tabBarIcon: ({ color, size, focused }) => (
+                        <User color={color} size={size || 20} strokeWidth={focused ? 2.4 : 1.9} />
+                    ),
                 }}
             />
         </Tab.Navigator>

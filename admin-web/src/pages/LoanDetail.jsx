@@ -1062,14 +1062,33 @@ const LoanDetail = () => {
                                     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                                 }}
                                 className="ld-btn-action"
-                                style={{
-                                    background: 'rgba(56, 189, 248, 0.14)',
-                                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                                    color: '#38bdf8'
-                                }}
+                                style={
+                                    loan.contractStatus === 'pending_review'
+                                        ? {
+                                            background: 'rgba(245, 158, 11, 0.16)',
+                                            border: '1px solid rgba(245, 158, 11, 0.45)',
+                                            color: '#f59e0b'
+                                        }
+                                        : loan.contractStatus === 'rejected'
+                                            ? {
+                                                background: 'rgba(239, 68, 68, 0.14)',
+                                                border: '1px solid rgba(239, 68, 68, 0.4)',
+                                                color: '#ef4444'
+                                            }
+                                            : {
+                                                background: 'rgba(56, 189, 248, 0.14)',
+                                                border: '1px solid rgba(56, 189, 248, 0.35)',
+                                                color: '#38bdf8'
+                                            }
+                                }
                                 title="Visualizar Contrato Associado"
                             >
-                                <FiFileText size={16} /> Ver Contrato
+                                <FiFileText size={16} />{' '}
+                                {loan.contractStatus === 'pending_review'
+                                    ? 'Ver Contrato (Aprovar)'
+                                    : loan.contractStatus === 'rejected'
+                                        ? 'Ver Contrato (Rejeitado)'
+                                        : 'Ver Contrato'}
                             </button>
 
                             {/* Imprimir */}

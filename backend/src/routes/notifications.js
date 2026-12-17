@@ -5,6 +5,7 @@ import SubscriptionRequest from '../models/SubscriptionRequest.js';
 import User from '../models/User.js';
 import emailService from '../services/emailService.js';
 import webPushService from '../services/webPushService.js';
+import pushNotificationService from '../services/pushNotification.js';
 import { protect } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -272,12 +273,12 @@ router.get('/', protect, async (req, res) => {
 });
 
 // @route   POST /api/notifications/test
-// @desc    Enviar notificação de teste (In-App + Push Nativo/Web Push) ao utilizador autenticado
+// @desc    Enviar notificação de teste (In-App + Push Nativo/Web Push) ao utilizador autenticado com diagnósticos
 // @access  Private
 router.post('/test', protect, async (req, res) => {
     try {
         const instId = req.institutionId || req.institution?._id || req.user?.activeInstitution?._id || req.user?.institution?._id || req.user?.institution || null;
-        const notification = await Notification.create({
+        const notification = new Notification({
             user: req.user._id,
             institution: instId,
             type: 'general',
@@ -285,11 +286,41 @@ router.post('/test', protect, async (req, res) => {
             message: 'As notificações da aplicação TaquiMola estão activas e a funcionar correctamente.',
             metadata: { source: 'test' }
         });
+        notification.$locals = { skipAutoPush: true };
+        await notification.save();
+
+        const user = await User.findById(req.user._id).select('pushToken webPushSubscriptions');
+        const delivery = await pushNotificationService.sendToUser(req.user._id, {
+            title: notification.title,
+            message: notification.message,
+            metadata: {
+                ...(notification.metadata && typeof notification.metadata === 'object' ? notification.metadata : {}),
+                notificationId: String(notification._id),
+                type: notification.type
+            }
+        });
+
+        if (delivery?.success) {
+            const sentAt = new Date();
+            await Notification.updateOne({ _id: notification._id }, { sent: true, sentAt });
+            notification.sent = true;
+            notification.sentAt = sentAt;
+        }
 
         res.json({
             success: true,
             message: 'Notificação de teste enviada com sucesso.',
-            data: { notification }
+            data: {
+                notification,
+                diagnostics: {
+                    firebaseInitialized: pushNotificationService.initialized,
+                    vapidConfigured: Boolean(webPushService.getVapidPublicKey()),
+                    hasPushToken: Boolean(user?.pushToken),
+                    isExpoToken: Boolean(user?.pushToken && String(user.pushToken).startsWith('ExponentPushToken')),
+                    webPushSubscriptionsCount: Array.isArray(user?.webPushSubscriptions) ? user.webPushSubscriptions.length : 0,
+                    delivery
+                }
+            }
         });
     } catch (error) {
         res.status(500).json({

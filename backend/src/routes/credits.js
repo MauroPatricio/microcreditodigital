@@ -33,6 +33,7 @@ import CashTransaction from '../models/CashTransaction.js';
 import uploadCollateral from '../middleware/uploadCollateralMiddleware.js';
 import uploadCorrectionEvidence from '../middleware/uploadCorrectionEvidenceMiddleware.js';
 import uploadDisbursementProof from '../middleware/uploadDisbursementProofMiddleware.js';
+import uploadSignedContract from '../middleware/uploadSignedContractMiddleware.js';
 import emailService from '../services/emailService.js';
 import notificationService from '../services/notificationService.js';
 import Document from '../models/Document.js';
@@ -966,6 +967,15 @@ const handleDisbursementProofUpload = (req, res, next) => {
     });
 };
 
+const handleSignedContractUpload = (req, res, next) => {
+    uploadSignedContract.single('contractFile')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, message: err.message || 'Erro ao carregar o contrato assinado.' });
+        }
+        next();
+    });
+};
+
 // @route   GET /api/credits/:id
 // @desc    Obter detalhes de crédito
 // @access  Private
@@ -1727,10 +1737,14 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
             });
         }
 
-        // Gerar contrato automaticamente
+        // Gerar contrato automaticamente e disponibilizar ao cliente para assinatura
         const pdfBuffer = await contractService.generateContractPDF(credit._id);
         const fileName = `contract-${credit._id}-${Date.now()}.pdf`;
         const fileUrl = await contractService.uploadToLocal(pdfBuffer, fileName);
+
+        credit.signedContractUrl = fileUrl;
+        credit.contractStatus = 'pending_signature';
+        await credit.save();
 
         await Contract.create({
             credit: credit._id,
@@ -1738,7 +1752,7 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
             client: credit.client,
             contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
             fileUrl,
-            status: 'draft'
+            status: 'pending_signature'
         });
 
         // Enviar SMS de aprovação
@@ -2298,8 +2312,131 @@ router.post('/:id/sign-contract', protect, auditAction('Credit', 'sign_contract'
     }
 });
 
+// @route   POST /api/credits/:id/upload-signed-contract
+// @desc    Upload de contrato assinado manualmente pelo cliente (PDF ou Imagem) para análise/aprovação da microcrédito
+// @access  Private (Client / Authorized Staff)
+router.post('/:id/upload-signed-contract', protect, handleSignedContractUpload, auditAction('Credit', 'upload_signed_contract', 'high'), async (req, res) => {
+    try {
+        const credit = await Credit.findById(req.params.id);
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        }
+
+        const isClientOwner = credit.client?.toString() === req.user._id.toString();
+        const isStaff = ['owner', 'manager', 'admin', 'super_admin', 'supervisor', 'agent', 'representative'].includes(req.user.role);
+        if (!isClientOwner && !isStaff) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
+        }
+        if (!isClientOwner && !ensureSameCreditInstitution(credit, req, res)) return;
+
+        if (!['approved', 'active', 'overdue'].includes(credit.status)) {
+            return res.status(400).json({ success: false, message: 'O contrato só pode ser enviado após aprovação do crédito.' });
+        }
+        if (credit.contractStatus === 'signed') {
+            return res.status(400).json({ success: false, message: 'Este contrato já foi aprovado e assinado.' });
+        }
+        if (!req.file) {
+            return res.status(400).json({ success: false, message: 'Selecione o contrato assinado em formato PDF ou Imagem antes de enviar.' });
+        }
+
+        const now = new Date();
+        const fileUrl = `/uploads/contracts/signed/${req.file.filename}`;
+        const fileName = req.file.originalname || req.file.filename;
+        const mimeType = req.file.mimetype || 'application/pdf';
+
+        credit.contractStatus = 'pending_review';
+        credit.currentStage = 'signature';
+        credit.manualContractUpload = {
+            fileUrl,
+            fileName,
+            mimeType,
+            uploadedAt: now,
+            uploadedBy: req.user._id,
+            reviewStatus: 'pending',
+            rejectionReason: ''
+        };
+        credit.signatureData = {
+            timestamp: now,
+            ipAddress: req.ip,
+            userAgent: req.headers['user-agent'],
+            method: 'manual_upload'
+        };
+        credit.workflowHistory.push({
+            stage: 'signature',
+            action: 'contract_uploaded',
+            performedBy: req.user._id,
+            comment: `Contrato assinado manualmente enviado (${fileName}) a aguardar aprovação da microcrédito.`,
+            evidenceUrl: fileUrl,
+            evidenceName: fileName
+        });
+
+        await credit.save();
+
+        let contract = await Contract.findOne({ credit: credit._id });
+        if (!contract) {
+            let templateUrl = credit.signedContractUrl;
+            if (!templateUrl || templateUrl.startsWith('/uploads/contracts/signed/')) {
+                const pdfBuffer = await contractService.generateContractPDF(credit._id);
+                const templateFileName = `contract-${credit._id}-${Date.now()}.pdf`;
+                templateUrl = await contractService.uploadToLocal(pdfBuffer, templateFileName);
+            }
+            contract = await Contract.create({
+                credit: credit._id,
+                institution: credit.institution,
+                client: credit.client,
+                contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+                fileUrl: templateUrl,
+                signedFileUrl: fileUrl,
+                signedFileName: fileName,
+                signedFileMimeType: mimeType,
+                uploadedAt: now,
+                status: 'pending_review'
+            });
+        } else {
+            contract.signedFileUrl = fileUrl;
+            contract.signedFileName = fileName;
+            contract.signedFileMimeType = mimeType;
+            contract.uploadedAt = now;
+            contract.rejectionReason = '';
+            contract.status = 'pending_review';
+            await contract.save();
+        }
+
+        const staffUsers = await User.find({
+            institution: credit.institution,
+            role: { $in: ['owner', 'manager', 'admin', 'supervisor', 'approver'] },
+            isBlocked: { $ne: true }
+        }).select('_id');
+
+        await Promise.all(
+            staffUsers.map((staff) =>
+                createSafeNotification({
+                    user: staff._id,
+                    institution: credit.institution,
+                    type: 'document_update',
+                    title: 'Contrato Assinado Enviado',
+                    message: `O cliente enviou o contrato assinado referente ao processo #${credit.loanNumber || credit._id.toString().slice(-6).toUpperCase()} para validação e aprovação.`,
+                    metadata: { creditId: String(credit._id), link: `/loans/${credit._id}` }
+                })
+            )
+        );
+
+        res.json({
+            success: true,
+            message: 'Contrato assinado enviado com sucesso! Aguarde a validação da microcrédito.',
+            data: {
+                contractStatus: credit.contractStatus,
+                manualContractUpload: credit.manualContractUpload,
+                contract
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 // @route   POST /api/credits/:id/approve-contract
-// @desc    Aprovar contrato manualmente (Admin/Manager)
+// @desc    Aprovar contrato assinado manualmente (Admin/Manager)
 // @access  Private
 router.post('/:id/approve-contract', protect, authorize('owner', 'manager', 'admin', 'super_admin', 'supervisor', 'approver'), auditAction('Credit', 'approve_contract', 'high'), async (req, res) => {
     try {
@@ -2308,21 +2445,53 @@ router.post('/:id/approve-contract', protect, authorize('owner', 'manager', 'adm
         if (!credit) {
             return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         }
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
 
+        const now = new Date();
         credit.contractStatus = 'signed';
-        
+        if (credit.manualContractUpload?.fileUrl) {
+            credit.manualContractUpload.reviewStatus = 'approved';
+            credit.manualContractUpload.reviewedAt = now;
+            credit.manualContractUpload.reviewedBy = req.user._id;
+            credit.manualContractUpload.rejectionReason = '';
+            credit.signedContractUrl = credit.manualContractUpload.fileUrl;
+        }
+
         credit.workflowHistory.push({
             stage: 'signature',
             action: 'contract_signed',
             performedBy: req.user._id,
-            comment: 'Contrato aprovado/assinado manualmente pelo administrador.'
+            comment: 'Contrato assinado aprovado pela microcrédito.'
         });
 
         await credit.save();
 
+        await Contract.updateOne(
+            { credit: credit._id },
+            {
+                $set: {
+                    status: 'signed',
+                    signedAt: now,
+                    reviewedBy: req.user._id,
+                    reviewedAt: now,
+                    rejectionReason: ''
+                }
+            }
+        ).catch(() => {});
+
+        await createSafeNotification({
+            user: credit.client,
+            institution: credit.institution,
+            type: 'document_update',
+            title: 'Contrato Aprovado!',
+            message: `O contrato do seu crédito #${credit.loanNumber || credit._id.toString().slice(-6).toUpperCase()} foi aprovado pela instituição.`,
+            metadata: { creditId: String(credit._id) }
+        });
+
         res.json({
             success: true,
-            message: 'Contrato aprovado com sucesso'
+            message: 'Contrato aprovado com sucesso',
+            data: { contractStatus: credit.contractStatus }
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -2330,7 +2499,7 @@ router.post('/:id/approve-contract', protect, authorize('owner', 'manager', 'adm
 });
 
 // @route   POST /api/credits/:id/reject-contract
-// @desc    Rejeitar/Cancelar contrato (Admin/Manager)
+// @desc    Rejeitar contrato assinado para reenvio pelo cliente (Admin/Manager)
 // @access  Private
 router.post('/:id/reject-contract', protect, authorize('owner', 'manager', 'admin', 'super_admin', 'supervisor', 'approver'), auditAction('Credit', 'reject-contract', 'medium'), async (req, res) => {
     try {
@@ -2339,21 +2508,55 @@ router.post('/:id/reject-contract', protect, authorize('owner', 'manager', 'admi
         if (!credit) {
             return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
         }
+        if (!ensureSameCreditInstitution(credit, req, res)) return;
+
+        const now = new Date();
+        const reason = String(req.body?.reason || '').trim() || 'O contrato enviado não está conforme. Por favor baixe novamente, assine manualmente e reenvie.';
 
         credit.contractStatus = 'rejected';
-        
+        if (!credit.manualContractUpload) {
+            credit.manualContractUpload = {};
+        }
+        credit.manualContractUpload.reviewStatus = 'rejected';
+        credit.manualContractUpload.reviewedAt = now;
+        credit.manualContractUpload.reviewedBy = req.user._id;
+        credit.manualContractUpload.rejectionReason = reason;
+
         credit.workflowHistory.push({
             stage: 'signature',
             action: 'rejected',
             performedBy: req.user._id,
-            comment: 'Contrato rejeitado/cancelado pelo administrador.'
+            reason,
+            comment: `Contrato rejeitado pela microcrédito: ${reason}`
         });
 
         await credit.save();
 
+        await Contract.updateOne(
+            { credit: credit._id },
+            {
+                $set: {
+                    status: 'rejected',
+                    reviewedBy: req.user._id,
+                    reviewedAt: now,
+                    rejectionReason: reason
+                }
+            }
+        ).catch(() => {});
+
+        await createSafeNotification({
+            user: credit.client,
+            institution: credit.institution,
+            type: 'document_update',
+            title: 'Contrato Rejeitado — Reenvio Necessário',
+            message: `O seu contrato do crédito #${credit.loanNumber || credit._id.toString().slice(-6).toUpperCase()} foi rejeitado: ${reason}`,
+            metadata: { creditId: String(credit._id), rejectionReason: reason }
+        });
+
         res.json({
             success: true,
-            message: 'Contrato rejeitado com sucesso'
+            message: 'Contrato rejeitado e cliente notificado para reenvio.',
+            data: { contractStatus: credit.contractStatus, reason }
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

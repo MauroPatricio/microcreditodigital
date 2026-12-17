@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import jwt from 'jsonwebtoken';
 import Contract from '../models/Contract.js';
 import Credit from '../models/Credit.js';
 import contractService from '../services/contractService.js';
@@ -9,6 +10,48 @@ import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 
 const router = express.Router();
+
+const SIGNED_MIME_BY_EXT = {
+    '.pdf': 'application/pdf',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.heic': 'image/heic',
+    '.heif': 'image/heif'
+};
+
+const canAccessContract = (contract, req) => {
+    const isSuperAdmin = req.user.role === 'super_admin';
+    const isSameInst = req.institutionId && contract.institution?.toString() === req.institutionId.toString();
+    const isOwner = contract.client?.toString() === req.user._id.toString();
+    return isSuperAdmin || (isSameInst && (req.user.role !== 'client' || isOwner));
+};
+
+const allowBearerOrDownloadToken = (expectedKind) => (req, res, next) => {
+    const token = req.query?.downloadToken;
+    if (token) {
+        try {
+            const decoded = jwt.verify(String(token), process.env.JWT_SECRET);
+            if (
+                decoded?.purpose === 'contract_download' &&
+                String(decoded.contractId) === String(req.params.id) &&
+                decoded.kind === expectedKind
+            ) {
+                req.downloadTokenAuth = decoded;
+                return next();
+            }
+            return res.status(401).json({ success: false, message: 'Token de download inválido.' });
+        } catch (_err) {
+            return res.status(401).json({ success: false, message: 'Token de download expirado ou inválido.' });
+        }
+    }
+
+    return protect(req, res, (err) => {
+        if (err) return next(err);
+        return requireFeature('contracts')(req, res, next);
+    });
+};
 
 // @route   POST /api/contracts/webhook/signature
 // @desc    Webhook para atualização de status de assinatura (protegido por assinatura HMAC)
@@ -60,7 +103,124 @@ router.post('/webhook/signature', async (req, res) => {
     }
 });
 
+// @route   GET /api/contracts/:id/file
+// @desc    Download/Visualização autenticada do ficheiro PDF do contrato
+// @access  Private (Bearer ou downloadToken temporário)
+router.get('/:id/file', allowBearerOrDownloadToken('template'), async (req, res) => {
+    try {
+        const contract = await Contract.findById(req.params.id);
+        if (!contract) {
+            return res.status(404).json({ success: false, message: 'Contrato não encontrado' });
+        }
+
+        if (!req.downloadTokenAuth && !canAccessContract(contract, req)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
+        }
+
+        const disposition = req.query?.download === '1' ? 'attachment' : 'inline';
+        const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+        const cleaned = (contract.fileUrl || '').replace(/^\/+/, '');
+        const resolved = path.resolve(process.cwd(), cleaned);
+
+        if (!cleaned || !resolved.startsWith(uploadsRoot + path.sep) || !fs.existsSync(resolved)) {
+            const pdfBuffer = await contractService.generateContractPDF(contract.credit);
+            res.set({
+                'Content-Type': 'application/pdf',
+                'Content-Disposition': `${disposition}; filename="${contract.contractNumber || 'contrato'}.pdf"`,
+                'X-Content-Type-Options': 'nosniff'
+            });
+            return res.send(pdfBuffer);
+        }
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${disposition}; filename="${contract.contractNumber || 'contrato'}.pdf"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(resolved);
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao carregar PDF do contrato', error: error.message });
+    }
+});
+
+// @route   GET /api/contracts/:id/signed-file
+// @desc    Download/Visualização autenticada do contrato assinado enviado (PDF ou Imagem)
+// @access  Private (Bearer ou downloadToken temporário)
+router.get('/:id/signed-file', allowBearerOrDownloadToken('signed'), async (req, res) => {
+    try {
+        const contract = await Contract.findById(req.params.id);
+        if (!contract || !contract.signedFileUrl) {
+            return res.status(404).json({ success: false, message: 'Contrato assinado não encontrado' });
+        }
+
+        if (!req.downloadTokenAuth && !canAccessContract(contract, req)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+        const cleaned = String(contract.signedFileUrl || '').replace(/^\/+/, '');
+        const resolved = path.resolve(process.cwd(), cleaned);
+
+        if (!resolved.startsWith(uploadsRoot + path.sep) || !fs.existsSync(resolved)) {
+            return res.status(404).json({ success: false, message: 'Ficheiro do contrato assinado não encontrado no servidor.' });
+        }
+
+        const ext = path.extname(resolved).toLowerCase();
+        const contentType = contract.signedFileMimeType || SIGNED_MIME_BY_EXT[ext] || 'application/octet-stream';
+        const safeName = (contract.signedFileName || `${contract.contractNumber || 'contrato-assinado'}${ext || '.pdf'}`).replace(/["\r\n]/g, '');
+        const disposition = req.query?.download === '1' ? 'attachment' : 'inline';
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(resolved);
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao carregar contrato assinado', error: error.message });
+    }
+});
+
 router.use(protect, requireFeature('contracts'));
+
+// @route   POST /api/contracts/:id/download-token
+// @desc    Gerar token temporário para download direto no dispositivo móvel
+// @access  Private
+router.post('/:id/download-token', protect, async (req, res) => {
+    try {
+        const contract = await Contract.findById(req.params.id);
+        if (!contract) {
+            return res.status(404).json({ success: false, message: 'Contrato não encontrado' });
+        }
+
+        if (!canAccessContract(contract, req)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
+        }
+
+        const kind = req.body?.kind === 'signed' ? 'signed' : 'template';
+        if (kind === 'signed' && !contract.signedFileUrl) {
+            return res.status(404).json({ success: false, message: 'Ainda não existe contrato assinado enviado.' });
+        }
+
+        const token = jwt.sign(
+            {
+                purpose: 'contract_download',
+                contractId: String(contract._id),
+                kind,
+                userId: String(req.user._id)
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '5m' }
+        );
+
+        const endpoint = kind === 'signed' ? 'signed-file' : 'file';
+        res.json({
+            success: true,
+            data: {
+                token,
+                downloadPath: `/contracts/${contract._id}/${endpoint}?downloadToken=${encodeURIComponent(token)}&download=1`
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Erro ao gerar link de download', error: error.message });
+    }
+});
 
 // @route   POST /api/contracts/generate/:creditId
 // @desc    Gerar contrato PDF para um crédito
@@ -236,8 +396,9 @@ router.get('/credit/:creditId', protect, async (req, res) => {
             const statusMap = {
                 draft: 'draft',
                 pending_signature: 'pending_signature',
+                pending_review: 'pending_review',
                 signed: 'signed',
-                rejected: 'canceled'
+                rejected: 'rejected'
             };
             contract = await Contract.create({
                 credit: credit._id,
@@ -245,9 +406,43 @@ router.get('/credit/:creditId', protect, async (req, res) => {
                 client: credit.client,
                 contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
                 fileUrl: credit.signedContractUrl,
+                signedFileUrl: credit.manualContractUpload?.fileUrl,
+                signedFileName: credit.manualContractUpload?.fileName,
+                signedFileMimeType: credit.manualContractUpload?.mimeType,
+                uploadedAt: credit.manualContractUpload?.uploadedAt,
+                rejectionReason: credit.manualContractUpload?.rejectionReason,
                 status: statusMap[credit.contractStatus] || 'draft',
                 signedAt: credit.signatureData?.timestamp
             });
+            await contract.populate('client', 'name email phone identityDocument');
+        }
+
+        if (!contract && ['approved', 'active', 'overdue'].includes(credit.status)) {
+            const pdfBuffer = await contractService.generateContractPDF(credit._id);
+            const fileName = `contract-${credit._id}-${Date.now()}.pdf`;
+            const fileUrl = await contractService.uploadToLocal(pdfBuffer, fileName);
+            const statusMap = {
+                pending_signature: 'pending_signature',
+                pending_review: 'pending_review',
+                signed: 'signed',
+                rejected: 'rejected'
+            };
+            const targetContractStatus = statusMap[credit.contractStatus] || 'pending_signature';
+
+            contract = await Contract.create({
+                credit: credit._id,
+                institution: credit.institution,
+                client: credit.client,
+                contractNumber: `CONT-${credit._id.toString().slice(-6).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+                fileUrl,
+                status: targetContractStatus
+            });
+
+            credit.signedContractUrl = fileUrl;
+            if (!credit.contractStatus || credit.contractStatus === 'draft') {
+                credit.contractStatus = 'pending_signature';
+            }
+            await credit.save();
             await contract.populate('client', 'name email phone identityDocument');
         }
 
@@ -258,8 +453,20 @@ router.get('/credit/:creditId', protect, async (req, res) => {
             });
         }
 
+        // Sincronizar campos de upload manual caso o Credit possua envio não espelhado no Contract
+        if (credit.manualContractUpload?.fileUrl && !contract.signedFileUrl) {
+            contract.signedFileUrl = credit.manualContractUpload.fileUrl;
+            contract.signedFileName = credit.manualContractUpload.fileName;
+            contract.signedFileMimeType = credit.manualContractUpload.mimeType;
+            contract.uploadedAt = credit.manualContractUpload.uploadedAt;
+            contract.rejectionReason = credit.manualContractUpload.rejectionReason;
+            if (credit.contractStatus === 'pending_review') contract.status = 'pending_review';
+            if (credit.contractStatus === 'rejected') contract.status = 'rejected';
+            await contract.save();
+        }
+
         // Verificar se ficheiro PDF local existe no disco; se não existir, regenerar automaticamente
-        if (contract.fileUrl && contract.fileUrl.startsWith('/uploads/contracts/')) {
+        if (contract.fileUrl && contract.fileUrl.startsWith('/uploads/contracts/') && !contract.fileUrl.startsWith('/uploads/contracts/signed/')) {
             const cleanRelative = contract.fileUrl.replace(/^\//, '');
             const localPath = path.join(process.cwd(), cleanRelative);
             if (!fs.existsSync(localPath)) {
@@ -268,8 +475,10 @@ router.get('/credit/:creditId', protect, async (req, res) => {
                 const newFileUrl = await contractService.uploadToLocal(pdfBuffer, fileName);
                 contract.fileUrl = newFileUrl;
                 await contract.save();
-                credit.signedContractUrl = newFileUrl;
-                await credit.save();
+                if (!credit.manualContractUpload?.fileUrl) {
+                    credit.signedContractUrl = newFileUrl;
+                    await credit.save();
+                }
             }
         }
 
@@ -283,47 +492,6 @@ router.get('/credit/:creditId', protect, async (req, res) => {
             message: 'Erro ao obter contrato',
             error: error.message
         });
-    }
-});
-
-// @route   GET /api/contracts/:id/file
-// @desc    Download/Visualização autenticada do ficheiro PDF do contrato
-// @access  Private
-router.get('/:id/file', protect, async (req, res) => {
-    try {
-        const contract = await Contract.findById(req.params.id);
-        if (!contract) {
-            return res.status(404).json({ success: false, message: 'Contrato não encontrado' });
-        }
-
-        const isSuperAdmin = req.user.role === 'super_admin';
-        const isSameInst = req.institutionId && contract.institution?.toString() === req.institutionId.toString();
-        const isOwner = contract.client?.toString() === req.user._id.toString();
-
-        if (!isSuperAdmin && (!isSameInst || (req.user.role === 'client' && !isOwner))) {
-            return res.status(403).json({ success: false, message: 'Acesso negado a este contrato' });
-        }
-
-        const uploadsRoot = path.resolve(process.cwd(), 'uploads');
-        const cleaned = (contract.fileUrl || '').replace(/^\/+/, '');
-        const resolved = path.resolve(process.cwd(), cleaned);
-
-        if (!resolved.startsWith(uploadsRoot + path.sep) || !fs.existsSync(resolved)) {
-            const pdfBuffer = await contractService.generateContractPDF(contract.credit);
-            res.set({
-                'Content-Type': 'application/pdf',
-                'Content-Disposition': `inline; filename="${contract.contractNumber || 'contrato'}.pdf"`,
-                'X-Content-Type-Options': 'nosniff'
-            });
-            return res.send(pdfBuffer);
-        }
-
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename="${contract.contractNumber || 'contrato'}.pdf"`);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.sendFile(resolved);
-    } catch (error) {
-        res.status(500).json({ success: false, message: 'Erro ao carregar PDF do contrato', error: error.message });
     }
 });
 
