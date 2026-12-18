@@ -53,10 +53,36 @@ const Layout = ({ children }) => {
     const expiresAt = subscription?.expiresAt ? new Date(subscription.expiresAt) : null;
     const now = new Date();
     const remainingDays = expiresAt ? Math.ceil((expiresAt - now) / (1000 * 60 * 60 * 24)) : 0;
-    const isExpired =
-        (subscription?.status === 'expired' || (expiresAt && remainingDays <= 0)) &&
+    const blockedStatus = ['expired', 'cancelled', 'rejected', 'pending'].includes(subscription?.status);
+    const isSubscriptionBlocked =
+        (blockedStatus || (expiresAt && remainingDays <= 0)) &&
         user?.role !== 'super_admin';
     const isMySubscriptionPage = location.pathname === '/my-subscription';
+
+    const blockedCopy = (() => {
+        switch (subscription?.status) {
+            case 'pending':
+                return {
+                    title: 'Subscrição Aguardando Aprovação',
+                    message: 'O seu comprovativo de pagamento foi submetido e aguarda validação pelo Super Admin. Sem aprovação o acesso permanece bloqueado.'
+                };
+            case 'cancelled':
+                return {
+                    title: 'Subscrição Cancelada',
+                    message: 'A subscrição desta instituição encontra-se cancelada. Active ou renove um pacote em Minha Subscrição para retomar o acesso.'
+                };
+            case 'rejected':
+                return {
+                    title: 'Pagamento de Subscrição Rejeitado',
+                    message: 'O último pagamento submetido foi rejeitado. Por favor regularize o seu pacote em Minha Subscrição.'
+                };
+            default:
+                return {
+                    title: 'Subscrição Expirada',
+                    message: 'A subscrição da sua instituição terminou. Para continuar a utilizar todas as funcionalidades da plataforma de Microcrédito Digital, por favor, proceda à renovação.'
+                };
+        }
+    })();
 
     const initials = (user?.name || 'MC')
         .split(' ')
@@ -93,7 +119,7 @@ const Layout = ({ children }) => {
                     </div>
 
                     <div className="topbar-user">
-                        {subscription && !isExpired && user?.role !== 'super_admin' && remainingDays > 0 && (
+                        {subscription && !isSubscriptionBlocked && user?.role !== 'super_admin' && remainingDays > 0 && (
                             <Link
                                 to="/my-subscription"
                                 className="badge"
@@ -134,7 +160,7 @@ const Layout = ({ children }) => {
                 </header>
 
                 <main className="page-content">
-                    {isExpired && !isMySubscriptionPage && user?.role !== 'super_admin' ? (
+                    {isSubscriptionBlocked && !isMySubscriptionPage && user?.role !== 'super_admin' ? (
                         <div className="card" style={{
                             display: 'flex',
                             flexDirection: 'column',
@@ -157,17 +183,17 @@ const Layout = ({ children }) => {
                                 <FiLock size={34} color="#dc2626" />
                             </div>
                             <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '0.75rem', color: '#0f172a' }}>
-                                Subscrição Expirada
+                                {blockedCopy.title}
                             </h2>
                             <p style={{ color: '#64748b', fontSize: '14px', maxWidth: '480px', marginBottom: '1.75rem', lineHeight: 1.6 }}>
-                                A subscrição da sua instituição terminou. Para continuar a utilizar todas as funcionalidades da plataforma de Microcrédito Digital, por favor, proceda à renovação.
+                                {blockedCopy.message}
                             </p>
                             <button
                                 className="btn-primary"
                                 onClick={() => navigate('/my-subscription')}
                                 style={{ padding: '10px 24px', fontSize: '14px' }}
                             >
-                                Renovar Agora
+                                Gerir Subscrição
                             </button>
                         </div>
                     ) : (

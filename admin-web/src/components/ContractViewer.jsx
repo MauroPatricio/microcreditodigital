@@ -14,6 +14,13 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
     const [cacheKey, setCacheKey] = useState(Date.now());
     const [pdfBlobUrl, setPdfBlobUrl] = useState('');
     const [pdfLoading, setPdfLoading] = useState(false);
+    const [signedBlobUrl, setSignedBlobUrl] = useState('');
+    const [signedMimeType, setSignedMimeType] = useState('');
+    const [signedLoading, setSignedLoading] = useState(false);
+    const [activeDocTab, setActiveDocTab] = useState('template');
+    const [reviewing, setReviewing] = useState(false);
+    const [showRejectBox, setShowRejectBox] = useState(false);
+    const [rejectReason, setRejectReason] = useState('');
 
     useEffect(() => {
         if (creditId) {
@@ -57,6 +64,57 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
             }
         };
     }, [contract?._id, contract?.fileUrl, cacheKey]);
+
+    useEffect(() => {
+        if (contract?.signedFileUrl) {
+            setActiveDocTab('signed');
+        } else {
+            setActiveDocTab('template');
+        }
+    }, [contract?._id, contract?.signedFileUrl]);
+
+    useEffect(() => {
+        let activeSignedUrl = '';
+        let cancelled = false;
+
+        const loadSignedBlob = async () => {
+            if (!contract?._id || !contract?.signedFileUrl) {
+                setSignedBlobUrl('');
+                setSignedMimeType('');
+                return;
+            }
+            setSignedLoading(true);
+            try {
+                const res = await api.get(`/contracts/${contract._id}/signed-file`, {
+                    params: { v: cacheKey },
+                    responseType: 'blob'
+                });
+                if (!cancelled && res.data) {
+                    const mime = contract.signedFileMimeType || res.data.type || 'application/pdf';
+                    activeSignedUrl = URL.createObjectURL(res.data);
+                    setSignedBlobUrl(activeSignedUrl);
+                    setSignedMimeType(mime);
+                }
+            } catch (error) {
+                console.error('Erro ao carregar contrato assinado:', error);
+                if (!cancelled) {
+                    setSignedBlobUrl('');
+                    setSignedMimeType('');
+                }
+            } finally {
+                if (!cancelled) setSignedLoading(false);
+            }
+        };
+
+        loadSignedBlob();
+
+        return () => {
+            cancelled = true;
+            if (activeSignedUrl) {
+                URL.revokeObjectURL(activeSignedUrl);
+            }
+        };
+    }, [contract?._id, contract?.signedFileUrl, contract?.signedFileMimeType, cacheKey]);
 
     const fetchContract = async () => {
         setLoading(true);
@@ -142,10 +200,63 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
         }
     };
 
+    const handleApproveManualContract = async () => {
+        if (!creditId) return;
+        setReviewing(true);
+        setFeedback(null);
+        try {
+            const res = await api.post(`/credits/${creditId}/approve-contract`);
+            if (res.data.success) {
+                setShowRejectBox(false);
+                setRejectReason('');
+                setFeedback({ type: 'success', text: 'Contrato assinado aprovado com sucesso!' });
+                await fetchContract();
+                if (onUpdate) onUpdate();
+            }
+        } catch (error) {
+            setFeedback({
+                type: 'error',
+                text: error.response?.data?.message || 'Erro ao aprovar contrato.'
+            });
+        } finally {
+            setReviewing(false);
+        }
+    };
+
+    const handleRejectManualContract = async () => {
+        if (!creditId) return;
+        const cleanReason = rejectReason.trim();
+        if (!cleanReason) {
+            setFeedback({ type: 'error', text: 'Indique o motivo da rejeição para o cliente saber o que corrigir.' });
+            return;
+        }
+        setReviewing(true);
+        setFeedback(null);
+        try {
+            const res = await api.post(`/credits/${creditId}/reject-contract`, { reason: cleanReason });
+            if (res.data.success) {
+                setShowRejectBox(false);
+                setRejectReason('');
+                setFeedback({ type: 'success', text: 'Contrato rejeitado. O cliente foi notificado para reenviar.' });
+                await fetchContract();
+                if (onUpdate) onUpdate();
+            }
+        } catch (error) {
+            setFeedback({
+                type: 'error',
+                text: error.response?.data?.message || 'Erro ao rejeitar contrato.'
+            });
+        } finally {
+            setReviewing(false);
+        }
+    };
+
     const getStatusInfo = (status) => {
         switch (status) {
-            case 'signed': return { label: 'Assinado', color: '#10b981', icon: <FiCheckCircle /> };
+            case 'signed': return { label: 'Assinado & Aprovado', color: '#10b981', icon: <FiCheckCircle /> };
+            case 'pending_review': return { label: 'Aguarda Aprovação', color: '#f59e0b', icon: <FiClock /> };
             case 'pending_signature': return { label: 'Aguardando Assinatura', color: '#3b82f6', icon: <FiClock /> };
+            case 'rejected': return { label: 'Rejeitado', color: '#ef4444', icon: <FiXCircle /> };
             case 'canceled': return { label: 'Cancelado', color: '#ef4444', icon: <FiXCircle /> };
             default: return { label: 'Rascunho', color: '#f59e0b', icon: <FiFileText /> };
         }
@@ -255,6 +366,41 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                     </div>
                 )}
 
+                {contract.status === 'rejected' && contract.rejectionReason && (
+                    <div style={{
+                        marginBottom: '1rem',
+                        padding: '0.85rem 1rem',
+                        borderRadius: '10px',
+                        fontSize: '0.85rem',
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        color: '#fca5a5',
+                        border: '1px solid rgba(239, 68, 68, 0.35)'
+                    }}>
+                        <strong>Motivo da rejeição:</strong> {contract.rejectionReason}
+                    </div>
+                )}
+
+                {contract.signedFileUrl && (
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+                        <button
+                            type="button"
+                            onClick={() => setActiveDocTab('signed')}
+                            className={activeDocTab === 'signed' ? 'btn-primary' : 'btn-secondary'}
+                            style={{ fontSize: '0.84rem', padding: '0.45rem 0.9rem' }}
+                        >
+                            Contrato Assinado pelo Cliente
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveDocTab('template')}
+                            className={activeDocTab === 'template' ? 'btn-primary' : 'btn-secondary'}
+                            style={{ fontSize: '0.84rem', padding: '0.45rem 0.9rem' }}
+                        >
+                            Contrato Gerado (PDF)
+                        </button>
+                    </div>
+                )}
+
                 <div style={{
                     width: '100%',
                     height: embedded ? '480px' : '500px',
@@ -265,7 +411,34 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                     flexDirection: 'column',
                     overflow: 'hidden'
                 }}>
-                    {pdfLoading ? (
+                    {activeDocTab === 'signed' && contract.signedFileUrl ? (
+                        signedLoading ? (
+                            <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                                A carregar contrato assinado enviado pelo cliente...
+                            </div>
+                        ) : signedBlobUrl ? (
+                            String(signedMimeType).startsWith('image/') ? (
+                                <div style={{ width: '100%', height: '100%', overflow: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '1rem', background: '#0f172a' }}>
+                                    <img
+                                        src={signedBlobUrl}
+                                        alt={contract.signedFileName || 'Contrato assinado'}
+                                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '8px' }}
+                                    />
+                                </div>
+                            ) : (
+                                <iframe
+                                    key={`signed-${cacheKey}`}
+                                    src={signedBlobUrl}
+                                    style={{ width: '100%', height: '100%', border: 'none' }}
+                                    title="Contrato Assinado Enviado"
+                                />
+                            )
+                        ) : (
+                            <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                                Não foi possível pré-visualizar o contrato enviado.
+                            </div>
+                        )
+                    ) : pdfLoading ? (
                         <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
                             A carregar documento PDF seguro...
                         </div>
@@ -283,8 +456,113 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                     )}
                 </div>
 
+                {(contract.status === 'pending_review' || (contract.signedFileUrl && contract.status !== 'signed')) && (
+                    <div style={{
+                        marginTop: '1rem',
+                        padding: '1rem 1.15rem',
+                        borderRadius: '12px',
+                        background: 'rgba(245, 158, 11, 0.08)',
+                        border: '1px solid rgba(245, 158, 11, 0.3)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.75rem'
+                    }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                            <div>
+                                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--text-heading)' }}>
+                                    Validação do Contrato Assinado Manualmente
+                                </div>
+                                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                    Ficheiro enviado: {contract.signedFileName || 'contrato'} {contract.uploadedAt ? `· ${new Date(contract.uploadedAt).toLocaleString('pt-MZ')}` : ''}
+                                </div>
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={handleApproveManualContract}
+                                    disabled={reviewing}
+                                    className="btn-primary"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', background: '#10b981', border: 'none' }}
+                                >
+                                    <FiCheckCircle size={15} /> {reviewing ? 'A processar...' : 'Aprovar Contrato'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowRejectBox((prev) => !prev)}
+                                    disabled={reviewing}
+                                    className="btn-secondary"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                                >
+                                    <FiXCircle size={15} /> Rejeitar Contrato
+                                </button>
+                            </div>
+                        </div>
+
+                        {showRejectBox && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.25rem' }}>
+                                <textarea
+                                    rows={2}
+                                    value={rejectReason}
+                                    onChange={(e) => setRejectReason(e.target.value)}
+                                    placeholder="Indique o motivo da rejeição (ex.: assinatura ilegível, página incompleta)..."
+                                    style={{
+                                        width: '100%',
+                                        padding: '0.6rem 0.75rem',
+                                        borderRadius: '8px',
+                                        border: '1px solid var(--border-color)',
+                                        background: 'var(--bg-card)',
+                                        color: 'var(--text-main)',
+                                        fontSize: '0.85rem'
+                                    }}
+                                />
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setShowRejectBox(false); setRejectReason(''); }}
+                                        className="btn-secondary"
+                                        style={{ fontSize: '0.82rem', padding: '0.4rem 0.85rem' }}
+                                    >
+                                        Cancelar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleRejectManualContract}
+                                        disabled={reviewing}
+                                        className="btn-primary"
+                                        style={{ fontSize: '0.82rem', padding: '0.4rem 0.9rem', background: '#ef4444', border: 'none' }}
+                                    >
+                                        Confirmar Rejeição
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '0.75rem', marginTop: '1.25rem' }}>
-                    {pdfBlobUrl && (
+                    {activeDocTab === 'signed' && signedBlobUrl && (
+                        <>
+                            <a
+                                href={signedBlobUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn-secondary"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', textDecoration: 'none' }}
+                            >
+                                <FiExternalLink size={15} /> Abrir Assinado
+                            </a>
+                            <a
+                                href={signedBlobUrl}
+                                download={contract.signedFileName || `${contract.contractNumber || 'contrato-assinado'}`}
+                                className="btn-secondary"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', textDecoration: 'none' }}
+                            >
+                                <FiDownload size={15} /> Baixar Assinado
+                            </a>
+                        </>
+                    )}
+
+                    {activeDocTab === 'template' && pdfBlobUrl && (
                         <>
                             <a
                                 href={pdfBlobUrl}
@@ -306,7 +584,7 @@ const ContractViewer = ({ creditId, loanNumber, clientName, onUpdate, embedded =
                         </>
                     )}
 
-                    {(contract.status === 'draft' || contract.status === 'pending_signature') && (
+                    {(contract.status === 'draft' || contract.status === 'pending_signature' || contract.status === 'rejected') && (
                         <button
                             type="button"
                             onClick={handleGenerate}

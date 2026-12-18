@@ -121,6 +121,9 @@ const InstitutionManagement = () => {
 
     const getSubscriptionStatus = (sub) => {
         if (!sub || !sub.expiresAt) return { label: 'Sem Subscrição', color: 'var(--text-muted)' };
+        if (sub.status === 'cancelled') return { label: 'Cancelada', color: 'var(--danger)' };
+        if (sub.status === 'rejected') return { label: 'Rejeitada', color: 'var(--danger)' };
+        if (sub.status === 'pending') return { label: 'Pendente', color: 'var(--warning)' };
         const now = new Date();
         const exp = new Date(sub.expiresAt);
         if (sub.status === 'expired' || exp < now) {

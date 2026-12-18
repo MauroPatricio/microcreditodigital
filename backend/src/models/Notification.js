@@ -31,6 +31,7 @@ const notificationSchema = new mongoose.Schema({
             'document_update',
             'account_verified',
             'bonus_received',
+            'funds_available',
             'general'
         ],
         required: true
@@ -82,7 +83,7 @@ notificationSchema.pre('save', function (next) {
 
 // Disparar Push Notification automaticamente apenas na criação (não ao marcar como lida)
 notificationSchema.post('save', function (doc, next) {
-    if (doc.$locals?.wasNew) {
+    if (doc.$locals?.wasNew && !doc.$locals?.skipAutoPush) {
         (async () => {
             try {
                 const { default: pushService } = await import('../services/pushNotification.js');

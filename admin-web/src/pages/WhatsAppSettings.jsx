@@ -4,26 +4,39 @@ import { FiMessageSquare, FiPlus, FiSave, FiTrash2, FiClock, FiSettings, FiCheck
 import api from '../api';
 import Modal from '../components/Modal';
 import WhatsAppConnect from '../components/WhatsAppConnect';
+import { useAuth } from '../context/AuthContext';
 
 const WhatsAppSettings = () => {
+    const { user, hasFeature, isSubscriptionBlocked } = useAuth();
+    const canUseWhatsApp = user?.role === 'super_admin' || (!isSubscriptionBlocked && hasFeature('whatsapp'));
+
     const [activeTab, setActiveTab] = useState('connect'); // 'connect' | 'templates'
     const [templates, setTemplates] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [templatesError, setTemplatesError] = useState(null);
     const [saving, setSaving] = useState(false);
     const [editingTemplate, setEditingTemplate] = useState(null);
     const [modal, setModal] = useState({ isOpen: false, title: '', message: '', type: 'error' });
 
     useEffect(() => {
+        if (!canUseWhatsApp) {
+            setLoading(false);
+            return;
+        }
         fetchTemplates();
-    }, []);
+    }, [canUseWhatsApp]);
 
     const fetchTemplates = async () => {
         try {
             const response = await api.get('/whatsapp/templates');
+            setTemplatesError(null);
             setTemplates(response.data.data);
             setLoading(false);
         } catch (error) {
-            console.error('Erro ao buscar templates:', error);
+            setTemplatesError(
+                error.response?.data?.message ||
+                'Não foi possível carregar os templates de WhatsApp.'
+            );
             setLoading(false);
         }
     };
@@ -174,10 +187,37 @@ const WhatsAppSettings = () => {
                 {/* Conteúdo Aba 2: Templates de Mensagens */}
                 {activeTab === 'templates' && (
                     <div style={{ display: 'grid', gridTemplateColumns: editingTemplate ? '1fr 450px' : '1fr', gap: '2.5rem', alignItems: 'start' }}>
+                        {templatesError && (
+                            <div style={{
+                                gridColumn: '1 / -1',
+                                padding: '1rem 1.25rem',
+                                borderRadius: '14px',
+                                background: 'rgba(244, 63, 94, 0.12)',
+                                border: '1px solid rgba(244, 63, 94, 0.3)',
+                                color: 'var(--danger)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.75rem',
+                                fontWeight: 600
+                            }}>
+                                <FiAlertCircle size={20} style={{ flexShrink: 0 }} />
+                                <span>{templatesError}</span>
+                            </div>
+                        )}
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '1.5rem' }}>
                             {loading ? (
                                 <div style={{ display: 'flex', justifyContent: 'center', padding: '4rem', gridColumn: '1/-1' }}>
                                     <div className="spinner" style={{ width: '40px', height: '40px', border: '3px solid var(--primary)', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
+                                </div>
+                            ) : !canUseWhatsApp ? (
+                                <div className="glass" style={{ gridColumn: '1/-1', textAlign: 'center', padding: '4rem 2rem', borderRadius: '24px', background: 'var(--bg-card)', border: '1px solid var(--border-light)' }}>
+                                    <FiAlertCircle size={40} style={{ color: 'var(--warning)', marginBottom: '1rem' }} />
+                                    <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '0.5rem', color: 'var(--text-heading)' }}>Modelos indisponíveis</h3>
+                                    <p style={{ color: 'var(--text-muted)' }}>
+                                        {isSubscriptionBlocked
+                                            ? 'Regularize a sua subscrição em Minha Subscrição para gerir os modelos de WhatsApp.'
+                                            : 'Os modelos de WhatsApp não estão incluídos no seu pacote actual.'}
+                                    </p>
                                 </div>
                             ) : templates.length === 0 ? (
                                 <div className="glass" style={{ gridColumn: '1/-1', textAlign: 'center', padding: '5rem 2rem', borderRadius: '24px', background: 'var(--bg-card)', border: '1px solid var(--border-light)' }}>

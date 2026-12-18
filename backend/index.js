@@ -64,7 +64,10 @@ app.use(compression());
 const normalizeOrigin = (value) => String(value || '').trim().replace(/\/+$/, '');
 const defaultProductionOrigins = [
     'https://microcredito.gestaomodernaonline.com',
-    'https://www.microcredito.gestaomodernaonline.com'
+    'https://www.microcredito.gestaomodernaonline.com',
+    'https://cliente.gestaomodernaonline.com',
+    'http://cliente.gestaomodernaonline.com',
+    'https://www.cliente.gestaomodernaonline.com'
 ];
 const configuredOrigins = (process.env.CORS_ORIGINS || process.env.CLIENT_URL || '')
     .split(',')

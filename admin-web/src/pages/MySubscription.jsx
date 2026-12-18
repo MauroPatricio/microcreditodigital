@@ -208,7 +208,7 @@ const MySubscription = () => {
 
     const activeAccounts = (paymentConfig?.paymentAccounts || []).filter((a) => a.isActive !== false);
     const subStatus = institution?.subscription?.status || 'active';
-    const isExpired = subStatus === 'expired' || subStatus === 'rejected' || remainingDays <= 0;
+    const isExpired = ['expired', 'cancelled', 'rejected', 'pending'].includes(subStatus) || remainingDays <= 0;
 
     return (
         <Layout>
@@ -315,9 +315,15 @@ const MySubscription = () => {
                                 {institution?.subscription?.packageName || institution?.subscription?.plan || 'Trial'}
                             </h2>
                             <div style={{ marginTop: '0.4rem' }}>
-                                {isExpired
-                                    ? <span className="badge badge-danger">Expirado / Bloqueado</span>
-                                    : <span className="badge badge-success">Activo & Regularizado</span>}
+                                {subStatus === 'cancelled'
+                                    ? <span className="badge badge-danger">Cancelada / Bloqueada</span>
+                                    : subStatus === 'pending'
+                                        ? <span className="badge badge-warning">Aguardando Aprovação</span>
+                                        : subStatus === 'rejected'
+                                            ? <span className="badge badge-danger">Pagamento Rejeitado</span>
+                                            : isExpired
+                                                ? <span className="badge badge-danger">Expirado / Bloqueado</span>
+                                                : <span className="badge badge-success">Activo & Regularizado</span>}
                             </div>
                         </div>
 

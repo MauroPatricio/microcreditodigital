@@ -872,6 +872,9 @@ router.put('/:id/subscription', protect, authorize('super_admin'), async (req, r
             expiresAt: newExpiresAt,
             lastPaymentDate: now,
         };
+        if ((status || 'active') === 'active') {
+            inst.isActive = true;
+        }
         await inst.save();
 
         res.json({
@@ -888,14 +891,17 @@ router.put('/:id/subscription', protect, authorize('super_admin'), async (req, r
 router.put('/:id/status', protect, authorize('super_admin'), async (req, res) => {
     try {
         const { isActive } = req.body;
-        const inst = await Institution.findByIdAndUpdate(
-            req.params.id,
-            { isActive: Boolean(isActive) },
-            { new: true }
-        );
+        const inst = await Institution.findById(req.params.id);
         if (!inst) {
             return res.status(404).json({ success: false, message: 'Instituição não encontrada.' });
         }
+        inst.isActive = Boolean(isActive);
+        if (inst.isActive && inst.subscription?.status === 'cancelled') {
+            const now = new Date();
+            const hasValidExpiry = inst.subscription.expiresAt && new Date(inst.subscription.expiresAt) > now;
+            inst.subscription.status = hasValidExpiry ? 'active' : 'expired';
+        }
+        await inst.save();
         res.json({ success: true, data: inst });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

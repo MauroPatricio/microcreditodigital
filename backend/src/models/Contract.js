@@ -23,10 +23,32 @@ const contractSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['draft', 'pending_signature', 'signed', 'expired', 'canceled'],
+        enum: ['draft', 'pending_signature', 'pending_review', 'signed', 'rejected', 'expired', 'canceled'],
         default: 'draft'
     },
     fileUrl: {
+        type: String
+    },
+    signedFileUrl: {
+        type: String
+    },
+    signedFileName: {
+        type: String
+    },
+    signedFileMimeType: {
+        type: String
+    },
+    uploadedAt: {
+        type: Date
+    },
+    reviewedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+    },
+    reviewedAt: {
+        type: Date
+    },
+    rejectionReason: {
         type: String
     },
     cloudinaryId: {

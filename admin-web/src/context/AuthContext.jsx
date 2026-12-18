@@ -135,8 +135,18 @@ export const AuthProvider = ({ children }) => {
         return features.includes(featureCode);
     };
 
+    const isSubscriptionBlocked = (() => {
+        if (!user || user.role === 'super_admin') return false;
+        const inst = user.activeInstitution || user.institution;
+        const sub = inst?.subscription;
+        if (!sub) return false;
+        const blockedStatus = ['expired', 'cancelled', 'rejected', 'pending'].includes(sub.status);
+        const isDateExpired = sub.expiresAt ? new Date(sub.expiresAt) < new Date() : false;
+        return blockedStatus || isDateExpired;
+    })();
+
     return (
-        <AuthContext.Provider value={{ user, login, logout, updateUser, completeFirstAccessPassword, loading, hasRole, hasPermission, hasFeature }}>
+        <AuthContext.Provider value={{ user, login, logout, updateUser, completeFirstAccessPassword, loading, hasRole, hasPermission, hasFeature, isSubscriptionBlocked }}>
             {children}
         </AuthContext.Provider>
     );

@@ -24,8 +24,16 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
     const now = new Date();
     const remainingDays = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / (1000 * 60 * 60 * 24))) : 0;
     const isExpired =
-        (subscription?.status === 'expired' || subscription?.status === 'pending' || subscription?.status === 'rejected' || (expiresAt && remainingDays <= 0)) &&
+        (['expired', 'cancelled', 'pending', 'rejected'].includes(subscription?.status) || (expiresAt && remainingDays <= 0)) &&
         user?.role !== 'super_admin';
+    const blockedLabel =
+        subscription?.status === 'cancelled'
+            ? 'Cancelada'
+            : subscription?.status === 'pending'
+                ? 'Pendente'
+                : subscription?.status === 'rejected'
+                    ? 'Rejeitada'
+                    : 'Expirada';
 
     React.useEffect(() => {
         if (!user) return;
@@ -67,7 +75,7 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 { name: 'Empréstimos', icon: <FiBriefcase size={17} />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans' },
                 { name: 'Modelos de Contratos', icon: <FiFileText size={17} />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
                 { name: 'Cobranças e Pagamentos', icon: <FiDollarSign size={17} />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
-                { name: 'Gestão de Risco', icon: <FiShield size={17} />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'] },
+                { name: 'Gestão de Risco', icon: <FiShield size={17} />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'], feature: 'risk_management' },
             ]
         },
         {
@@ -220,7 +228,7 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                                         : (subscription?.packageName || subscription?.plan || 'Subscrição')}
                                 </div>
                                 <div style={{ fontSize: '12px', fontWeight: 700, color: daysColor }}>
-                                    {isExpired ? 'Expirada' : `${remainingDays} ${remainingDays === 1 ? 'dia restante' : 'dias restantes'}`}
+                                    {isExpired ? blockedLabel : `${remainingDays} ${remainingDays === 1 ? 'dia restante' : 'dias restantes'}`}
                                 </div>
                             </div>
                             <span style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 600, flexShrink: 0 }}>Gerir →</span>

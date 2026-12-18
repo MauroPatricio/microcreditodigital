@@ -55,7 +55,7 @@ export default function WelcomeScreen({ navigation }) {
                             style={[
                                 styles.logoFrame,
                                 {
-                                    backgroundColor: colors.surface,
+                                    backgroundColor: '#FFFFFF',
                                     borderColor: colors.border,
                                     shadowColor: colors.shadow,
                                 },
@@ -171,12 +171,13 @@ const styles = StyleSheet.create({
         marginBottom: spacing.xl,
     },
     logoFrame: {
-        width: 84,
-        height: 84,
-        borderRadius: 24,
+        width: 176,
+        height: 70,
+        borderRadius: 20,
         borderWidth: 1,
         justifyContent: 'center',
         alignItems: 'center',
+        overflow: 'hidden',
         marginBottom: spacing.md,
         shadowOffset: { width: 0, height: 10 },
         shadowOpacity: 0.12,
@@ -184,9 +185,8 @@ const styles = StyleSheet.create({
         elevation: 4,
     },
     logo: {
-        width: 56,
-        height: 56,
-        borderRadius: 14,
+        width: 160,
+        height: 160,
     },
     brandName: {
         fontSize: typography.size.xxxl,

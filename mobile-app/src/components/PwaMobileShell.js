@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Platform, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
-import { Bell, X, Smartphone } from 'lucide-react-native';
+import { Bell, X, Smartphone, Download } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import {
     isWebPushSupported,
@@ -11,14 +11,42 @@ import {
 
 const PUSH_BANNER_DISMISSED_KEY = 'taquimola_push_banner_dismissed';
 const IOS_BANNER_DISMISSED_KEY = 'taquimola_ios_install_dismissed';
+const ANDROID_INSTALL_DISMISSED_KEY = 'taquimola_android_install_dismissed';
 
-function isIosSafariBrowser() {
+function isStandaloneDisplayMode() {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+        window.matchMedia?.('(display-mode: standalone)')?.matches ||
+        window.navigator?.standalone === true
+    );
+}
+
+function isIosDevice() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
     const ua = navigator.userAgent || '';
-    const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
-    const isSafari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
-    return isIos && isSafari && !isStandalone;
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isIosSafariBrowser() {
+    if (!isIosDevice() || isStandaloneDisplayMode()) return false;
+    const ua = navigator.userAgent || '';
+    return /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
+}
+
+function getSessionFlag(key) {
+    try {
+        return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function setSessionFlag(key) {
+    try {
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(key, '1');
+        }
+    } catch {}
 }
 
 export default function PwaMobileShell({ children }) {
@@ -32,22 +60,15 @@ export default function PwaMobileShell({ children }) {
 function WebPwaShell({ children }) {
     const { isAuthenticated } = useAuth();
     const [permission, setPermission] = useState(() => getWebPushPermission());
-    const [dismissedPush, setDismissedPush] = useState(() => {
-        try {
-            return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PUSH_BANNER_DISMISSED_KEY) === '1';
-        } catch {
-            return false;
-        }
-    });
-    const [dismissedIos, setDismissedIos] = useState(() => {
-        try {
-            return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(IOS_BANNER_DISMISSED_KEY) === '1';
-        } catch {
-            return false;
-        }
-    });
+    const [dismissedPush, setDismissedPush] = useState(() => getSessionFlag(PUSH_BANNER_DISMISSED_KEY));
+    const [dismissedIos, setDismissedIos] = useState(() => getSessionFlag(IOS_BANNER_DISMISSED_KEY));
+    const [dismissedAndroid, setDismissedAndroid] = useState(() => getSessionFlag(ANDROID_INSTALL_DISMISSED_KEY));
+    const [deferredPrompt, setDeferredPrompt] = useState(null);
+    const [installingApp, setInstallingApp] = useState(false);
+    const [isStandalone, setIsStandalone] = useState(() => isStandaloneDisplayMode());
     const [subscribing, setSubscribing] = useState(false);
-    const [showIosTip] = useState(() => isIosSafariBrowser());
+    const [showIosBanner] = useState(() => isIosDevice() && !isStandaloneDisplayMode());
+    const [iosSafari] = useState(() => isIosSafariBrowser());
 
     useEffect(() => {
         if (!isAuthenticated || !isWebPushSupported()) return;
@@ -57,6 +78,29 @@ function WebPwaShell({ children }) {
             syncWebPushIfGranted();
         }
     }, [isAuthenticated]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+
+        const handleBeforeInstallPrompt = (e) => {
+            e.preventDefault();
+            setDeferredPrompt(e);
+        };
+
+        const handleAppInstalled = () => {
+            setDeferredPrompt(null);
+            setIsStandalone(true);
+            setDismissedAndroid(true);
+        };
+
+        window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+        window.addEventListener('appinstalled', handleAppInstalled);
+
+        return () => {
+            window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+            window.removeEventListener('appinstalled', handleAppInstalled);
+        };
+    }, []);
 
     const handleEnableNotifications = async () => {
         setSubscribing(true);
@@ -73,25 +117,40 @@ function WebPwaShell({ children }) {
         }
     };
 
+    const handleInstallAndroidApp = async () => {
+        if (!deferredPrompt || installingApp) return;
+        setInstallingApp(true);
+        try {
+            deferredPrompt.prompt();
+            const choiceResult = await deferredPrompt.userChoice;
+            if (choiceResult?.outcome === 'accepted') {
+                setDeferredPrompt(null);
+                setDismissedAndroid(true);
+            }
+        } catch (err) {
+            console.warn('Erro ao solicitar instalação PWA:', err?.message || err);
+        } finally {
+            setInstallingApp(false);
+        }
+    };
+
     const handleDismissPush = () => {
         setDismissedPush(true);
-        try {
-            if (typeof sessionStorage !== 'undefined') {
-                sessionStorage.setItem(PUSH_BANNER_DISMISSED_KEY, '1');
-            }
-        } catch {}
+        setSessionFlag(PUSH_BANNER_DISMISSED_KEY);
     };
 
     const handleDismissIos = () => {
         setDismissedIos(true);
-        try {
-            if (typeof sessionStorage !== 'undefined') {
-                sessionStorage.setItem(IOS_BANNER_DISMISSED_KEY, '1');
-            }
-        } catch {}
+        setSessionFlag(IOS_BANNER_DISMISSED_KEY);
+    };
+
+    const handleDismissAndroid = () => {
+        setDismissedAndroid(true);
+        setSessionFlag(ANDROID_INSTALL_DISMISSED_KEY);
     };
 
     const showPushBanner = isAuthenticated && isWebPushSupported() && permission === 'default' && !dismissedPush;
+    const showAndroidBanner = Boolean(deferredPrompt) && !isStandalone && !dismissedAndroid;
 
     return (
         <View style={styles.outerWrapper}>
@@ -121,11 +180,38 @@ function WebPwaShell({ children }) {
                     </View>
                 )}
 
-                {showIosTip && !dismissedIos && (
+                {showAndroidBanner && (
+                    <View style={styles.installBanner}>
+                        <View style={styles.installIconWrap}>
+                            <Download size={16} color="#047857" />
+                        </View>
+                        <Text style={styles.installText} numberOfLines={2}>
+                            Instale o aplicativo TaquiMola no seu dispositivo para acesso rápido
+                        </Text>
+                        <TouchableOpacity
+                            style={styles.installBtn}
+                            onPress={handleInstallAndroidApp}
+                            disabled={installingApp}
+                        >
+                            {installingApp ? (
+                                <ActivityIndicator size="small" color="#fff" />
+                            ) : (
+                                <Text style={styles.installBtnText}>Instalar</Text>
+                            )}
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={handleDismissAndroid} style={styles.closeBtn} accessibilityLabel="Fechar">
+                            <X size={16} color="#64748b" />
+                        </TouchableOpacity>
+                    </View>
+                )}
+
+                {showIosBanner && !dismissedIos && (
                     <View style={styles.iosBanner}>
                         <Smartphone size={15} color="#0369a1" />
                         <Text style={styles.iosText}>
-                            No iPhone, toque em Partilhar → Adicionar ao ecrã principal para usar como app e receber notificações.
+                            {iosSafari
+                                ? 'No iPhone/iPad, toque em Partilhar → Adicionar ao ecrã principal para instalar como app e receber notificações.'
+                                : 'Para instalar no iPhone/iPad, abra este link no Safari e toque em Partilhar → Adicionar ao ecrã principal.'}
                         </Text>
                         <TouchableOpacity onPress={handleDismissIos} style={styles.closeBtn} accessibilityLabel="Fechar">
                             <X size={15} color="#0369a1" />
@@ -190,6 +276,43 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     activateBtnText: {
+        color: '#ffffff',
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    installBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#ecfdf5',
+        borderBottomWidth: 1,
+        borderBottomColor: '#a7f3d0',
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        gap: 8,
+    },
+    installIconWrap: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        backgroundColor: '#d1fae5',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    installText: {
+        flex: 1,
+        fontSize: 12,
+        color: '#065f46',
+        fontWeight: '600',
+    },
+    installBtn: {
+        backgroundColor: '#059669',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 8,
+        minWidth: 64,
+        alignItems: 'center',
+    },
+    installBtnText: {
         color: '#ffffff',
         fontSize: 12,
         fontWeight: '700',

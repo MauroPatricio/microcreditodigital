@@ -33,13 +33,21 @@ import {
   FiBell,
   FiAward,
   FiCpu,
-  FiMenu
+  FiMenu,
+  FiExternalLink,
+  FiCopy
 } from 'react-icons/fi';
 import './LandingPage.css';
 
+const CLIENT_PWA_URL = 'https://cliente.gestaomodernaonline.com/';
+
 export default function LandingPage() {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, setTheme } = useTheme();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    setTheme('dark', false);
+  }, []);
 
   // Mobile Menu state
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -88,12 +96,16 @@ export default function LandingPage() {
     {
       name: 'Premium',
       slug: 'premium',
-      description: 'Suite completa com App Mobile, WhatsApp automático, SMS e Multi-Instituição.',
+      description: 'Suite completa com Retenção na Fonte (e-SISTAFE), Gestão de Risco, Pacotes & Promoções, App Mobile & PWA (iOS/Android), WhatsApp automático e Multi-Instituição.',
       price: 5000,
       currency: 'MT',
       isFeatured: true,
       limits: { maxUsers: 0, maxClients: 0, maxActiveLoans: 0 },
-      features: ['dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents', 'reports', 'commissions', 'communication', 'whatsapp', 'sms', 'audit', 'rbac', 'mobile_app', 'multi_institution']
+      features: [
+        'dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents',
+        'reports', 'commissions', 'communication', 'whatsapp', 'sms', 'audit', 'rbac',
+        'mobile_app', 'multi_institution', 'marketing', 'risk_management', 'esistafe_retention'
+      ]
     }
   ]);
 
@@ -112,9 +124,11 @@ export default function LandingPage() {
     sms: 'Notificações SMS',
     audit: 'Auditoria & Logs de Segurança',
     rbac: 'Perfis & Permissões RBAC',
-    mobile_app: 'Aplicação Mobile Android',
+    mobile_app: 'Aplicação Mobile & PWA (iOS & Android)',
     multi_institution: 'Multi-Instituição & Filiais',
-    marketing: 'Gestão de Campanhas'
+    marketing: 'Gestão de Pacotes & Promoções',
+    risk_management: 'Gestão de Risco & Limites Inteligentes',
+    esistafe_retention: 'Retenção na Fonte (e-SISTAFE)'
   };
 
   useEffect(() => {
@@ -134,6 +148,16 @@ export default function LandingPage() {
   // Modals
   const [showAppModal, setShowAppModal] = useState(false);
   const [showDemoModal, setShowDemoModal] = useState(false);
+  const [copiedAppLink, setCopiedAppLink] = useState(false);
+
+  const handleCopyPwaLink = () => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(CLIENT_PWA_URL).then(() => {
+        setCopiedAppLink(true);
+        setTimeout(() => setCopiedAppLink(false), 2500);
+      }).catch(() => {});
+    }
+  };
 
   // Lead Form state
   const [leadEmail, setLeadEmail] = useState('');
@@ -758,6 +782,7 @@ export default function LandingPage() {
           <div>
             <h4 className="footer-col-title">Acesso Rápido</h4>
             <ul className="footer-links">
+              <li><a href={CLIENT_PWA_URL} target="_blank" rel="noopener noreferrer" className="footer-link">App Cliente (iOS & Android)</a></li>
               <li><Link to="/login" className="footer-link">Entrar no Painel</Link></li>
               <li><Link to="/register-owner" className="footer-link">Registar Instituição</Link></li>
               <li><Link to="/privacy" className="footer-link">Política de Privacidade</Link></li>
@@ -791,41 +816,64 @@ export default function LandingPage() {
         </div>
       </footer>
 
-      {/* MODAL: APP DOWNLOAD */}
+      {/* MODAL: APP DOWNLOAD (PWA iOS & Android) */}
       {showAppModal && (
         <div className="modal-overlay" onClick={() => setShowAppModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <button className="modal-close-btn" onClick={() => setShowAppModal(false)}>
               <FiX />
             </button>
-            <h3 className="modal-title">Descarregar App Cliente</h3>
+            <h3 className="modal-title">App Cliente TaquiMola (iOS & Android)</h3>
             <p className="modal-subtitle">
-              Disponível para Android. Aceda ao seu microcrédito e pagamentos no telemóvel.
+              Instale directamente no telemóvel pelo navegador, sem precisar da App Store ou Play Store.
             </p>
 
-            <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-light)', padding: '1.5rem', borderRadius: '16px', textCenter: 'center', marginBottom: '1.5rem' }}>
-              <div style={{ fontSize: '3rem', color: '#3b82f6', marginBottom: '0.5rem' }}>📱</div>
-              <div style={{ fontWeight: 700, color: 'var(--text-heading)', marginBottom: '0.25rem' }}>
-                Microcrédito Digital Mobile APK
+            <div style={{ background: 'rgba(59,130,246,0.06)', border: '1px solid var(--border-light)', padding: '1.15rem', borderRadius: '16px', marginBottom: '1.25rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div style={{ fontSize: '2rem', color: '#3b82f6' }}>📱</div>
+                <div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>
+                    TaquiMola PWA — Web App Instalável
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    {CLIENT_PWA_URL}
+                  </div>
+                </div>
               </div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Versão 2.4.0 · M-Pesa
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', fontSize: '0.84rem', color: 'var(--text-main)', lineHeight: '1.45' }}>
+                <div>
+                  <strong>🤖 Android (Chrome):</strong> Abra o link e toque em <em>&ldquo;Instalar&rdquo;</em> ou no menu <strong>⋮ → Adicionar ao ecrã inicial</strong>.
+                </div>
+                <div>
+                  <strong>🍎 iOS (iPhone/iPad via Safari):</strong> Abra o link no Safari, toque em <strong>Partilhar → Adicionar ao ecrã principal</strong>.
+                </div>
               </div>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <button
+              <a
+                href={CLIENT_PWA_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="btn-primary-gradient"
-                style={{ justifyContent: 'center' }}
-                onClick={() => {
-                  alert('O download do APK de demonstração foi iniciado!');
-                  setShowAppModal(false);
-                }}
+                style={{ justifyContent: 'center', textDecoration: 'none' }}
+                onClick={() => setShowAppModal(false)}
               >
-                <FiDownload /> Descarregar Directamente (.APK)
+                <FiExternalLink /> Abrir App Cliente (iOS & Android)
+              </a>
+
+              <button
+                type="button"
+                className="btn-secondary-outline"
+                style={{ justifyContent: 'center' }}
+                onClick={handleCopyPwaLink}
+              >
+                {copiedAppLink ? <><FiCheck /> Link Copiado!</> : <><FiCopy /> Copiar Link ({CLIENT_PWA_URL})</>}
               </button>
 
               <button
+                type="button"
                 className="btn-secondary-outline"
                 style={{ justifyContent: 'center' }}
                 onClick={() => setShowAppModal(false)}

@@ -21,9 +21,9 @@ export function resolveApiUrl({
         return `http://${String(hostUri).split(':')[0]}:4000/api`;
     }
     if (platformOs === 'android') {
-        return 'http://192.168.0.6:4000/api';
+        return 'http://10.136.85.176:4000/api';
     }
-    return 'http://localhost:4000/api';
+    return 'http://46.62.246.24:4000/api';
 }
 
 export const API_URL = resolveApiUrl();

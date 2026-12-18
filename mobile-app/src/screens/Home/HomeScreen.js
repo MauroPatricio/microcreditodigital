@@ -382,28 +382,85 @@ export default function HomeScreen({ navigation }) {
                         </TouchableOpacity>
                     )}
 
-                    {data.credits.some(c => c.contractStatus === 'pending_signature') && (
-                        <TouchableOpacity
-                            style={[styles.statusCard, styles.infoCard]}
-                            onPress={() => {
-                                const credit = data.credits.find(c => c.contractStatus === 'pending_signature');
-                                navigation.navigate('ContractSigner', { creditId: credit._id });
-                            }}
-                            activeOpacity={0.8}
-                        >
-                            <View style={styles.cardIconBoxBlue}>
-                                <FileSignature size={24} color="#3b82f6" />
-                            </View>
-                            <View style={styles.cardTextBox}>
-                                <Text style={[styles.statusTitle, { color: '#1d4ed8' }]}>Contrato Disponível</Text>
-                                <Text style={[styles.statusText, { color: '#2563eb' }]}>O seu crédito foi aprovado! Assine o contrato.</Text>
-                                <View style={styles.cardActionRow}>
-                                    <Text style={[styles.cardActionText, { color: '#3b82f6' }]}>Assinar Digitalmente</Text>
-                                    <ChevronRight size={16} color="#3b82f6" />
+                    {(() => {
+                        const contractCredit = data.credits.find(c =>
+                            ['pending_signature', 'pending_review', 'rejected'].includes(c.contractStatus)
+                        );
+                        if (!contractCredit) return null;
+
+                        const cStatus = contractCredit.contractStatus;
+                        if (cStatus === 'pending_review') {
+                            return (
+                                <TouchableOpacity
+                                    style={[styles.statusCard, styles.pendingCard]}
+                                    onPress={() => navigation.navigate('ContractSigner', { creditId: contractCredit._id })}
+                                    activeOpacity={0.8}
+                                >
+                                    <View style={styles.cardIconBoxOrange}>
+                                        <Clock size={24} color="#d97706" />
+                                    </View>
+                                    <View style={styles.cardTextBox}>
+                                        <Text style={[styles.statusTitle, { color: '#b45309' }]}>Contrato em Análise</Text>
+                                        <Text style={[styles.statusText, { color: '#92400e' }]}>
+                                            Recebemos o seu contrato assinado. Aguarde a aprovação da microcrédito.
+                                        </Text>
+                                        <View style={styles.cardActionRow}>
+                                            <Text style={[styles.cardActionText, { color: '#d97706' }]}>Ver Estado do Contrato</Text>
+                                            <ChevronRight size={16} color="#d97706" />
+                                        </View>
+                                    </View>
+                                </TouchableOpacity>
+                            );
+                        }
+
+                        if (cStatus === 'rejected') {
+                            return (
+                                <TouchableOpacity
+                                    style={[styles.statusCard, styles.warningCard]}
+                                    onPress={() => navigation.navigate('ContractSigner', { creditId: contractCredit._id })}
+                                    activeOpacity={0.8}
+                                >
+                                    <View style={styles.cardIconBoxRed}>
+                                        <AlertCircle size={24} color="#dc2626" />
+                                    </View>
+                                    <View style={styles.cardTextBox}>
+                                        <Text style={[styles.statusTitle, { color: '#b91c1c' }]}>Contrato Rejeitado</Text>
+                                        <Text style={[styles.statusText, { color: '#991b1b' }]}>
+                                            {contractCredit.manualContractUpload?.rejectionReason
+                                                ? `Motivo: ${contractCredit.manualContractUpload.rejectionReason}`
+                                                : 'O contrato enviado não foi aprovado. Baixe, assine manualmente e reenvie.'}
+                                        </Text>
+                                        <View style={styles.cardActionRow}>
+                                            <Text style={[styles.cardActionText, { color: '#dc2626' }]}>Reenviar Contrato</Text>
+                                            <ChevronRight size={16} color="#dc2626" />
+                                        </View>
+                                    </View>
+                                </TouchableOpacity>
+                            );
+                        }
+
+                        return (
+                            <TouchableOpacity
+                                style={[styles.statusCard, styles.infoCard]}
+                                onPress={() => navigation.navigate('ContractSigner', { creditId: contractCredit._id })}
+                                activeOpacity={0.8}
+                            >
+                                <View style={styles.cardIconBoxBlue}>
+                                    <FileSignature size={24} color="#3b82f6" />
                                 </View>
-                            </View>
-                        </TouchableOpacity>
-                    )}
+                                <View style={styles.cardTextBox}>
+                                    <Text style={[styles.statusTitle, { color: '#1d4ed8' }]}>Contrato Disponível</Text>
+                                    <Text style={[styles.statusText, { color: '#2563eb' }]}>
+                                        O seu crédito foi aprovado! Baixe o contrato, assine manualmente e faça o upload.
+                                    </Text>
+                                    <View style={styles.cardActionRow}>
+                                        <Text style={[styles.cardActionText, { color: '#3b82f6' }]}>Baixar / Assinar Contrato</Text>
+                                        <ChevronRight size={16} color="#3b82f6" />
+                                    </View>
+                                </View>
+                            </TouchableOpacity>
+                        );
+                    })()}
 
                     {activeCredit ? (
                         <View style={[styles.statusCard, styles.successCard]}>

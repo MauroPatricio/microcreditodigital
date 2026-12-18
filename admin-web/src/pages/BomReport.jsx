@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { FiDownload, FiCalendar, FiPrinter } from 'react-icons/fi';
+import { FiDownload, FiCalendar, FiPrinter, FiAlertCircle } from 'react-icons/fi';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import api from '../api';
@@ -14,16 +14,22 @@ const BomReport = () => {
     const [year, setYear] = useState(now.getFullYear());
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(false);
+    const [errorMsg, setErrorMsg] = useState('');
     const reportRef = useRef(null);
 
     useEffect(() => { loadReport(); }, [month, year]);
 
     const loadReport = async () => {
         setLoading(true);
+        setErrorMsg('');
         try {
             const res = await api.get(`/reports/bom?month=${month}&year=${year}`);
             if (res.data.success) setData(res.data.data);
-        } catch (e) { console.error(e); }
+        } catch (e) {
+            console.error(e);
+            setData(null);
+            setErrorMsg(e.response?.data?.message || 'Não foi possível carregar o relatório BdM.');
+        }
         finally { setLoading(false); }
     };
 
@@ -82,6 +88,13 @@ const BomReport = () => {
                 </div>
 
                 {loading && <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)' }}>Carregando relatório BdM...</div>}
+
+                {!loading && errorMsg && (
+                    <div className="glass" style={{ padding: '1.5rem', borderRadius: '12px', border: '1px solid rgba(239,68,68,0.35)', background: 'rgba(239,68,68,0.08)', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
+                        <FiAlertCircle size={20} style={{ flexShrink: 0 }} />
+                        <span>{errorMsg}</span>
+                    </div>
+                )}
 
                 {data && (
                     <div ref={reportRef}>

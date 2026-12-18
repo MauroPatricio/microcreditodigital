@@ -36,12 +36,15 @@ const DEFAULT_FEATURES_CATALOG = [
   { code: 'reports', name: 'Relatórios (Mensal, Trimestral & BdM)', category: 'Compliance', description: 'Exportação nos padrões do Banco de Moçambique e Excel' },
   { code: 'commissions', name: 'Comissões & Performance de Agentes', category: 'Operacional', description: 'Metas comerciais, comissões de gestores e agentes' },
   { code: 'communication', name: 'Central de Comunicação & Agendamentos', category: 'Comunicação', description: 'Mensagens pré-definidas e régua de cobrança programada' },
-  { code: 'whatsapp', name: 'Integração & Alertas WhatsApp', category: 'Comunicação', description: 'Envio automático de lembretes e extratos via WhatsApp' },
-  { code: 'sms', name: 'Logs & Notificações SMS', category: 'Comunicação', description: 'Disparo de alertas SMS para clientes em atraso' },
+  { code: 'whatsapp', name: 'Integração & Alertas WhatsApp', category: 'Comunicação', description: 'Envio automático de lembretes e extratos via WhatsApp', isPremiumOnly: true },
+  { code: 'sms', name: 'Logs & Notificações SMS', category: 'Comunicação', description: 'Disparo de alertas SMS para clientes em atraso', isPremiumOnly: true },
   { code: 'audit', name: 'Auditoria & Rastreabilidade', category: 'Segurança', description: 'Registo detalhado de todas as alterações feitas no sistema' },
   { code: 'rbac', name: 'Perfis e Permissões Avançadas (RBAC)', category: 'Segurança', description: 'Controlo granular de acessos por utilizador e função' },
-  { code: 'mobile_app', name: 'Acesso à Aplicação Mobile', category: 'Canais Digitais', description: 'Disponibilidade para agentes de campo e clientes Android' },
-  { code: 'multi_institution', name: 'Multi-Instituição / Filiais', category: 'Expansão', description: 'Gestão de múltiplas empresas ou balcões numa só conta' }
+  { code: 'mobile_app', name: 'Aplicação Mobile & PWA (Android/iOS)', category: 'Canais Digitais', description: 'Disponibilidade para agentes de campo e clientes via App nativo e PWA instalável Android/iOS', isPremiumOnly: true },
+  { code: 'multi_institution', name: 'Multi-Instituição / Filiais', category: 'Expansão', description: 'Gestão de múltiplas empresas ou balcões numa só conta', isPremiumOnly: true },
+  { code: 'marketing', name: 'Gestão de Pacotes & Promoções', category: 'Marketing', description: 'Criação de campanhas promocionais, pacotes comerciais de crédito, cupons e bónus', isPremiumOnly: true },
+  { code: 'risk_management', name: 'Gestão de Risco & Limites Inteligentes', category: 'Integrações & Recursos Premium', description: 'Avaliação automática de risco por cliente, escalonamento dinâmico e aprovação/ajuste de limites de crédito', isPremiumOnly: true },
+  { code: 'esistafe_retention', name: 'Retenção na Fonte (e-SISTAFE)', category: 'Integrações & Recursos Premium', description: 'Integração com a API Gateway do e-SISTAFE para fixação, alteração, cancelamento, consulta e reconciliação de descontos salariais na fonte (FAE)', isPremiumOnly: true }
 ];
 
 const DEFAULT_PACKAGES = [
@@ -75,14 +78,14 @@ const DEFAULT_PACKAGES = [
     _id: 'pkg-premium',
     name: 'Premium',
     slug: 'premium',
-    description: 'Suite completa com App Mobile, WhatsApp automático, SMS e Multi-Instituição.',
+    description: 'Suite completa com Retenção na Fonte (e-SISTAFE), Gestão de Risco, Pacotes & Promoções, App Mobile & PWA (iOS/Android), WhatsApp automático, SMS e Multi-Instituição.',
     price: 5000,
     currency: 'MT',
     durationDays: 30,
     badgeColor: '#059669',
     isFeatured: true,
     limits: { maxUsers: 0, maxClients: 0, maxActiveLoans: 0 },
-    features: ['dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents', 'reports', 'commissions', 'communication', 'whatsapp', 'sms', 'audit', 'rbac', 'mobile_app', 'multi_institution']
+    features: ['dashboard', 'clients', 'loans', 'payments', 'cashflow', 'contracts', 'documents', 'reports', 'commissions', 'communication', 'whatsapp', 'sms', 'audit', 'rbac', 'mobile_app', 'multi_institution', 'marketing', 'risk_management', 'esistafe_retention']
   }
 ];
 
@@ -331,8 +334,22 @@ const PlansPage = () => {
                                 <FiMinus className="feature-dash-icon" />
                               )}
                               <div>
-                                <div className="feature-item-name" style={{ color: isIncluded ? 'var(--text-heading, #ffffff)' : 'var(--text-muted, #94a3b8)' }}>
-                                  {feat.name}
+                                <div className="feature-item-name" style={{ color: isIncluded ? 'var(--text-heading, #ffffff)' : 'var(--text-muted, #94a3b8)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <span>{feat.name}</span>
+                                  {feat.isPremiumOnly && (
+                                    <span style={{
+                                      fontSize: '0.68rem',
+                                      fontWeight: 700,
+                                      padding: '1px 7px',
+                                      borderRadius: '9999px',
+                                      background: 'rgba(16, 185, 129, 0.16)',
+                                      color: '#10b981',
+                                      textTransform: 'uppercase',
+                                      letterSpacing: '0.03em'
+                                    }}>
+                                      Premium
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="feature-item-desc">{feat.description}</div>
                               </div>

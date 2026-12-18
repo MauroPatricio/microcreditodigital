@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
     FiArrowUpCircle, FiArrowDownCircle, FiDollarSign, FiPlus,
-    FiFilter, FiRefreshCw, FiX, FiRotateCcw, FiTrendingUp, FiEdit2
+    FiFilter, FiRefreshCw, FiX, FiRotateCcw, FiTrendingUp, FiEdit2, FiBell
 } from 'react-icons/fi';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../api';
 import Layout from '../components/Layout';
+import NotifyFundsModal from '../components/NotifyFundsModal';
+import { useAuth } from '../context/AuthContext';
 
 const CATEGORIES = {
     entrada: [
@@ -33,6 +35,7 @@ const formatDateDisplay = (dateString) => {
 };
 
 const CashFlow = () => {
+    const { user } = useAuth();
     const now = new Date();
     const [month, setMonth] = useState(now.getMonth() + 1);
     const [year, setYear] = useState(now.getFullYear());
@@ -50,6 +53,7 @@ const CashFlow = () => {
     const [editTx, setEditTx] = useState(null);
     const [form, setForm] = useState({ type: 'entrada', category: 'parcela', amount: '', description: '', paymentMethod: 'dinheiro', date: new Date().toISOString().split('T')[0], reference: '' });
     const [saving, setSaving] = useState(false);
+    const [showNotifyFundsModal, setShowNotifyFundsModal] = useState(false);
 
     useEffect(() => { load(); }, [month, year, filterType, page]);
 
@@ -157,6 +161,14 @@ const CashFlow = () => {
                             {Array.from({ length: 5 }, (_, idx) => new Date().getFullYear() - 3 + idx).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         <button onClick={load} style={{ ...btnStyle, background: 'var(--sidebar-hover-bg)' }}><FiRefreshCw size={16} /></button>
+                        <button
+                            type="button"
+                            onClick={() => setShowNotifyFundsModal(true)}
+                            className="btn-primary"
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1.15rem', background: '#10b981', border: 'none' }}
+                        >
+                            <FiBell size={16} /> Notificar Saldo Disponível
+                        </button>
                         <button onClick={openCreate} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1.25rem' }}>
                             <FiPlus size={16} /> Nova Transação
                         </button>
@@ -355,6 +367,12 @@ const CashFlow = () => {
                         </div>
                     </div>
                 )}
+                <NotifyFundsModal
+                    isOpen={showNotifyFundsModal}
+                    onClose={() => setShowNotifyFundsModal(false)}
+                    currentBalance={summary?.saldoFinal}
+                    institutionName={user?.activeInstitution?.name || user?.institution?.name}
+                />
             </div>
         </Layout>
     );

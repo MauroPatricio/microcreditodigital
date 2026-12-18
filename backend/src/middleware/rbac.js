@@ -1,7 +1,11 @@
 import Role from '../models/Role.js';
 import User from '../models/User.js';
 import SubscriptionPackage from '../models/SubscriptionPackage.js';
-import { ALL_FEATURE_CODES, DEFAULT_FEATURES_BY_LEGACY_PLAN } from '../config/packageFeatures.js';
+import {
+    ALL_FEATURE_CODES,
+    DEFAULT_FEATURES_BY_LEGACY_PLAN,
+    PREMIUM_PLAN_SLUGS,
+} from '../config/packageFeatures.js';
 
 // Catálogo Mestre de Permissões
 export const PERMISSIONS_CATALOG = [
@@ -427,6 +431,12 @@ export const resolveInstitutionFeatures = async (institution) => {
     }
 
     const sub = institution.subscription;
+    const normalizedPlan = String(sub.plan || '').toLowerCase().trim();
+
+    if (PREMIUM_PLAN_SLUGS.includes(normalizedPlan)) {
+        const current = Array.isArray(sub.enabledFeatures) ? sub.enabledFeatures : [];
+        return Array.from(new Set([...current, ...ALL_FEATURE_CODES]));
+    }
 
     if (Array.isArray(sub.enabledFeatures) && sub.enabledFeatures.length > 0) {
         return sub.enabledFeatures;

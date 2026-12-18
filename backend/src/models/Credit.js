@@ -278,15 +278,26 @@ const creditSchema = new mongoose.Schema({
     },
     contractStatus: {
         type: String,
-        enum: ['draft', 'pending_signature', 'signed', 'rejected'],
+        enum: ['draft', 'pending_signature', 'pending_review', 'signed', 'rejected'],
         default: 'draft'
     },
     signedContractUrl: String,
+    manualContractUpload: {
+        fileUrl: String,
+        fileName: String,
+        mimeType: String,
+        uploadedAt: Date,
+        uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        reviewedAt: Date,
+        reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        reviewStatus: { type: String, enum: ['pending', 'approved', 'rejected'] },
+        rejectionReason: String
+    },
     signatureData: {
         timestamp: Date,
         ipAddress: String,
         userAgent: String,
-        method: { type: String, enum: ['otp', 'manuscript', 'digital_confirmation', 'agent_canvas'] }
+        method: { type: String, enum: ['otp', 'manuscript', 'digital_confirmation', 'agent_canvas', 'manual_upload'] }
     },
     notes: {
         type: String

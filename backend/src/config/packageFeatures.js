@@ -65,12 +65,14 @@ export const PACKAGE_FEATURES_CATALOG = [
     name: 'Integração & Alertas WhatsApp',
     category: 'Comunicação',
     description: 'Conexão QR WhatsApp e disparo automático de lembretes e recibos',
+    isPremiumOnly: true,
   },
   {
     code: 'sms',
     name: 'Logs & Notificações SMS',
     category: 'Comunicação',
     description: 'Envio e rastreamento de SMS para notificações de vencimento',
+    isPremiumOnly: true,
   },
   {
     code: 'audit',
@@ -86,32 +88,52 @@ export const PACKAGE_FEATURES_CATALOG = [
   },
   {
     code: 'mobile_app',
-    name: 'Acesso à Aplicação Mobile',
+    name: 'Aplicação Mobile & PWA (Android/iOS)',
     category: 'Canais Digitais',
-    description: 'Permite aos agentes e clientes acederem via aplicação móvel Android/iOS',
+    description: 'Permite aos agentes e clientes acederem via app nativo e PWA instalável para Android e iOS',
+    isPremiumOnly: true,
   },
   {
     code: 'multi_institution',
     name: 'Gestão Multi-Instituição / Filiais',
     category: 'Expansão',
     description: 'Alternância e visão global consolidada entre múltiplas instituições do proprietário',
+    isPremiumOnly: true,
   },
   {
     code: 'marketing',
     name: 'Gestão de Pacotes & Promoções',
     category: 'Marketing',
     description: 'Criação de campanhas promocionais, pacotes comerciais de crédito, cupons e bónus',
+    isPremiumOnly: true,
+  },
+  {
+    code: 'risk_management',
+    name: 'Gestão de Risco & Limites Inteligentes',
+    category: 'Integrações & Recursos Premium',
+    description: 'Avaliação automática de risco por cliente, escalonamento dinâmico e aprovação/ajuste de limites de crédito',
+    isPremiumOnly: true,
   },
   {
     code: 'esistafe_retention',
     name: 'Retenção na Fonte (e-SISTAFE)',
-    category: 'Integrações Premium',
+    category: 'Integrações & Recursos Premium',
     description: 'Integração com a API Gateway do e-SISTAFE para fixação, alteração, cancelamento, consulta e reconciliação de descontos salariais na fonte (FAE)',
     isPremiumOnly: true,
   },
 ];
 
-export const PREMIUM_EXCLUSIVE_FEATURES = ['esistafe_retention'];
+export const PREMIUM_PLAN_SLUGS = ['premium', 'business', 'enterprise'];
+
+export const PREMIUM_EXCLUSIVE_FEATURES = [
+  'whatsapp',
+  'sms',
+  'mobile_app',
+  'multi_institution',
+  'marketing',
+  'risk_management',
+  'esistafe_retention',
+];
 
 export const ALL_FEATURE_CODES = PACKAGE_FEATURES_CATALOG.map((f) => f.code);
 const STANDARD_TRIAL_FEATURES = ALL_FEATURE_CODES.filter((c) => !PREMIUM_EXCLUSIVE_FEATURES.includes(c));
@@ -133,7 +155,6 @@ export const DEFAULT_FEATURES_BY_LEGACY_PLAN = {
     'communication',
     'audit',
     'rbac',
-    'marketing',
   ],
   premium: ALL_FEATURE_CODES,
   business: ALL_FEATURE_CODES,

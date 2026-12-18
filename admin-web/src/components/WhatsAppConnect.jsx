@@ -1,12 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { FiRefreshCw, FiCheckCircle, FiSmartphone, FiAlertCircle, FiSend, FiLogOut, FiHelpCircle } from 'react-icons/fi';
+import { Link } from 'react-router-dom';
+import { FiRefreshCw, FiCheckCircle, FiSmartphone, FiAlertCircle, FiSend, FiLogOut, FiHelpCircle, FiLock } from 'react-icons/fi';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 
 const WhatsAppConnect = () => {
+    const { user, hasFeature, isSubscriptionBlocked } = useAuth();
+    const canUseWhatsApp = user?.role === 'super_admin' || (!isSubscriptionBlocked && hasFeature('whatsapp'));
+
     const [status, setStatus] = useState('DISCONNECTED');
     const [qrCode, setQrCode] = useState(null);
     const [loading, setLoading] = useState(true);
     const [restarting, setRestarting] = useState(false);
+    const [accessError, setAccessError] = useState(null);
     
     // Test message state
     const [testPhone, setTestPhone] = useState('');
@@ -18,27 +24,44 @@ const WhatsAppConnect = () => {
         try {
             const res = await api.get('/whatsapp/status');
             if (res.data.success) {
+                setAccessError(null);
                 setStatus(res.data.data.status);
                 setQrCode(res.data.data.qrCode);
             }
         } catch (error) {
-            console.error("Error fetching WhatsApp status", error);
+            const httpStatus = error.response?.status;
+            if (httpStatus === 403 || httpStatus === 401) {
+                setAccessError(
+                    error.response?.data?.message ||
+                    'A integração WhatsApp não está disponível para o seu pacote ou subscrição actual.'
+                );
+                setStatus('UNAVAILABLE');
+                setQrCode(null);
+            } else {
+                console.error("Error fetching WhatsApp status", error);
+            }
         } finally {
             setLoading(false);
         }
     };
 
     useEffect(() => {
+        if (!canUseWhatsApp) {
+            setLoading(false);
+            setStatus('UNAVAILABLE');
+            return;
+        }
+        setAccessError(null);
         fetchStatus();
-    }, []);
+    }, [canUseWhatsApp]);
 
     useEffect(() => {
-        if (status === 'READY' || status === 'AUTHENTICATED') {
+        if (!canUseWhatsApp || accessError || status === 'READY' || status === 'AUTHENTICATED' || status === 'UNAVAILABLE') {
             return undefined;
         }
         const interval = setInterval(fetchStatus, 30000);
         return () => clearInterval(interval);
-    }, [status]);
+    }, [status, canUseWhatsApp, accessError]);
 
     const handleRestart = async () => {
         setRestarting(true);
@@ -97,6 +120,9 @@ const WhatsAppConnect = () => {
     const isConnected = status === 'READY' || status === 'AUTHENTICATED';
 
     const getStatusBadge = () => {
+        if (!canUseWhatsApp || accessError || status === 'UNAVAILABLE') {
+            return { text: 'INDISPONÍVEL', bg: 'rgba(100, 116, 139, 0.14)', color: 'var(--text-muted)', border: 'rgba(100, 116, 139, 0.3)' };
+        }
         if (isConnected) {
             return { text: 'CONECTADO', bg: 'rgba(16, 185, 129, 0.14)', color: 'var(--success)', border: 'rgba(16, 185, 129, 0.3)' };
         }
@@ -141,6 +167,25 @@ const WhatsAppConnect = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '4rem' }}>
                     <div className="spinner" style={{ width: '40px', height: '40px', border: '3px solid var(--primary)', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
                     <p style={{ marginTop: '1rem', color: 'var(--text-muted)' }}>Verificando status do serviço...</p>
+                </div>
+            ) : (!canUseWhatsApp || accessError) ? (
+                <div style={{ textAlign: 'center', padding: '2.5rem 1.5rem', background: 'var(--bg-main)', borderRadius: '20px', border: '1px solid var(--border-light)' }}>
+                    <FiLock size={40} style={{ color: 'var(--warning)', marginBottom: '0.75rem' }} />
+                    <h4 style={{ fontSize: '1.15rem', fontWeight: 800, marginBottom: '0.5rem', color: 'var(--text-heading)' }}>
+                        Integração WhatsApp Indisponível
+                    </h4>
+                    <p style={{ fontSize: '0.92rem', color: 'var(--text-muted)', maxWidth: '520px', margin: '0 auto', lineHeight: 1.6 }}>
+                        {accessError || (isSubscriptionBlocked
+                            ? 'A subscrição da instituição não está activa. Regularize em Minha Subscrição para activar a integração WhatsApp.'
+                            : 'A integração WhatsApp não está incluída no seu pacote actual. Faça upgrade em Minha Subscrição para activar este recurso.')}
+                    </p>
+                    <Link
+                        to="/my-subscription"
+                        className="btn-primary"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 1.4rem', borderRadius: '12px', textDecoration: 'none', fontWeight: 700, marginTop: '1rem' }}
+                    >
+                        Gerir Minha Subscrição
+                    </Link>
                 </div>
             ) : isConnected ? (
                 <div style={{ animation: 'fadeIn 0.5s' }}>
@@ -298,50 +343,52 @@ const WhatsAppConnect = () => {
                 </div>
             )}
 
-            <div style={{ marginTop: '2.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-                <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Provider: <strong style={{ color: 'var(--text-main)' }}>whatsapp-web.js (Puppeteer)</strong>
-                </span>
-                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                    <button
-                        onClick={handleRestart}
-                        disabled={restarting}
-                        className="btn-secondary"
-                        style={{
-                            fontSize: '0.85rem',
-                            padding: '0.65rem 1.25rem',
-                            borderRadius: '12px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.5rem',
-                            cursor: 'pointer'
-                        }}
-                    >
-                        <FiRefreshCw className={restarting ? 'spin' : ''} />
-                        {restarting ? 'Processando...' : 'Reiniciar Serviço'}
-                    </button>
-                    <button
-                        onClick={handleDisconnect}
-                        disabled={restarting}
-                        style={{
-                            fontSize: '0.85rem',
-                            padding: '0.65rem 1.25rem',
-                            borderRadius: '12px',
-                            background: 'rgba(244, 63, 94, 0.12)',
-                            color: 'var(--danger)',
-                            border: '1px solid rgba(244, 63, 94, 0.28)',
-                            fontWeight: 700,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.5rem',
-                            cursor: 'pointer'
-                        }}
-                    >
-                        <FiLogOut />
-                        Desconectar / Novo QR Code
-                    </button>
+            {canUseWhatsApp && !accessError && status !== 'UNAVAILABLE' && (
+                <div style={{ marginTop: '2.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                    <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                        Provider: <strong style={{ color: 'var(--text-main)' }}>whatsapp-web.js (Puppeteer)</strong>
+                    </span>
+                    <div style={{ display: 'flex', gap: '0.75rem' }}>
+                        <button
+                            onClick={handleRestart}
+                            disabled={restarting}
+                            className="btn-secondary"
+                            style={{
+                                fontSize: '0.85rem',
+                                padding: '0.65rem 1.25rem',
+                                borderRadius: '12px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            <FiRefreshCw className={restarting ? 'spin' : ''} />
+                            {restarting ? 'Processando...' : 'Reiniciar Serviço'}
+                        </button>
+                        <button
+                            onClick={handleDisconnect}
+                            disabled={restarting}
+                            style={{
+                                fontSize: '0.85rem',
+                                padding: '0.65rem 1.25rem',
+                                borderRadius: '12px',
+                                background: 'rgba(244, 63, 94, 0.12)',
+                                color: 'var(--danger)',
+                                border: '1px solid rgba(244, 63, 94, 0.28)',
+                                fontWeight: 700,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            <FiLogOut />
+                            Desconectar / Novo QR Code
+                        </button>
+                    </div>
                 </div>
-            </div>
+            )}
             
             <style>{`
                 @keyframes spin { to { transform: rotate(360deg); } }

@@ -71,9 +71,9 @@
         {
           "android": {
             "softwareKeyboardLayoutMode": "pan",
-            "compileSdkVersion": 35,
-            "targetSdkVersion": 35,
-            "buildToolsVersion": "35.0.0"
+            "compileSdkVersion": 36,
+            "targetSdkVersion": 36,
+            "buildToolsVersion": "36.0.0"
           },
           "ios": {
             "deploymentTarget": "16.4"
@@ -85,7 +85,7 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "b51017dc-cee0-41fc-9e35-740e1a50512b"
+        "projectId": "ddc2d9d1-7832-40bd-a254-493a79496599"
       }
     },
     "owner": "mpatricio"
