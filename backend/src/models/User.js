@@ -140,6 +140,18 @@ const userSchema = new mongoose.Schema({
         enum: ['incomplete', 'pending_verification', 'verified', 'rejected'],
         default: 'incomplete'
     },
+    identityVerification: {
+        status: {
+            type: String,
+            enum: ['pending', 'matched', 'mismatch'],
+            default: 'pending'
+        },
+        mismatchReason: { type: String, default: null },
+        verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        verifiedAt: { type: Date, default: null },
+        identityDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
+        selfieDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null }
+    },
     riskProfile: {
         score: { type: Number, default: 500, min: 0, max: 1000 },
         confidenceLevel: { type: Number, default: 3, min: 1, max: 5 },

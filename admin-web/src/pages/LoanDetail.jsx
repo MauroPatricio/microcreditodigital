@@ -15,6 +15,7 @@ import {
 import ContractViewer from '../components/ContractViewer.jsx';
 import ConfidenceIndicator from '../components/ConfidenceIndicator.jsx';
 import Modal from '../components/Modal.jsx';
+import SecureDocumentPreview from '../components/SecureDocumentPreview.jsx';
 
 // Utilitários de formatação e localização Moçambique
 const formatCurrency = (val) => {
@@ -157,6 +158,8 @@ const LoanDetail = () => {
     // Dados do empréstimo
     const [loan, setLoan] = useState(null);
     const [loanPermissions, setLoanPermissions] = useState(null);
+    const [identityEligibility, setIdentityEligibility] = useState(null);
+    const [identityActionLoading, setIdentityActionLoading] = useState(false);
     const [loading, setLoading] = useState(true);
 
     // Modais de ação em português
@@ -172,6 +175,8 @@ const LoanDetail = () => {
     const [disburseModalOpen, setDisburseModalOpen] = useState(false);
     const [authorizeDisburseModalOpen, setAuthorizeDisburseModalOpen] = useState(false);
     const [disbursementMethod, setDisbursementMethod] = useState('mpesa');
+    const [disbursementAccount, setDisbursementAccount] = useState('');
+    const [useAutomatedMpesa, setUseAutomatedMpesa] = useState(false);
     const [disbursementReference, setDisbursementReference] = useState('');
     const [disbursementNotes, setDisbursementNotes] = useState('');
     const [disbursementProofFile, setDisbursementProofFile] = useState(null);
@@ -252,6 +257,9 @@ const LoanDetail = () => {
                 if (res.data.data?.permissions) {
                     setLoanPermissions(res.data.data.permissions);
                 }
+                if (res.data.data?.identityEligibility) {
+                    setIdentityEligibility(res.data.data.identityEligibility);
+                }
             }
         } catch (error) {
             console.error("Erro ao carregar detalhes do crédito:", error);
@@ -264,6 +272,45 @@ const LoanDetail = () => {
         fetchLoanDetails();
         fetchCashBalance();
     }, [fetchLoanDetails, fetchCashBalance]);
+
+    const handleIdentityPairDecision = async (status) => {
+        const clientId = loan?.client?._id || loan?.client;
+        if (!clientId) return;
+        let reason = '';
+        if (status === 'rejected') {
+            reason = window.prompt(
+                'Motivo da inelegibilidade (fotos diferentes):',
+                'A foto do cliente (Selfie) não corresponde à foto do documento de identificação (BI). Cliente não elegível para crédito.'
+            );
+            if (!reason) return;
+        }
+        setIdentityActionLoading(true);
+        try {
+            const res = await api.put(`/documents/verify-identity-pair/${clientId}`, {
+                status,
+                reason,
+                requireBoth: status === 'approved'
+            });
+            if (res.data?.success) {
+                setFeedbackModal({
+                    isOpen: true,
+                    title: status === 'approved' ? 'Fotos Validadas (Elegível)' : 'Cliente Não Elegível',
+                    message: res.data.message || 'Estado de validação facial actualizado.',
+                    type: status === 'approved' ? 'success' : 'error'
+                });
+                await fetchLoanDetails(true);
+            }
+        } catch (err) {
+            setFeedbackModal({
+                isOpen: true,
+                title: 'Erro na Validação Facial',
+                message: err.response?.data?.message || 'Não foi possível actualizar a validação BI ↔ Selfie.',
+                type: 'error'
+            });
+        } finally {
+            setIdentityActionLoading(false);
+        }
+    };
 
     // Handlers de Ações com Validações
     const handleConfirmAnalyze = async () => {
@@ -650,6 +697,7 @@ const LoanDetail = () => {
     const openDisburseModal = () => {
         fetchCashBalance();
         setDisbursementMethod(loan?.disbursementMethod || 'mpesa');
+        setDisbursementAccount(loan?.disbursementAccount || loan?.bankDetails?.accountNumber || loan?.client?.phone || '');
         setDisbursementReference(loan?.disbursementProof?.reference || '');
         setDisbursementNotes(loan?.disbursementProof?.notes || '');
         setDisbursementProofFile(null);
@@ -658,7 +706,10 @@ const LoanDetail = () => {
 
     const openAuthorizeDisburseModal = () => {
         fetchCashBalance();
-        setDisbursementMethod(loan?.disbursementMethod || 'mpesa');
+        const prefMethod = loan?.disbursementMethod || 'mpesa';
+        setDisbursementMethod(prefMethod);
+        setDisbursementAccount(loan?.disbursementAccount || loan?.bankDetails?.accountNumber || loan?.client?.phone || '');
+        setUseAutomatedMpesa(prefMethod === 'mpesa' && Boolean(loanPermissions?.mpesaB2cConfigured));
         setDisbursementReference(loan?.disbursementProof?.reference || '');
         setDisbursementNotes(loan?.disbursementProof?.notes || '');
         setDisbursementProofFile(null);
@@ -705,6 +756,7 @@ const LoanDetail = () => {
         try {
             const formData = new FormData();
             formData.append('disbursementMethod', disbursementMethod || 'mpesa');
+            if (disbursementAccount.trim()) formData.append('disbursementAccount', disbursementAccount.trim());
             if (disbursementReference.trim()) formData.append('disbursementReference', disbursementReference.trim());
             if (disbursementNotes.trim()) formData.append('disbursementNotes', disbursementNotes.trim());
             if (disbursementProofFile) formData.append('proof', disbursementProofFile);
@@ -738,7 +790,10 @@ const LoanDetail = () => {
         setActionLoading(true);
         try {
             const formData = new FormData();
-            formData.append('disbursementMethod', disbursementMethod || loan?.disbursementMethod || 'mpesa');
+            const chosenMethod = disbursementMethod || loan?.disbursementMethod || 'mpesa';
+            formData.append('disbursementMethod', chosenMethod);
+            formData.append('useAutomatedMpesa', chosenMethod === 'mpesa' && useAutomatedMpesa ? 'true' : 'false');
+            if (disbursementAccount.trim()) formData.append('disbursementAccount', disbursementAccount.trim());
             if (disbursementReference.trim()) formData.append('disbursementReference', disbursementReference.trim());
             if (disbursementNotes.trim()) formData.append('disbursementNotes', disbursementNotes.trim());
             if (disbursementProofFile) formData.append('proof', disbursementProofFile);
@@ -915,6 +970,9 @@ const LoanDetail = () => {
         loan.status !== 'recommended' &&
         (loanPermissions ? Boolean(loanPermissions.canRecommend) : hasPermission('creditos.recommend'));
 
+    const isIdentityBlocked = Boolean(identityEligibility && !identityEligibility.eligible);
+    const isIdentityMismatch = identityEligibility?.status === 'mismatch';
+
     const isCorrectionDeadlineOverdue =
         loan.status === 'awaiting_correction' &&
         loan.correctionRequest?.deadline &&
@@ -999,7 +1057,16 @@ const LoanDetail = () => {
                             {(isPreApprovalStatus || loan.status === 'awaiting_correction') && (
                                 <>
                                     {isPreApprovalStatus && hasPermission('creditos.approve') && (
-                                        isApprovalSegregated ? (
+                                        isIdentityBlocked ? (
+                                            <button
+                                                className="ld-btn-action ld-btn-disabled"
+                                                disabled
+                                                style={isIdentityMismatch ? { background: 'rgba(239,68,68,0.16)', color: '#dc2626', border: '1px solid rgba(239,68,68,0.45)', cursor: 'not-allowed' } : undefined}
+                                                title={identityEligibility?.reason || 'Valide a foto do BI com a selfie do cliente antes de aprovar.'}
+                                            >
+                                                <FiLock size={16} /> {isIdentityMismatch ? 'Não Elegível (BI ≠ Selfie)' : 'Validar BI + Selfie Primeiro'}
+                                            </button>
+                                        ) : isApprovalSegregated ? (
                                             <button
                                                 className="ld-btn-action ld-btn-disabled"
                                                 disabled
@@ -1033,17 +1100,37 @@ const LoanDetail = () => {
 
                             {/* Desembolso */}
                             {hasPermission('creditos.disburse') && loan.status === 'approved' && loan.currentStage !== 'awaiting_disbursement' && (
-                                <button
-                                    onClick={openDisburseModal}
-                                    className="ld-btn-action ld-btn-disburse"
-                                >
-                                    <FiDollarSign size={16} /> Efectuar Desembolso
-                                </button>
+                                isIdentityBlocked ? (
+                                    <button
+                                        className="ld-btn-action ld-btn-disabled"
+                                        disabled
+                                        style={isIdentityMismatch ? { background: 'rgba(239,68,68,0.16)', color: '#dc2626', border: '1px solid rgba(239,68,68,0.45)', cursor: 'not-allowed' } : undefined}
+                                        title={identityEligibility?.reason}
+                                    >
+                                        <FiLock size={16} /> {isIdentityMismatch ? 'Desembolso Bloqueado (BI ≠ Selfie)' : 'Validar BI + Selfie'}
+                                    </button>
+                                ) : (
+                                    <button
+                                        onClick={openDisburseModal}
+                                        className="ld-btn-action ld-btn-disburse"
+                                    >
+                                        <FiDollarSign size={16} /> Efectuar Desembolso
+                                    </button>
+                                )
                             )}
 
                             {/* Autorização do Desembolso (Checker) */}
                             {loan.currentStage === 'awaiting_disbursement' && (
-                                isDisbursementSegregated ? (
+                                isIdentityBlocked ? (
+                                    <button
+                                        className="ld-btn-action ld-btn-disabled"
+                                        disabled
+                                        style={isIdentityMismatch ? { background: 'rgba(239,68,68,0.16)', color: '#dc2626', border: '1px solid rgba(239,68,68,0.45)', cursor: 'not-allowed' } : undefined}
+                                        title={identityEligibility?.reason}
+                                    >
+                                        <FiLock size={16} /> {isIdentityMismatch ? 'Não Elegível (BI ≠ Selfie)' : 'Validar BI + Selfie'}
+                                    </button>
+                                ) : isDisbursementSegregated ? (
                                     <button className="ld-btn-action ld-btn-disabled" disabled>
                                         <FiClock size={16} /> Aguardando Autorização de Colega
                                     </button>
@@ -1098,6 +1185,161 @@ const LoanDetail = () => {
                         </div>
                     </div>
                 </header>
+
+                {/* Painel de Validação Facial e Elegibilidade (BI ↔ Foto do Cliente) */}
+                {identityEligibility && (
+                    <div
+                        style={{
+                            marginBottom: '1.5rem',
+                            padding: '1.25rem',
+                            borderRadius: '18px',
+                            background: identityEligibility.status === 'matched'
+                                ? 'rgba(16, 185, 129, 0.08)'
+                                : identityEligibility.status === 'mismatch'
+                                    ? 'rgba(239, 68, 68, 0.08)'
+                                    : 'rgba(245, 158, 11, 0.08)',
+                            border: `1.5px solid ${
+                                identityEligibility.status === 'matched'
+                                    ? 'rgba(16, 185, 129, 0.4)'
+                                    : identityEligibility.status === 'mismatch'
+                                        ? 'rgba(239, 68, 68, 0.45)'
+                                        : 'rgba(245, 158, 11, 0.4)'
+                            }`
+                        }}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem', marginBottom: '1rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                                <FiShield
+                                    size={22}
+                                    color={
+                                        identityEligibility.status === 'matched'
+                                            ? '#059669'
+                                            : identityEligibility.status === 'mismatch'
+                                                ? '#dc2626'
+                                                : '#d97706'
+                                    }
+                                />
+                                <div>
+                                    <div style={{
+                                        fontWeight: 800,
+                                        fontSize: '0.98rem',
+                                        color: identityEligibility.status === 'matched'
+                                            ? '#047857'
+                                            : identityEligibility.status === 'mismatch'
+                                                ? '#b91c1c'
+                                                : '#b45309'
+                                    }}>
+                                        {identityEligibility.status === 'matched'
+                                            ? 'Elegível • Fotos Conferem (BI ↔ Foto do Cliente)'
+                                            : identityEligibility.status === 'mismatch'
+                                                ? 'NÃO ELEGÍVEL • Fotos Diferentes — Autorização de Crédito Bloqueada'
+                                                : 'Autorização Bloqueada • Valide a Foto do BI com a Foto do Cliente'}
+                                    </div>
+                                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                                        {identityEligibility.reason || 'A fotografia do documento de identificação e a selfie do cliente foram validadas e coincidem.'}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {hasPermission('creditos.approve') && (
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    {identityEligibility.identityDoc && identityEligibility.selfieDoc && identityEligibility.status !== 'matched' && (
+                                        <button
+                                            type="button"
+                                            disabled={identityActionLoading}
+                                            onClick={() => handleIdentityPairDecision('approved')}
+                                            style={{
+                                                padding: '0.5rem 0.95rem',
+                                                borderRadius: '10px',
+                                                border: 'none',
+                                                background: '#059669',
+                                                color: '#fff',
+                                                fontWeight: 700,
+                                                fontSize: '0.8rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.35rem'
+                                            }}
+                                        >
+                                            <FiCheck size={15} /> Confirmar Fotos (Elegível)
+                                        </button>
+                                    )}
+                                    {(identityEligibility.identityDoc || identityEligibility.selfieDoc) && identityEligibility.status !== 'mismatch' && (
+                                        <button
+                                            type="button"
+                                            disabled={identityActionLoading}
+                                            onClick={() => handleIdentityPairDecision('rejected')}
+                                            style={{
+                                                padding: '0.5rem 0.95rem',
+                                                borderRadius: '10px',
+                                                border: 'none',
+                                                background: '#dc2626',
+                                                color: '#fff',
+                                                fontWeight: 700,
+                                                fontSize: '0.8rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.35rem'
+                                            }}
+                                        >
+                                            <FiXCircle size={15} /> Fotos Diferentes (Não Elegível)
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.9rem' }}>
+                            <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-light)', background: '#0f172a' }}>
+                                <SecureDocumentPreview
+                                    doc={identityEligibility.identityDoc}
+                                    style={{ width: '100%', height: '165px' }}
+                                    imgStyle={{ objectFit: 'contain', background: '#000' }}
+                                    alt="Foto do Documento (BI)"
+                                    fallback={
+                                        <div style={{ height: '165px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                            <FiFileText size={24} />
+                                            <span>Foto do BI não enviada</span>
+                                        </div>
+                                    }
+                                />
+                                <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-card)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                                    <strong>1. Foto do Documento (BI)</strong>
+                                    <span style={{ color: identityEligibility.identityDoc?.isVerified ? '#10b981' : identityEligibility.identityDoc?.rejectionReason ? '#ef4444' : '#f59e0b', fontWeight: 700 }}>
+                                        {identityEligibility.identityDoc
+                                            ? (identityEligibility.identityDoc.isVerified ? 'Aprovado' : identityEligibility.identityDoc.rejectionReason ? 'Divergente' : 'Pendente')
+                                            : 'Em falta'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-light)', background: '#0f172a' }}>
+                                <SecureDocumentPreview
+                                    doc={identityEligibility.selfieDoc}
+                                    style={{ width: '100%', height: '165px' }}
+                                    imgStyle={{ objectFit: 'contain', background: '#000' }}
+                                    alt="Foto Tirada pelo Cliente (Selfie)"
+                                    fallback={
+                                        <div style={{ height: '165px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                            <FiUser size={24} />
+                                            <span>Foto do cliente (Selfie) em falta</span>
+                                        </div>
+                                    }
+                                />
+                                <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-card)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                                    <strong>2. Foto do Cliente (Selfie)</strong>
+                                    <span style={{ color: identityEligibility.selfieDoc?.isVerified ? '#10b981' : identityEligibility.selfieDoc?.rejectionReason ? '#ef4444' : '#f59e0b', fontWeight: 700 }}>
+                                        {identityEligibility.selfieDoc
+                                            ? (identityEligibility.selfieDoc.isVerified ? 'Aprovado' : identityEligibility.selfieDoc.rejectionReason ? 'Divergente' : 'Pendente')
+                                            : 'Em falta'}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* Banner de Alerta quando o processo aguarda correcção */}
                 {loan.status === 'awaiting_correction' && (
@@ -2507,6 +2749,42 @@ const LoanDetail = () => {
                                         </button>
                                     ))}
                                 </div>
+
+                                {disbursementMethod === 'mpesa' && (
+                                    <div style={{
+                                        marginTop: '0.85rem',
+                                        padding: '0.9rem 1rem',
+                                        borderRadius: '12px',
+                                        background: 'rgba(239, 68, 68, 0.08)',
+                                        border: '1px solid rgba(239, 68, 68, 0.28)'
+                                    }}>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-heading)' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={useAutomatedMpesa}
+                                                onChange={(e) => setUseAutomatedMpesa(e.target.checked)}
+                                            />
+                                            <span>Enviar valor directamente para a carteira M-Pesa do cliente (B2C Automático)</span>
+                                        </label>
+
+                                        <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                            <label className="ld-form-label">Número M-Pesa de Destino (84 / 85)</label>
+                                            <input
+                                                type="text"
+                                                value={disbursementAccount}
+                                                onChange={(e) => setDisbursementAccount(e.target.value)}
+                                                placeholder="Ex.: 840000000 ou 258840000000"
+                                                className="ld-form-input"
+                                            />
+                                        </div>
+
+                                        {!loanPermissions?.mpesaB2cConfigured && (
+                                            <p style={{ margin: '0.55rem 0 0', fontSize: '0.78rem', color: '#f59e0b' }}>
+                                                Aviso: Em produção, configure <code>MPESA_API_HOST</code>, <code>MPESA_API_KEY</code>, <code>MPESA_PUBLIC_KEY</code>, <code>MPESA_ORIGIN</code> e <code>MPESA_SERVICE_PROVIDER_CODE</code> no <code>.env</code> do backend para transferência B2C real. Em desenvolvimento local, o envio será simulado.
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
                                 <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
                                     <label className="ld-form-label">Referência da Transferência (Opcional)</label>
                                     <input
@@ -2591,6 +2869,12 @@ const LoanDetail = () => {
                                 <div className="ld-approve-summary-box" style={{ marginBottom: '0.75rem' }}>
                                     <p><strong>Beneficiário:</strong> {loan.client?.name} ({loan.client?.phone || 'Sem contacto'})</p>
                                     <p><strong>Valor Enviado:</strong> {formatCurrency(loan.approvedAmount || loan.amount)}</p>
+                                    <p>
+                                        <strong>Preferência do Cliente:</strong>{' '}
+                                        {DISBURSEMENT_CHANNEL_MAP[loan.disbursementMethod]?.label || loan.disbursementMethod || 'Não definida'}{' '}
+                                        · <strong>Carteira / Conta:</strong>{' '}
+                                        {loan.disbursementAccount || loan.bankDetails?.accountNumber || loan.client?.phone || '---'}
+                                    </p>
                                 </div>
                                 <div className={`ld-cash-balance-box ${cashBalance !== null && cashBalance < (loan.approvedAmount || loan.amount) ? 'insufficient' : 'sufficient'}`}>
                                     <div className="ld-cash-balance-header">
@@ -2637,6 +2921,42 @@ const LoanDetail = () => {
                                         </button>
                                     ))}
                                 </div>
+
+                                {disbursementMethod === 'mpesa' && (
+                                    <div style={{
+                                        marginTop: '0.85rem',
+                                        padding: '0.9rem 1rem',
+                                        borderRadius: '12px',
+                                        background: 'rgba(239, 68, 68, 0.08)',
+                                        border: '1px solid rgba(239, 68, 68, 0.28)'
+                                    }}>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-heading)' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={useAutomatedMpesa}
+                                                onChange={(e) => setUseAutomatedMpesa(e.target.checked)}
+                                            />
+                                            <span>Enviar valor directamente para a carteira M-Pesa do cliente (B2C Automático)</span>
+                                        </label>
+
+                                        <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                                            <label className="ld-form-label">Número M-Pesa de Destino (84 / 85)</label>
+                                            <input
+                                                type="text"
+                                                value={disbursementAccount}
+                                                onChange={(e) => setDisbursementAccount(e.target.value)}
+                                                placeholder="Ex.: 840000000 ou 258840000000"
+                                                className="ld-form-input"
+                                            />
+                                        </div>
+
+                                        {!loanPermissions?.mpesaB2cConfigured && (
+                                            <p style={{ margin: '0.55rem 0 0', fontSize: '0.78rem', color: '#f59e0b' }}>
+                                                Aviso: Em produção, configure <code>MPESA_API_HOST</code>, <code>MPESA_API_KEY</code>, <code>MPESA_PUBLIC_KEY</code>, <code>MPESA_ORIGIN</code> e <code>MPESA_SERVICE_PROVIDER_CODE</code> no <code>.env</code> do backend para transferência B2C real. Em desenvolvimento local, o envio será simulado.
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
                                 <div className="ld-form-group" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
                                     <label className="ld-form-label">Referência da Transação (Opcional)</label>
                                     <input

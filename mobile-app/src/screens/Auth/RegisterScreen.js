@@ -10,13 +10,16 @@ import {
     Modal,
     FlatList,
     TextInput,
-    Switch
+    Switch,
+    ActivityIndicator
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { User, Mail, Phone, Calendar, Lock, FileText, Building, Search, X, ChevronRight, AlertCircle, CheckCircle, Wallet } from 'lucide-react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { User, Mail, Phone, Calendar, Lock, FileText, Building, Search, X, ChevronRight, AlertCircle, CheckCircle, Wallet, ScanLine, Camera, Image as ImageIcon } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
-import { clientService, institutionService } from '../../services';
+import { clientService, institutionService, ocrService } from '../../services';
+import { parseIsoDateToLocalDate } from '../../utils/ocrParser';
 import PremiumInput from '../../components/PremiumInput';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../theme/ThemeContext';
@@ -58,6 +61,61 @@ export default function RegisterScreen({ navigation }) {
     const [loadingInstitutions, setLoadingInstitutions] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
     const [successMsg, setSuccessMsg] = useState('');
+    const [ocrLoading, setOcrLoading] = useState(false);
+    const [ocrResult, setOcrResult] = useState(null);
+
+    const handleScanBI = async (source = 'gallery') => {
+        setErrorMsg('');
+        try {
+            let result;
+            if (source === 'camera' && Platform.OS !== 'web') {
+                const { status } = await ImagePicker.requestCameraPermissionsAsync();
+                if (status !== 'granted') {
+                    setErrorMsg('Autorize o acesso à câmara para ler o BI automaticamente.');
+                    return;
+                }
+                result = await ImagePicker.launchCameraAsync({
+                    mediaTypes: ['images'],
+                    quality: 0.85,
+                });
+            } else {
+                result = await ImagePicker.launchImageLibraryAsync({
+                    mediaTypes: ImagePicker.MediaTypeOptions ? ImagePicker.MediaTypeOptions.Images : ['images'],
+                    quality: 0.85,
+                });
+            }
+
+            if (result.canceled || !result.assets?.[0]) return;
+            const asset = result.assets[0];
+            setOcrLoading(true);
+            setOcrResult(null);
+
+            const ocr = await ocrService.extractDocumentOcr(
+                {
+                    uri: asset.uri,
+                    rawFile: asset.file || null,
+                    fileName: asset.fileName || 'bi_scan.jpg',
+                    mimeType: asset.mimeType || asset.file?.type || 'image/jpeg',
+                },
+                'identity'
+            );
+
+            setOcrResult(ocr);
+            const f = ocr.fields || {};
+            setFormData((prev) => ({
+                ...prev,
+                name: f.fullName || prev.name,
+                identityDocument: f.documentNumber || prev.identityDocument,
+                dateOfBirth: f.birthDate?.iso
+                    ? parseIsoDateToLocalDate(f.birthDate.iso) || prev.dateOfBirth
+                    : prev.dateOfBirth,
+            }));
+        } catch (err) {
+            setErrorMsg('Não foi possível ler o BI automaticamente. Pode preencher os dados manualmente.');
+        } finally {
+            setOcrLoading(false);
+        }
+    };
 
     React.useEffect(() => {
         if (!isAgent) {
@@ -249,6 +307,66 @@ export default function RegisterScreen({ navigation }) {
                             <Text style={[styles.errorText, { color: colors.status.success }]}>{successMsg}</Text>
                         </View>
                     ) : null}
+
+                    {/* Leitura Automática de BI (OCR Híbrido Gratuito) */}
+                    <View style={[styles.ocrCard, { backgroundColor: `${colors.primary}10`, borderColor: `${colors.primary}35` }]}>
+                        <View style={styles.ocrHeaderRow}>
+                            <ScanLine color={colors.primary} size={20} />
+                            <Text style={[styles.ocrTitle, { color: colors.text.primary }]}>
+                                Preencher com foto do BI (OCR grátis)
+                            </Text>
+                        </View>
+                        <Text style={[styles.ocrSubtitle, { color: colors.text.secondary }]}>
+                            Lê automaticamente Nome, Nº do BI e Data de Nascimento. Todos os campos continuam editáveis.
+                        </Text>
+                        <View style={styles.ocrBtnRow}>
+                            {Platform.OS !== 'web' && (
+                                <TouchableOpacity
+                                    style={[styles.ocrActionBtn, { backgroundColor: colors.primary }]}
+                                    onPress={() => handleScanBI('camera')}
+                                    disabled={ocrLoading}
+                                >
+                                    <Camera color="#fff" size={16} />
+                                    <Text style={styles.ocrActionBtnText}>Câmara</Text>
+                                </TouchableOpacity>
+                            )}
+                            <TouchableOpacity
+                                style={[styles.ocrActionBtn, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.primary }]}
+                                onPress={() => handleScanBI('gallery')}
+                                disabled={ocrLoading}
+                            >
+                                <ImageIcon color={colors.primary} size={16} />
+                                <Text style={[styles.ocrActionBtnText, { color: colors.primary }]}>
+                                    {Platform.OS === 'web' ? 'Carregar foto do BI' : 'Galeria'}
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                        {ocrLoading && (
+                            <View style={styles.ocrStatusRow}>
+                                <ActivityIndicator size="small" color={colors.primary} />
+                                <Text style={[styles.ocrStatusText, { color: colors.text.secondary }]}>
+                                    A ler documento...
+                                </Text>
+                            </View>
+                        )}
+                        {!ocrLoading && ocrResult && (
+                            <View style={[styles.ocrResultBox, { borderColor: ocrResult.fields?.isExpired ? '#ef4444' : ocrResult.success ? '#10b981' : '#f59e0b' }]}>
+                                <Text style={[styles.ocrEngineBadge, { color: colors.text.secondary }]}>
+                                    Motor: {ocrResult.engineLabel} {ocrResult.confidence > 0 ? `• ${ocrResult.confidence}% confiança` : ''}
+                                </Text>
+                                {(ocrResult.fields?.documentNumber || ocrResult.fields?.fullName) ? (
+                                    <Text style={[styles.ocrResultText, { color: colors.text.primary }]}>
+                                        {ocrResult.fields?.documentNumber ? `BI: ${ocrResult.fields.documentNumber}` : ''}
+                                        {ocrResult.fields?.documentNumber && ocrResult.fields?.fullName ? ' • ' : ''}
+                                        {ocrResult.fields?.fullName || ''}
+                                    </Text>
+                                ) : null}
+                                {ocrResult.warnings?.map((w, idx) => (
+                                    <Text key={idx} style={styles.ocrWarningText}>⚠ {w}</Text>
+                                ))}
+                            </View>
+                        )}
+                    </View>
 
                     <PremiumInput
                         label="Nome Completo *"
@@ -635,5 +753,78 @@ const styles = StyleSheet.create({
     emptyText: {
         fontFamily: typography.family.regular,
         fontSize: typography.size.md,
+    },
+    ocrCard: {
+        borderWidth: 1,
+        borderRadius: borderRadius.md,
+        padding: spacing.md,
+        marginBottom: spacing.md,
+    },
+    ocrHeaderRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 4,
+    },
+    ocrTitle: {
+        fontFamily: typography.family.semibold,
+        fontSize: typography.size.sm,
+        flex: 1,
+    },
+    ocrSubtitle: {
+        fontFamily: typography.family.regular,
+        fontSize: typography.size.xs,
+        marginBottom: spacing.sm,
+        lineHeight: 16,
+    },
+    ocrBtnRow: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    ocrActionBtn: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: borderRadius.sm || 8,
+    },
+    ocrActionBtnText: {
+        color: '#fff',
+        fontFamily: typography.family.semibold,
+        fontSize: typography.size.xs,
+    },
+    ocrStatusRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: spacing.sm,
+    },
+    ocrStatusText: {
+        fontFamily: typography.family.medium,
+        fontSize: typography.size.xs,
+    },
+    ocrResultBox: {
+        marginTop: spacing.sm,
+        padding: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        backgroundColor: 'rgba(255,255,255,0.85)',
+    },
+    ocrEngineBadge: {
+        fontSize: 11,
+        fontFamily: typography.family.medium,
+        marginBottom: 2,
+    },
+    ocrResultText: {
+        fontSize: 12,
+        fontFamily: typography.family.semibold,
+    },
+    ocrWarningText: {
+        fontSize: 11,
+        color: '#b45309',
+        marginTop: 2,
     },
 });

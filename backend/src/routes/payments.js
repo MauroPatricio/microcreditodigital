@@ -9,6 +9,7 @@ import Institution from '../models/Institution.js';
 import smsService from '../services/sms.js';
 import emailService from '../services/emailService.js';
 import cashflowService from '../services/cashflowService.js';
+import { mpesaService } from '../services/mpesaService.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -27,6 +28,136 @@ const handlePaymentReceiptUpload = (req, res, next) => {
         next();
     });
 };
+
+// @route   POST /api/payments/mpesa/c2b
+// @desc    Iniciar pagamento M-Pesa C2B (STK Push) para prestação ou liquidação de crédito
+// @access  Private (Client / Staff)
+router.post('/mpesa/c2b', protect, async (req, res) => {
+    try {
+        const { creditId, installmentId, amount, customerNumber } = req.body || {};
+        const numAmount = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
+
+        if (!creditId || !customerNumber || !numAmount || Number.isNaN(numAmount) || numAmount <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Crédito, número M-Pesa e valor válido superior a zero são obrigatórios.',
+            });
+        }
+
+        const credit = await Credit.findById(creditId);
+        if (!credit) {
+            return res.status(404).json({ success: false, message: 'Crédito não encontrado' });
+        }
+
+        const currentInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
+        const creditInstId = (credit.institution?._id || credit.institution || '').toString();
+
+        if (
+            (req.user.role !== 'super_admin' && creditInstId !== currentInstId) ||
+            (req.user.role === 'client' && credit.client.toString() !== req.user._id.toString())
+        ) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este crédito' });
+        }
+
+        if (!['approved', 'active', 'overdue', 'disbursed', 'restructured'].includes(credit.status)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Não é possível registar pagamentos M-Pesa para um crédito neste estado.',
+            });
+        }
+
+        let installment = null;
+        if (installmentId) {
+            installment = await Installment.findById(installmentId);
+            if (!installment || installment.credit.toString() !== String(creditId)) {
+                return res.status(404).json({ success: false, message: 'Parcela não encontrada' });
+            }
+        }
+
+        const mpesaRes = await mpesaService.initiateC2B({
+            amount: numAmount,
+            phoneNumber: customerNumber,
+            referenceId: credit.loanNumber || credit._id.toString(),
+        });
+
+        if (!mpesaRes.success) {
+            return res.status(400).json({
+                success: false,
+                message: mpesaRes.errorMessage || 'Transação rejeitada pelo M-Pesa.',
+            });
+        }
+
+        if (installment) {
+            installment.status = 'in_analysis';
+            await installment.save();
+        }
+
+        const effectiveClientId = req.user.role === 'client' ? req.user._id : (credit.client || req.user._id);
+        const paymentInstitution = credit.institution?._id || credit.institution || req.institution?._id || req.institutionId;
+
+        const payment = await Payment.create({
+            credit: creditId,
+            institution: paymentInstitution,
+            installment: installmentId || null,
+            client: effectiveClientId,
+            amount: numAmount,
+            paymentMethod: 'mpesa',
+            transactionId: mpesaRes.transactionId || `MPESA-${Date.now()}`,
+            status: 'pending',
+            metadata: {
+                mpesaVerified: true,
+                mpesaChannel: 'c2b',
+                mpesaSimulated: Boolean(mpesaRes.simulated),
+                mpesaPhone: String(customerNumber).trim(),
+                mpesaConversationId: mpesaRes.conversationId || '',
+                mpesaReference: mpesaRes.reference || '',
+                mpesaResponseCode: mpesaRes.responseCode || 'INS-0',
+                registeredBy: req.user._id,
+                collectorRole: req.user.role,
+                collectorName: req.user.name,
+            },
+        });
+
+        const staffRecipients = await User.find({
+            institution: paymentInstitution,
+            role: { $in: ['owner', 'admin', 'manager', 'financial', 'collector'] },
+            isBlocked: { $ne: true },
+        }).select('_id');
+
+        const notifyUserIds = new Set(staffRecipients.map((u) => String(u._id)));
+        if (credit.agent) notifyUserIds.add(String(credit.agent));
+
+        await Promise.all(
+            Array.from(notifyUserIds).map((uid) =>
+                Notification.create({
+                    user: uid,
+                    institution: paymentInstitution,
+                    type: 'payment_submitted',
+                    title: 'Pagamento M-Pesa C2B Iniciado',
+                    message: `${req.user?.name || 'Cliente'} iniciou pagamento M-Pesa C2B de ${numAmount.toLocaleString()} MT (Ref: ${payment.transactionId}).`,
+                    metadata: { paymentId: payment._id, creditId: credit._id, amount: numAmount, link: '/payments' },
+                }).catch(() => {})
+            )
+        );
+
+        res.status(201).json({
+            success: true,
+            message: mpesaRes.simulated
+                ? 'Pedido M-Pesa C2B simulado e registado com sucesso!'
+                : 'Pedido de pagamento enviado para o seu M-Pesa! Confirme com o seu PIN no telemóvel.',
+            data: {
+                payment,
+                mpesa: mpesaRes,
+            },
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Erro ao iniciar pagamento M-Pesa C2B',
+            error: error.message,
+        });
+    }
+});
 
 // @route   POST /api/payments
 // @desc    Registrar pagamento com comprovativo

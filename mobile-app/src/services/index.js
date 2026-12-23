@@ -149,3 +149,5 @@ export const institutionService = {
         return response.data;
     },
 };
+
+export { ocrService } from './ocrService';

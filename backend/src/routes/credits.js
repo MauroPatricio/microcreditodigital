@@ -11,6 +11,7 @@ import Payment from '../models/Payment.js';
 import contractService from '../services/contractService.js';
 import smsService from '../services/sms.js';
 import { mpesaService } from '../services/mpesaService.js';
+import { evaluateClientIdentityEligibility } from '../utils/identityEligibility.js';
 import { protect, authorize } from '../middleware/auth.js';
 import {
     requirePermission,
@@ -396,7 +397,20 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             });
         }
 
-        const { amount, term, purpose, collateral, clientId, periodicity, interestRate, amortizationType, isPEP } = req.body;
+        const {
+            amount,
+            term,
+            purpose,
+            collateral,
+            clientId,
+            periodicity,
+            interestRate,
+            amortizationType,
+            isPEP,
+            disbursementMethod: reqDisbMethod,
+            disbursementAccount: reqDisbAccount,
+            bankDetails: reqBankDetails
+        } = req.body;
 
         // Se um clientId for passado por staff autorizado, usamos ele. Caso contrário, usamos o req.user._id
         const staffCreatorRoles = ['agent', 'representative', 'manager', 'owner', 'admin', 'supervisor', 'super_admin'];
@@ -411,6 +425,25 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         const reqInstId = (req.institutionId || req.institution?._id || req.institution || '').toString();
         if (req.user.role !== 'super_admin' && client.institution && reqInstId && client.institution.toString() !== reqInstId) {
             return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
+        }
+
+        // Bloqueio rigoroso de elegibilidade facial (BI ↔ Foto do Cliente)
+        const identityCheck = await evaluateClientIdentityEligibility(client._id);
+        if (identityCheck.status === 'mismatch') {
+            return res.status(403).json({
+                success: false,
+                code: identityCheck.code,
+                message: identityCheck.reason,
+                identityEligibility: identityCheck
+            });
+        }
+        if (req.user.role === 'client' && !identityCheck.eligible) {
+            return res.status(403).json({
+                success: false,
+                code: identityCheck.code,
+                message: identityCheck.reason,
+                identityEligibility: identityCheck
+            });
         }
 
         // Validar documentos obrigatórios e elegibilidade KYC do cliente
@@ -580,6 +613,21 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             }
         }
 
+        const rawMethod = reqDisbMethod ? String(reqDisbMethod).trim().toLowerCase() : 'mpesa';
+        const chosenPrefMethod = ALLOWED_DISBURSEMENT_METHODS.includes(rawMethod) ? rawMethod : 'mpesa';
+        const chosenPrefAccount = String(reqDisbAccount || reqBankDetails?.accountNumber || client.phone || '').trim();
+        const normalizedBankDetails = reqBankDetails && typeof reqBankDetails === 'object'
+            ? {
+                bankName: reqBankDetails.bankName || chosenPrefMethod,
+                accountNumber: reqBankDetails.accountNumber || chosenPrefAccount,
+                accountHolder: reqBankDetails.accountHolder || client.name || ''
+            }
+            : {
+                bankName: chosenPrefMethod,
+                accountNumber: chosenPrefAccount,
+                accountHolder: client.name || ''
+            };
+
         const credit = await Credit.create({
             client: effectiveClientId,
             institution: instId,
@@ -592,6 +640,9 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             interestRate: effectiveRate,
             purpose,
             collateral,
+            disbursementMethod: chosenPrefMethod,
+            disbursementAccount: chosenPrefAccount,
+            bankDetails: normalizedBankDetails,
             isPEP: Boolean(isPEP ?? client.isPEP),
             promotion: appliedPromo?._id,
             creditPackage: appliedPackage?._id,
@@ -879,7 +930,8 @@ const buildCreditPermissions = async (user, credit) => {
         approvalOverrideReason: approvalSeg.overrideReason || null,
         canAuthorizeDisbursement: hasDisbursementCheckerRole && disbSeg.allowed,
         disbursementBlockedBySegregation: hasDisbursementCheckerRole && !disbSeg.allowed,
-        disbursementOverrideReason: disbSeg.overrideReason || null
+        disbursementOverrideReason: disbSeg.overrideReason || null,
+        mpesaB2cConfigured: mpesaService.isConfigured()
     };
 };
 
@@ -1004,12 +1056,16 @@ router.get('/:id', protect, async (req, res) => {
             });
         }
 
-        const permissions = await buildCreditPermissions(req.user, credit);
+        const [permissions, identityEligibility] = await Promise.all([
+            buildCreditPermissions(req.user, credit),
+            evaluateClientIdentityEligibility(credit.client?._id || credit.client)
+        ]);
         res.json({
             success: true,
             data: {
                 credit,
-                permissions
+                permissions,
+                identityEligibility
             }
         });
     } catch (error) {
@@ -1614,6 +1670,17 @@ router.put('/:id/approve', protect, requirePermission('creditos.approve'), enfor
         }
         if (!ensureSameCreditInstitution(credit, req, res)) return;
 
+        // Bloquear autorização de crédito se BI ↔ Selfie forem diferentes ou não validados
+        const identityCheck = await evaluateClientIdentityEligibility(credit.client);
+        if (!identityCheck.eligible) {
+            return res.status(403).json({
+                success: false,
+                code: identityCheck.code,
+                message: identityCheck.reason,
+                identityEligibility: identityCheck
+            });
+        }
+
         if (credit.status === 'awaiting_correction') {
             return res.status(400).json({
                 success: false,
@@ -1817,6 +1884,17 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), han
         }
         if (!ensureSameCreditInstitution(credit, req, res)) return;
 
+        // Bloquear desembolso se BI ↔ Selfie forem diferentes ou não validados
+        const identityCheck = await evaluateClientIdentityEligibility(credit.client);
+        if (!identityCheck.eligible) {
+            return res.status(403).json({
+                success: false,
+                code: identityCheck.code,
+                message: identityCheck.reason,
+                identityEligibility: identityCheck
+            });
+        }
+
         if (credit.status !== 'approved' || credit.contractStatus !== 'signed') {
             return res.status(400).json({
                 success: false,
@@ -1831,7 +1909,9 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), han
             });
         }
 
-        const chosenMethod = disbursementMethod ? String(disbursementMethod).trim().toLowerCase() : 'mpesa';
+        const chosenMethod = disbursementMethod
+            ? String(disbursementMethod).trim().toLowerCase()
+            : (credit.disbursementMethod || 'mpesa');
         if (!ALLOWED_DISBURSEMENT_METHODS.includes(chosenMethod)) {
             return res.status(400).json({
                 success: false,
@@ -1844,6 +1924,9 @@ router.put('/:id/disburse', protect, requirePermission('creditos.disburse'), han
         // MAKER ACTION: Solicitar Desembolso preservando analyzedBy original
         credit.currentStage = 'awaiting_disbursement';
         credit.disbursementMethod = chosenMethod;
+        if (req.body?.disbursementAccount && String(req.body.disbursementAccount).trim()) {
+            credit.disbursementAccount = String(req.body.disbursementAccount).trim();
+        }
 
         const cleanRef = disbursementReference !== undefined ? String(disbursementReference).trim() : '';
         const cleanNotes = disbursementNotes !== undefined ? String(disbursementNotes).trim() : '';
@@ -1915,6 +1998,17 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
         }
         if (!ensureSameCreditInstitution(existing, req, res)) return;
 
+        // Bloquear autorização de desembolso ANTES do lock se BI ↔ Selfie forem diferentes ou não validados
+        const identityCheck = await evaluateClientIdentityEligibility(existing.client);
+        if (!identityCheck.eligible) {
+            return res.status(403).json({
+                success: false,
+                code: identityCheck.code,
+                message: identityCheck.reason,
+                identityEligibility: identityCheck
+            });
+        }
+
         if (existing.currentStage !== 'awaiting_disbursement' || existing.status !== 'approved') {
             return res.status(400).json({ success: false, message: 'Este crédito não está aprovado a aguardar liberação de fundos' });
         }
@@ -1966,34 +2060,63 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
         const channelLabel = DISBURSEMENT_CHANNEL_LABELS[resolvedMethod] || resolvedMethod.toUpperCase();
 
         const client = await User.findById(lockedCredit.client);
+        const targetAccount = String(
+            req.body?.disbursementAccount ||
+            lockedCredit.disbursementAccount ||
+            lockedCredit.bankDetails?.accountNumber ||
+            client?.phone ||
+            ''
+        ).trim();
+        if (targetAccount) {
+            lockedCredit.disbursementAccount = targetAccount;
+        }
+
         let mpesaTxId = null;
 
-        // Só invocar gateway M-Pesa B2C se explicitamente solicitado e configurado com chaves válidas
+        // Invocar M-Pesa B2C quando o método for M-Pesa e o envio automático estiver ativo
         const shouldUseAutoMpesa =
             resolvedMethod === 'mpesa' &&
-            (useAutomatedMpesa === true || useAutomatedMpesa === 'true') &&
-            mpesaService.isConfigured();
+            (useAutomatedMpesa === true || useAutomatedMpesa === 'true');
 
         if (shouldUseAutoMpesa) {
-            const mpesaResult = await mpesaService.executeMpesaPayout({
+            if (process.env.NODE_ENV === 'production' && !mpesaService.isConfigured()) {
+                await Credit.findByIdAndUpdate(lockedCredit._id, { $set: { currentStage: 'awaiting_disbursement' } });
+                return res.status(400).json({
+                    success: false,
+                    message: 'Credenciais M-Pesa (MPESA_API_HOST, MPESA_API_KEY, MPESA_PUBLIC_KEY, MPESA_ORIGIN, MPESA_SERVICE_PROVIDER_CODE) não configuradas no servidor.'
+                });
+            }
+
+            const mpesaResult = await mpesaService.initiateB2C({
                 amount: lockedCredit.approvedAmount,
-                phoneNumber: client?.phone,
-                referenceId: lockedCredit._id.toString()
+                phoneNumber: targetAccount,
+                referenceId: lockedCredit.loanNumber || lockedCredit._id.toString()
             });
 
             if (!mpesaResult.success) {
                 await Credit.findByIdAndUpdate(lockedCredit._id, { $set: { currentStage: 'awaiting_disbursement' } });
                 return res.status(400).json({
                     success: false,
-                    message: `Falha no desembolso M-Pesa: ${mpesaResult.errorMessage}`
+                    message: `Falha no desembolso M-Pesa B2C: ${mpesaResult.errorMessage}`
                 });
             }
+
             mpesaTxId = mpesaResult.transactionId;
+            lockedCredit.mpesaDisbursement = {
+                transactionId: mpesaResult.transactionId,
+                conversationId: mpesaResult.conversationId,
+                reference: mpesaResult.reference,
+                phoneNumber: targetAccount,
+                responseCode: mpesaResult.responseCode || 'INS-0',
+                responseDescription: mpesaResult.responseDescription,
+                executedAt: new Date()
+            };
         }
 
         const cleanRef = disbursementReference !== undefined ? String(disbursementReference).trim() : '';
+        const effectiveRef = cleanRef || mpesaTxId || '';
         const cleanNotes = disbursementNotes !== undefined ? String(disbursementNotes).trim() : '';
-        if (req.file || cleanRef || cleanNotes) {
+        if (req.file || effectiveRef || cleanNotes) {
             const prevProof = lockedCredit.disbursementProof?.toObject
                 ? lockedCredit.disbursementProof.toObject()
                 : (lockedCredit.disbursementProof || {});
@@ -2006,7 +2129,7 @@ router.put('/:id/approve-disbursement', protect, authorize('manager', 'owner', '
                     uploadedBy: req.user._id,
                     uploadedAt: new Date()
                 } : {}),
-                ...(cleanRef ? { reference: cleanRef } : {}),
+                ...(effectiveRef ? { reference: effectiveRef } : {}),
                 ...(cleanNotes ? { notes: cleanNotes } : {})
             };
         }

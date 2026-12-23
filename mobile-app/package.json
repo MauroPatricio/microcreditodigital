@@ -50,6 +50,7 @@
     "expo-location": "~19.0.8",
     "expo-notifications": "~0.32.17",
     "expo-status-bar": "~3.0.9",
+    "expo-text-extractor": "^2.0.0",
     "expo-updates": "~29.0.18",
     "formik": "2.4.6",
     "geolib": "3.3.4",

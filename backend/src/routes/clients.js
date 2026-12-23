@@ -621,28 +621,43 @@ router.post('/documents/me', protect, upload.single('document'), async (req, res
             });
         }
 
-        // Limpar documentos anteriores do mesmo tipo que não foram aprovados
-        const oldDocs = await Document.find({ client: req.user._id, type: type || 'other' });
-        if (oldDocs.length > 0) {
-            const oldIds = oldDocs.map(d => d._id);
+        const docType = type || 'other';
+        const resolvedInstitution = req.institutionId || req.user.institution?._id || req.user.institution || undefined;
+
+        // Limpar documentos anteriores não verificados do mesmo tipo para evitar duplicados pendentes
+        const oldUnverifiedDocs = await Document.find({
+            client: req.user._id,
+            type: docType,
+            isVerified: { $ne: true }
+        });
+        if (oldUnverifiedDocs.length > 0) {
+            const oldIds = oldUnverifiedDocs.map(d => d._id);
             await User.findByIdAndUpdate(req.user._id, {
                 $pull: { documents: { $in: oldIds } }
             });
+            await Document.deleteMany({ _id: { $in: oldIds } });
         }
 
         const document = await Document.create({
             client: req.user._id,
-            institution: req.user.institution ? req.user.institution._id : undefined,
-            type: type || 'other',
+            institution: resolvedInstitution,
+            type: docType,
             fileUrl: req.file.path,
             fileName: req.file.originalname,
             fileType: req.file.mimetype,
             fileSize: req.file.size
         });
 
-        await User.findByIdAndUpdate(req.user._id, {
-            $push: { documents: document._id }
-        });
+        const userUpdate = { $push: { documents: document._id } };
+        if (['identity_card', 'bi', 'selfie'].includes(String(docType || '').toLowerCase())) {
+            userUpdate.$set = {
+                isVerified: false,
+                onboardingStatus: 'pending_verification',
+                'identityVerification.status': 'pending',
+                'identityVerification.mismatchReason': null
+            };
+        }
+        await User.findByIdAndUpdate(req.user._id, userUpdate);
 
         res.status(201).json({
             success: true,
@@ -677,6 +692,12 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
         }
 
         const { isVerified = true } = req.body;
+        if (isVerified && client.identityVerification?.status === 'mismatch') {
+            return res.status(400).json({
+                success: false,
+                message: 'Não é possível verificar a conta enquanto as fotos do BI e do cliente (Selfie) estiverem marcadas como divergentes. Valide primeiro a comparação facial.'
+            });
+        }
         client.isVerified = isVerified;
         if (isVerified) {
             client.onboardingStatus = 'verified';
@@ -781,8 +802,38 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
 
         await document.save();
 
-        // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
+        // Sincronizar estado de validação facial (BI ↔ Selfie)
         const clientId = document.client?._id || document.client;
+        if (clientId && ['identity_card', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase())) {
+            if (!isVerified) {
+                const mismatchMsg = rejectionReason || 'Foto do documento/cliente rejeitada.';
+                await User.findByIdAndUpdate(clientId, {
+                    isVerified: false,
+                    onboardingStatus: 'rejected',
+                    'identityVerification.status': 'mismatch',
+                    'identityVerification.mismatchReason': mismatchMsg,
+                    'identityVerification.verifiedBy': req.user._id,
+                    'identityVerification.verifiedAt': new Date()
+                });
+            } else {
+                const [latestId, latestSelfie] = await Promise.all([
+                    Document.findOne({ client: clientId, type: { $in: ['identity_card', 'bi'] } }).sort({ createdAt: -1 }),
+                    Document.findOne({ client: clientId, type: 'selfie' }).sort({ createdAt: -1 })
+                ]);
+                if (latestId?.isVerified && latestSelfie?.isVerified) {
+                    await User.findByIdAndUpdate(clientId, {
+                        'identityVerification.status': 'matched',
+                        'identityVerification.mismatchReason': null,
+                        'identityVerification.verifiedBy': req.user._id,
+                        'identityVerification.verifiedAt': new Date(),
+                        'identityVerification.identityDocId': latestId._id,
+                        'identityVerification.selfieDocId': latestSelfie._id
+                    });
+                }
+            }
+        }
+
+        // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
         if (clientId && isVerified) {
             const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
             const verifiedDocs = await Document.find({

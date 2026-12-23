@@ -7,7 +7,7 @@ import {
     FiPieChart, FiCheckCircle, FiChevronRight,
     FiChevronLeft, FiShield, FiActivity,
     FiPhone, FiDollarSign, FiFileText, FiEdit2,
-    FiUploadCloud, FiTrash2, FiAlertTriangle, FiTrendingUp
+    FiUploadCloud, FiTrash2, FiAlertTriangle, FiTrendingUp, FiZap
 } from 'react-icons/fi';
 import Modal from '../components/Modal';
 
@@ -66,7 +66,58 @@ const ClientOnboarding = () => {
     const [confirmedResult, setConfirmedResult] = useState(null);
     const [isDraggingFile, setIsDraggingFile] = useState(false);
     const fileInputRef = useRef(null);
+    const ocrFileInputRef = useRef(null);
+    const [ocrLoading, setOcrLoading] = useState(false);
+    const [ocrFeedback, setOcrFeedback] = useState(null);
     const [formData, setFormData] = useState(INITIAL_FORM_DATA);
+
+    const handleOcrIdentityUpload = async (file) => {
+        if (!file) return;
+        setOcrLoading(true);
+        setOcrFeedback(null);
+        try {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('documentType', 'auto');
+            const res = await api.post('/ocr/extract', fd, { timeout: 60000 });
+            const data = res.data || {};
+            const f = data.fields || {};
+
+            setFormData((prev) => ({
+                ...prev,
+                name: f.fullName || prev.name,
+                identityDocument: f.documentNumber || prev.identityDocument,
+                nuit: f.nuit || prev.nuit,
+                dateOfBirth: f.birthDate?.iso || prev.dateOfBirth,
+                address: {
+                    ...prev.address,
+                    province: f.province || prev.address.province,
+                    city: f.issueLocation || prev.address.city,
+                },
+            }));
+
+            setOcrFeedback({
+                success: Boolean(data.success),
+                engine: data.engine,
+                confidence: data.confidence || 0,
+                fields: f,
+                warnings: Array.isArray(data.warnings) ? data.warnings : [],
+            });
+        } catch (err) {
+            setOcrFeedback({
+                success: false,
+                engine: 'error',
+                confidence: 0,
+                fields: {},
+                warnings: [
+                    err.response?.data?.message || 'Não foi possível ler automaticamente o documento. Preencha os campos manualmente.',
+                ],
+            });
+        } finally {
+            setOcrLoading(false);
+            if (ocrFileInputRef.current) ocrFileInputRef.current.value = '';
+        }
+    };
 
     const handleChange = (e, section = null, index = null) => {
         const { name, value } = e.target;
@@ -269,6 +320,107 @@ const ClientOnboarding = () => {
                 return (
                     <div className="step-content fadeIn">
                         <h3 className="step-title">Dados Pessoais</h3>
+
+                        {/* Leitura Automática BI / NUIT via OCR Gratuito */}
+                        <div
+                            style={{
+                                marginBottom: '1.5rem',
+                                padding: '1rem 1.25rem',
+                                borderRadius: '14px',
+                                border: '1px dashed rgba(37, 99, 235, 0.45)',
+                                background: 'rgba(37, 99, 235, 0.06)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '0.65rem'
+                            }}
+                        >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                    <FiZap color="#2563eb" size={18} />
+                                    <div>
+                                        <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Preenchimento Automático via BI / NUIT (OCR grátis)</div>
+                                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                            Envie a foto do BI, Passaporte, DIRE ou cartão de NUIT para preencher os campos automaticamente.
+                                        </div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <input
+                                        ref={ocrFileInputRef}
+                                        type="file"
+                                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                                        style={{ display: 'none' }}
+                                        onChange={(e) => handleOcrIdentityUpload(e.target.files?.[0])}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => ocrFileInputRef.current?.click()}
+                                        disabled={ocrLoading}
+                                        style={{
+                                            padding: '0.55rem 1rem',
+                                            borderRadius: '10px',
+                                            border: '1px solid #2563eb',
+                                            background: '#2563eb',
+                                            color: '#fff',
+                                            fontWeight: 700,
+                                            fontSize: '0.82rem',
+                                            cursor: ocrLoading ? 'not-allowed' : 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.45rem'
+                                        }}
+                                    >
+                                        <FiUploadCloud size={15} />
+                                        {ocrLoading ? 'A ler documento...' : 'Ler BI / NUIT (OCR)'}
+                                    </button>
+                                </div>
+                            </div>
+                            {ocrFeedback && (
+                                <div
+                                    style={{
+                                        padding: '0.65rem 0.9rem',
+                                        borderRadius: '10px',
+                                        fontSize: '0.8rem',
+                                        background: ocrFeedback.fields?.isExpired
+                                            ? 'rgba(239, 68, 68, 0.12)'
+                                            : ocrFeedback.success
+                                            ? 'rgba(16, 185, 129, 0.12)'
+                                            : 'rgba(245, 158, 11, 0.12)',
+                                        border: `1px solid ${
+                                            ocrFeedback.fields?.isExpired
+                                                ? 'rgba(239, 68, 68, 0.35)'
+                                                : ocrFeedback.success
+                                                ? 'rgba(16, 185, 129, 0.35)'
+                                                : 'rgba(245, 158, 11, 0.35)'
+                                        }`
+                                    }}
+                                >
+                                    <div style={{ fontWeight: 700 }}>
+                                        {ocrFeedback.engine === 'tesseract_native'
+                                            ? 'Motor: Tesseract VPS'
+                                            : ocrFeedback.engine === 'tesseract_js'
+                                            ? 'Motor: Tesseract (JS)'
+                                            : ocrFeedback.engine === 'pdf_text'
+                                            ? 'Motor: Texto nativo PDF'
+                                            : 'Resultado OCR'}
+                                        {ocrFeedback.confidence > 0 ? ` • ${ocrFeedback.confidence}% confiança` : ''}
+                                    </div>
+                                    {(ocrFeedback.fields?.documentNumber || ocrFeedback.fields?.nuit || ocrFeedback.fields?.fullName) && (
+                                        <div style={{ marginTop: '0.2rem' }}>
+                                            {ocrFeedback.fields?.documentNumber ? `BI: ${ocrFeedback.fields.documentNumber} ` : ''}
+                                            {ocrFeedback.fields?.nuit ? `• NUIT: ${ocrFeedback.fields.nuit} ` : ''}
+                                            {ocrFeedback.fields?.fullName ? `• Nome: ${ocrFeedback.fields.fullName}` : ''}
+                                        </div>
+                                    )}
+                                    {ocrFeedback.warnings?.map((w, idx) => (
+                                        <div key={idx} style={{ marginTop: '0.2rem', color: ocrFeedback.fields?.isExpired ? '#dc2626' : '#b45309' }}>
+                                            • {w}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
                         <div className="grid-2">
                             <div className="form-group">
                                 <label>Nome Completo</label>

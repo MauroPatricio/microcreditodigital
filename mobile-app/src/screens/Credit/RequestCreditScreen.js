@@ -89,9 +89,16 @@ export default function RequestCreditScreen({ route, navigation }) {
     const userDocs = userData?.documents || [];
     const verifiedDocsCount = userDocs.filter(d => d && d.isVerified && REQUIRED_DOC_TYPES.includes(d.type)).length;
     const allDocsVerified = verifiedDocsCount >= REQUIRED_DOC_TYPES.length;
+    const isIdentityMismatch =
+        userData?.identityVerification?.status === 'mismatch' ||
+        userDocs.some(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
+    const mismatchReasonText =
+        userData?.identityVerification?.mismatchReason ||
+        userDocs.find(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && d.rejectionReason)?.rejectionReason ||
+        'A foto do seu BI e a foto tirada (Selfie) são diferentes. Não é possível autorizar crédito até submeter fotografias válidas que coincidam.';
 
-    // Cliente está validado se tiver isVerified true OU todos os documentos verificados
-    const isValidated = Boolean(userData?.isVerified || allDocsVerified);
+    // Cliente está validado apenas se não houver divergência facial e estiver verificado
+    const isValidated = !isIdentityMismatch && Boolean(userData?.isVerified || allDocsVerified);
     const isPendingAnalysis = !isValidated;
 
     // Collateral / Garantia States
@@ -203,6 +210,19 @@ export default function RequestCreditScreen({ route, navigation }) {
     const handleSubmit = async () => {
         setError(null);
 
+        if (isIdentityMismatch) {
+            setError(`Não elegível para crédito: ${mismatchReasonText}`);
+            Alert.alert(
+                'Não Elegível — Fotos Divergentes',
+                mismatchReasonText,
+                [
+                    { text: 'Ir ao Centro de Documentos', onPress: () => navigation.navigate('DocumentCenter') },
+                    { text: 'Fechar', style: 'cancel' }
+                ]
+            );
+            return;
+        }
+
         if (isPendingAnalysis) {
             setError('A sua documentação e perfil ainda se encontram em análise pela instituição. Aguarde a validação para poder submeter o crédito.');
             Alert.alert(
@@ -221,14 +241,25 @@ export default function RequestCreditScreen({ route, navigation }) {
         }
 
         // Validations for disbursement
+        const cleanDigits = numStr.replace(/\D/g, '');
         if (disbursementMethod === 'mpesa') {
-            if (!numStr.startsWith('84') && !numStr.startsWith('85')) {
-                setError('O número M-Pesa deve iniciar com 84 ou 85.');
+            if (!/^(?:258)?(84|85)\d{7}$/.test(cleanDigits)) {
+                setError('O número M-Pesa deve iniciar com 84 ou 85 (ex.: 840000000 ou 258840000000).');
                 return;
             }
         } else if (disbursementMethod === 'emola') {
-            if (!numStr.startsWith('86') && !numStr.startsWith('87')) {
+            if (!/^(?:258)?(86|87)\d{7}$/.test(cleanDigits)) {
                 setError('O número e-Mola deve iniciar com 86 ou 87.');
+                return;
+            }
+        } else if (disbursementMethod === 'mkesh') {
+            if (!/^(?:258)?(82|83)\d{7}$/.test(cleanDigits)) {
+                setError('O número mKesh deve iniciar com 82 ou 83.');
+                return;
+            }
+        } else if (disbursementMethod === 'visa') {
+            if (cleanDigits.length < 8) {
+                setError('Informe um número de cartão VISA ou conta associada válido.');
                 return;
             }
         } else if (disbursementMethod === 'bank_transfer') {
@@ -263,6 +294,7 @@ export default function RequestCreditScreen({ route, navigation }) {
                 periodicity: periodicity || 'daily',
                 purpose: 'Empréstimo Pessoal',
                 disbursementMethod: disbursementMethod,
+                disbursementAccount: numStr,
                 bankDetails: {
                     bankName: disbursementMethod,
                     accountNumber: numStr
@@ -328,6 +360,42 @@ export default function RequestCreditScreen({ route, navigation }) {
                     <Text style={styles.pageTitle}>Confirmar Crédito</Text>
                     <Text style={styles.pageSubtitle}>Falta pouco! Escolha como prefere receber o seu dinheiro.</Text>
                 </View>
+
+                {isIdentityMismatch && (
+                    <View style={{
+                        marginBottom: 16,
+                        padding: 14,
+                        borderRadius: 14,
+                        backgroundColor: '#fef2f2',
+                        borderWidth: 1.5,
+                        borderColor: '#ef4444'
+                    }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                            <AlertCircle size={18} color="#dc2626" />
+                            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#991b1b', flex: 1 }}>
+                                Não Elegível para Crédito — Fotos Divergentes
+                            </Text>
+                        </View>
+                        <Text style={{ fontSize: 12.5, color: '#7f1d1d', lineHeight: 18 }}>
+                            {mismatchReasonText}
+                        </Text>
+                        <TouchableOpacity
+                            style={{
+                                marginTop: 10,
+                                alignSelf: 'flex-start',
+                                backgroundColor: '#dc2626',
+                                paddingHorizontal: 14,
+                                paddingVertical: 8,
+                                borderRadius: 10
+                            }}
+                            onPress={() => navigation.navigate('DocumentCenter')}
+                        >
+                            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
+                                Reenviar Foto do BI e Selfie
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
+                )}
 
                 <View style={styles.summaryCard}>
                     {/* 1. Valor Solicitado */}
@@ -399,26 +467,75 @@ export default function RequestCreditScreen({ route, navigation }) {
 
                     <PaymentOption
                         id="emola"
-                        title="E-mola"
+                        title="e-Mola"
                         color="#f59e0b"
                         icon={<Smartphone size={24} color="#f59e0b" />}
                     />
 
                     <PaymentOption
+                        id="mkesh"
+                        title="mKesh"
+                        color="#10b981"
+                        icon={<Smartphone size={24} color="#10b981" />}
+                    />
+
+                    <PaymentOption
+                        id="visa"
+                        title="Cartão VISA"
+                        color="#6366f1"
+                        icon={<CreditCard size={24} color="#6366f1" />}
+                    />
+
+                    <PaymentOption
                         id="bank_transfer"
-                        title="Cartão Visa / Bancário"
+                        title="Transferência Bancária / NIB"
                         color="#3b82f6"
                         icon={<CreditCard size={24} color="#3b82f6" />}
                     />
 
+                    {disbursementMethod === 'mpesa' && (
+                        <View
+                            style={{
+                                backgroundColor: '#fef2f2',
+                                borderWidth: 1,
+                                borderColor: '#fecaca',
+                                borderRadius: 12,
+                                padding: 12,
+                                marginBottom: 14,
+                                flexDirection: 'row',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                            }}
+                        >
+                            <CheckCircle size={16} color="#dc2626" style={{ marginTop: 2 }} />
+                            <Text style={{ flex: 1, fontSize: 12.5, color: '#991b1b', lineHeight: 18 }}>
+                                A sua preferência M-Pesa será guardada para envio directo para a sua carteira móvel assim que o desembolso for autorizado.
+                            </Text>
+                        </View>
+                    )}
+
                     <View style={styles.inputContainer}>
                         <Text style={styles.inputLabel}>
-                            {disbursementMethod === 'bank_transfer' ? 'Número do Cartão / IBAN' : 'Número de Telemóvel'}
+                            {disbursementMethod === 'visa'
+                                ? 'Número do Cartão VISA / Conta'
+                                : disbursementMethod === 'bank_transfer'
+                                    ? 'Número da Conta / NIB / IBAN'
+                                    : `Número de Telemóvel (${disbursementMethod === 'emola' ? '86/87' : disbursementMethod === 'mkesh' ? '82/83' : '84/85'})`}
                         </Text>
                         <View style={styles.inputWrapper}>
                             <TextInput
                                 style={styles.input}
-                                placeholder={disbursementMethod === 'bank_transfer' ? '0000 0000 0000 0000' : '840000000 ou 850000000'}
+                                placeholder={
+                                    disbursementMethod === 'visa'
+                                        ? '4000 0000 0000 0000'
+                                        : disbursementMethod === 'bank_transfer'
+                                            ? '0000 0000 0000 0000'
+                                            : disbursementMethod === 'emola'
+                                                ? '860000000 ou 870000000'
+                                                : disbursementMethod === 'mkesh'
+                                                    ? '820000000 ou 830000000'
+                                                    : '840000000 ou 850000000'
+                                }
                                 keyboardType={disbursementMethod === 'bank_transfer' ? 'default' : 'phone-pad'}
                                 value={accountNumber}
                                 onChangeText={(text) => {

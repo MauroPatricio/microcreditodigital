@@ -35,6 +35,7 @@ import promotionRoutes from './src/routes/promotions.js';
 import creditPackageRoutes from './src/routes/creditPackages.js';
 import riskRoutes from './src/routes/risk.js';
 import esistafeRoutes from './src/routes/esistafe.js';
+import ocrRoutes from './src/routes/ocr.js';
 
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -152,6 +153,7 @@ app.use('/api/promotions', promotionRoutes);
 app.use('/api/credit-packages', creditPackageRoutes);
 app.use('/api/risk', riskRoutes);
 app.use('/api/esistafe', esistafeRoutes);
+app.use('/api/ocr', ocrRoutes);
 
 // Root
 app.get('/', (req, res) => {

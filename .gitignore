@@ -1,5 +1,11 @@
+.env
+backend/.env
+admin-web/.env
 backend/*-firebase-adminsdk-*.json
+mobile-app/*-firebase-adminsdk-*.json
 node_modules/
 
 .vapid-keys.json
 backend/.vapid-keys.json
+.ocr-cache/
+backend/.ocr-cache/

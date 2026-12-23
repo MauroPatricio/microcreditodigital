@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../components/Layout';
-import { FiFileText, FiCheck, FiX, FiDownload, FiClock, FiSearch, FiMessageSquare } from 'react-icons/fi';
+import SecureDocumentPreview, { downloadSecureDocument } from '../components/SecureDocumentPreview';
+import { FiFileText, FiCheck, FiX, FiDownload, FiClock, FiSearch, FiMessageSquare, FiZap, FiAlertTriangle, FiUser, FiShield, FiColumns } from 'react-icons/fi';
 import api from '../api';
 
 const PendingDocuments = () => {
@@ -11,6 +12,57 @@ const PendingDocuments = () => {
     const [searchTerm, setSearchTerm] = useState('');
 
     const [previewDoc, setPreviewDoc] = useState(null);
+    const [compareMode, setCompareMode] = useState(true);
+    const [ocrResults, setOcrResults] = useState({});
+    const [ocrLoadingId, setOcrLoadingId] = useState(null);
+
+    const isIdentityDocType = (docType) => ['bi', 'identity_card', 'selfie'].includes(String(docType || '').toLowerCase());
+    const isOcrEligible = (docType) => ['bi', 'identity_card', 'nuit', 'passport', 'dire'].includes(String(docType || '').toLowerCase());
+
+    const openPreviewModal = (doc, forceCompare = null) => {
+        setPreviewDoc(doc);
+        if (forceCompare !== null) {
+            setCompareMode(Boolean(forceCompare));
+        } else {
+            setCompareMode(isIdentityDocType(doc?.type));
+        }
+    };
+
+    const handleVerifyIdentityPair = async (clientId, status, reason = '') => {
+        if (!clientId) return;
+        setActioning(true);
+        try {
+            const res = await api.put(`/documents/verify-identity-pair/${clientId}`, {
+                status,
+                reason,
+                requireBoth: status === 'approved'
+            });
+            alert(res.data?.message || 'Validação facial concluída.');
+            setPreviewDoc(null);
+            fetchPending();
+        } catch (error) {
+            alert('Erro ao validar BI + Selfie: ' + (error.response?.data?.message || error.message));
+        } finally {
+            setActioning(false);
+        }
+    };
+
+    const handleRunOcr = async (docId) => {
+        setOcrLoadingId(docId);
+        try {
+            const res = await api.post(`/ocr/document/${docId}`, {}, { timeout: 60000 });
+            setOcrResults((prev) => ({ ...prev, [docId]: res.data?.data || null }));
+        } catch (err) {
+            setOcrResults((prev) => ({
+                ...prev,
+                [docId]: {
+                    error: err.response?.data?.message || 'Erro ao executar leitura OCR neste documento.',
+                },
+            }));
+        } finally {
+            setOcrLoadingId(null);
+        }
+    };
 
     useEffect(() => {
         fetchPending();
@@ -60,14 +112,12 @@ const PendingDocuments = () => {
         'selfie': 'Selfie de Verificação'
     };
 
-    const getViewUrl = (doc) => {
-        const token = localStorage.getItem('token');
-        return `${api.defaults.baseURL}/documents/${doc._id}/view?token=${token}`;
-    };
-
-    const getDownloadUrl = (doc) => {
-        const token = localStorage.getItem('token');
-        return `${api.defaults.baseURL}/documents/${doc._id}/download?token=${token}`;
+    const handleSafeDownload = async (doc) => {
+        try {
+            await downloadSecureDocument(doc);
+        } catch (err) {
+            alert('Erro ao descarregar documento: ' + (err.response?.data?.message || err.message));
+        }
     };
 
     return (
@@ -184,7 +234,7 @@ const PendingDocuments = () => {
                                     </div>
                                     <div style={{ display: 'flex', gap: '0.5rem' }}>
                                         <button
-                                            onClick={() => setPreviewDoc(doc)}
+                                            onClick={() => openPreviewModal(doc)}
                                             style={{
                                                 width: '40px',
                                                 height: '40px',
@@ -198,13 +248,13 @@ const PendingDocuments = () => {
                                                 cursor: 'pointer',
                                                 transition: 'all 0.2s'
                                             }}
-                                            title="Preview"
+                                            title="Pré-visualizar e Comparar"
                                             className="btn-download-premium"
                                         >
                                             <FiSearch size={18} />
                                         </button>
                                         <button
-                                            onClick={() => window.open(getDownloadUrl(doc), '_blank')}
+                                            onClick={() => handleSafeDownload(doc)}
                                             style={{
                                                 width: '40px',
                                                 height: '40px',
@@ -249,6 +299,147 @@ const PendingDocuments = () => {
                                         <FiClock size={14} color="var(--accent)" />
                                         <span>Enviado em <strong style={{ color: 'var(--text-muted)' }}>{new Date(doc.createdAt).toLocaleDateString('pt-MZ')}</strong></span>
                                     </div>
+
+                                    {/* Miniaturas de Comparação Visual: Foto do BI ↔ Foto do Cliente (Selfie) */}
+                                    {(isIdentityDocType(doc.type) || doc.identityComparison?.identityDoc || doc.identityComparison?.selfieDoc) && (
+                                        <div
+                                            onClick={() => openPreviewModal(doc, true)}
+                                            title="Clique para ampliar e comparar BI ↔ Foto do Cliente"
+                                            style={{
+                                                marginBottom: '1.25rem',
+                                                padding: '0.75rem',
+                                                borderRadius: '14px',
+                                                background: 'var(--bg-main)',
+                                                border: isIdentityDocType(doc.type)
+                                                    ? '1px solid rgba(59, 130, 246, 0.35)'
+                                                    : '1px solid var(--border-light)',
+                                                cursor: 'pointer'
+                                            }}
+                                        >
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.74rem', fontWeight: 700, color: '#60a5fa', marginBottom: '0.55rem' }}>
+                                                <FiShield size={13} /> Comparação Visual: BI ↔ Foto do Cliente
+                                            </div>
+                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                                                <div style={{ borderRadius: '10px', overflow: 'hidden', border: '1px solid var(--border-light)', background: 'rgba(15,23,42,0.4)' }}>
+                                                    <SecureDocumentPreview
+                                                        doc={doc.identityComparison?.identityDoc}
+                                                        style={{ width: '100%', height: '90px' }}
+                                                        alt="Foto do BI"
+                                                        fallback={
+                                                            <div style={{ height: '90px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem', color: '#f59e0b', padding: '0.25rem', textAlign: 'center' }}>
+                                                                <FiFileText size={18} />
+                                                                <span style={{ marginTop: '0.2rem' }}>BI em falta</span>
+                                                            </div>
+                                                        }
+                                                    />
+                                                    <div style={{ fontSize: '0.68rem', fontWeight: 700, textAlign: 'center', padding: '0.25rem', color: doc.identityComparison?.identityDoc?.isVerified ? '#10b981' : 'var(--text-muted)' }}>
+                                                        BI {doc.identityComparison?.identityDoc?.isVerified ? '✓' : doc.identityComparison?.identityDoc ? '• Pendente' : ''}
+                                                    </div>
+                                                </div>
+                                                <div style={{ borderRadius: '10px', overflow: 'hidden', border: '1px solid var(--border-light)', background: 'rgba(15,23,42,0.4)' }}>
+                                                    <SecureDocumentPreview
+                                                        doc={doc.identityComparison?.selfieDoc}
+                                                        style={{ width: '100%', height: '90px' }}
+                                                        alt="Foto do Cliente (Selfie)"
+                                                        fallback={
+                                                            <div style={{ height: '90px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem', color: '#f59e0b', padding: '0.25rem', textAlign: 'center' }}>
+                                                                <FiUser size={18} />
+                                                                <span style={{ marginTop: '0.2rem' }}>Selfie em falta</span>
+                                                            </div>
+                                                        }
+                                                    />
+                                                    <div style={{ fontSize: '0.68rem', fontWeight: 700, textAlign: 'center', padding: '0.25rem', color: doc.identityComparison?.selfieDoc?.isVerified ? '#10b981' : 'var(--text-muted)' }}>
+                                                        Cliente {doc.identityComparison?.selfieDoc?.isVerified ? '✓' : doc.identityComparison?.selfieDoc ? '• Pendente' : ''}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {isOcrEligible(doc.type) && (
+                                        <div style={{ marginBottom: '1.25rem' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRunOcr(doc._id)}
+                                                disabled={ocrLoadingId === doc._id}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '0.65rem 0.9rem',
+                                                    borderRadius: '12px',
+                                                    border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                    background: 'rgba(59, 130, 246, 0.1)',
+                                                    color: '#60a5fa',
+                                                    fontWeight: 700,
+                                                    fontSize: '0.8rem',
+                                                    cursor: ocrLoadingId === doc._id ? 'not-allowed' : 'pointer',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '0.45rem'
+                                                }}
+                                            >
+                                                <FiZap size={15} />
+                                                {ocrLoadingId === doc._id ? 'A analisar com OCR...' : 'Extrair Dados (OCR)'}
+                                            </button>
+
+                                            {ocrResults[doc._id] && (
+                                                <div
+                                                    style={{
+                                                        marginTop: '0.65rem',
+                                                        padding: '0.75rem 0.9rem',
+                                                        borderRadius: '12px',
+                                                        fontSize: '0.78rem',
+                                                        background: 'var(--bg-main)',
+                                                        border: `1px solid ${
+                                                            ocrResults[doc._id].error ||
+                                                            ocrResults[doc._id].fields?.isExpired ||
+                                                            ocrResults[doc._id].comparison?.mismatches?.length > 0
+                                                                ? 'rgba(239, 68, 68, 0.45)'
+                                                                : 'rgba(16, 185, 129, 0.4)'
+                                                        }`
+                                                    }}
+                                                >
+                                                    {ocrResults[doc._id].error ? (
+                                                        <span style={{ color: '#ef4444' }}>{ocrResults[doc._id].error}</span>
+                                                    ) : (
+                                                        <>
+                                                            <div style={{ fontWeight: 700, marginBottom: '0.35rem', color: 'var(--text-main)' }}>
+                                                                OCR ({ocrResults[doc._id].engine}) • {ocrResults[doc._id].confidence}% confiança
+                                                            </div>
+                                                            {ocrResults[doc._id].fields?.documentNumber && (
+                                                                <div>BI/Doc: <strong>{ocrResults[doc._id].fields.documentNumber}</strong></div>
+                                                            )}
+                                                            {ocrResults[doc._id].fields?.nuit && (
+                                                                <div>NUIT: <strong>{ocrResults[doc._id].fields.nuit}</strong></div>
+                                                            )}
+                                                            {ocrResults[doc._id].fields?.fullName && (
+                                                                <div>Nome: <strong>{ocrResults[doc._id].fields.fullName}</strong></div>
+                                                            )}
+                                                            {ocrResults[doc._id].fields?.expiryDate?.display && (
+                                                                <div style={{ color: ocrResults[doc._id].fields?.isExpired ? '#ef4444' : 'inherit' }}>
+                                                                    Validade: <strong>{ocrResults[doc._id].fields.expiryDate.display}</strong>
+                                                                    {ocrResults[doc._id].fields?.isExpired ? ' (CADUCADO)' : ''}
+                                                                </div>
+                                                            )}
+                                                            {ocrResults[doc._id].comparison?.matches?.map((m, idx) => (
+                                                                <div key={`m-${idx}`} style={{ marginTop: '0.25rem', color: '#10b981', fontWeight: 600 }}>
+                                                                    ✓ Confere: {m.label}
+                                                                </div>
+                                                            ))}
+                                                            {ocrResults[doc._id].comparison?.mismatches?.map((m, idx) => (
+                                                                <div key={`mm-${idx}`} style={{ marginTop: '0.25rem', color: '#ef4444', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                                                    <FiAlertTriangle size={12} /> Divergência em {m.label}: lido "{m.extracted}" vs registado "{m.registered}"
+                                                                </div>
+                                                            ))}
+                                                            {ocrResults[doc._id].warnings?.map((w, idx) => (
+                                                                <div key={`w-${idx}`} style={{ marginTop: '0.25rem', color: '#f59e0b' }}>• {w}</div>
+                                                            ))}
+                                                        </>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
 
                                     <div style={{ display: 'flex', gap: '1rem', marginTop: 'auto' }}>
                                         <button
@@ -326,9 +517,9 @@ const PendingDocuments = () => {
                 >
                     <div
                         style={{
-                            maxWidth: '900px',
+                            maxWidth: compareMode ? '1180px' : '900px',
                             width: '100%',
-                            maxHeight: '90vh',
+                            maxHeight: '92vh',
                             background: 'var(--bg-card)',
                             borderRadius: '32px',
                             border: '1px solid var(--glass-border)',
@@ -342,17 +533,66 @@ const PendingDocuments = () => {
                         <div style={{ padding: '1.5rem 2rem', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
                             <div>
                                 <h3 style={{ fontWeight: 800, margin: 0 }}>Visualizar: {docTypeLabels[previewDoc.type] || previewDoc.type}</h3>
-                                <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Cliente: {previewDoc.client?.name}</p>
+                                <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                                    Cliente: <strong>{previewDoc.client?.name}</strong>
+                                    {previewDoc.client?.identityDocument ? ` • BI: ${previewDoc.client.identityDocument}` : ''}
+                                    {previewDoc.client?.phone ? ` • Tel: ${previewDoc.client.phone}` : ''}
+                                </p>
                             </div>
-                            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setCompareMode(m => !m)}
+                                    style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', background: compareMode ? 'rgba(59,130,246,0.2)' : 'var(--bg-main)', color: compareMode ? '#60a5fa' : 'var(--text-main)', border: '1px solid rgba(59,130,246,0.35)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                >
+                                    <FiColumns size={15} /> {compareMode ? 'Ver Documento Único' : 'Comparar BI + Selfie'}
+                                </button>
+                                {compareMode &&
+                                    previewDoc.identityComparison?.identityDoc &&
+                                    previewDoc.identityComparison?.selfieDoc &&
+                                    (!previewDoc.identityComparison.identityDoc.isVerified || !previewDoc.identityComparison.selfieDoc.isVerified) && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                disabled={actioning}
+                                                onClick={() => handleVerifyIdentityPair(previewDoc.client?._id, 'approved')}
+                                                style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#059669', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                            >
+                                                <FiShield size={15} /> Aprovar BI + Selfie (Confere)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={actioning}
+                                                onClick={() => {
+                                                    const reason = window.prompt(
+                                                        'Indique o motivo (ex.: Fotos diferentes):',
+                                                        'Foto do cliente não corresponde à foto do documento (BI) — cliente não elegível para crédito.'
+                                                    );
+                                                    if (reason) handleVerifyIdentityPair(previewDoc.client?._id, 'rejected', reason);
+                                                }}
+                                                style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#dc2626', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                            >
+                                                <FiX size={15} /> Fotos Diferentes (Não Elegível)
+                                            </button>
+                                        </>
+                                    )}
+                                {isOcrEligible(previewDoc.type) && (
+                                    <button
+                                        onClick={() => handleRunOcr(previewDoc._id)}
+                                        disabled={ocrLoadingId === previewDoc._id}
+                                        style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#2563eb', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                    >
+                                        <FiZap size={15} /> {ocrLoadingId === previewDoc._id ? 'A ler...' : 'Extrair Dados (OCR)'}
+                                    </button>
+                                )}
                                 <button
                                     onClick={() => {
                                         handleVerify(previewDoc._id, 'approved');
                                         setPreviewDoc(null);
                                     }}
-                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#10b981', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#10b981', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
                                 >
-                                    <FiCheck size={16} /> Aprovar
+                                    <FiCheck size={16} /> Aprovar Este
                                 </button>
                                 <button
                                     onClick={() => {
@@ -362,18 +602,17 @@ const PendingDocuments = () => {
                                             setPreviewDoc(null);
                                         }
                                     }}
-                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
                                 >
                                     <FiX size={16} /> Rejeitar
                                 </button>
-                                <a
-                                    href={getDownloadUrl(previewDoc)}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'var(--accent)', color: '#000', fontWeight: 700, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                <button
+                                    type="button"
+                                    onClick={() => handleSafeDownload(previewDoc)}
+                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'var(--accent)', color: '#000', fontWeight: 700, border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
                                 >
                                     <FiDownload size={16} /> Descarregar
-                                </a>
+                                </button>
                                 <button
                                     onClick={() => setPreviewDoc(null)}
                                     style={{ background: 'var(--bg-main)', border: 'none', color: 'var(--text-main)', width: '40px', height: '40px', borderRadius: '12px', cursor: 'pointer' }}
@@ -382,19 +621,79 @@ const PendingDocuments = () => {
                                 </button>
                             </div>
                         </div>
-                        <div style={{ flex: 1, overflow: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000', minHeight: '500px' }}>
-                            {previewDoc.fileType?.includes('image') || previewDoc.fileName?.match(/\.(jpg|jpeg|png|gif|webp)$/i) ? (
-                                <img
-                                    src={getViewUrl(previewDoc)}
-                                    alt="Document"
-                                    style={{ maxWidth: '100%', maxHeight: '75vh', objectFit: 'contain' }}
-                                />
+                        {ocrResults[previewDoc._id] && !ocrResults[previewDoc._id].error && (
+                            <div style={{ padding: '0.85rem 2rem', background: 'rgba(37, 99, 235, 0.08)', borderBottom: '1px solid var(--border-light)', fontSize: '0.84rem' }}>
+                                <strong>OCR ({ocrResults[previewDoc._id].confidence}%):</strong>{' '}
+                                {ocrResults[previewDoc._id].fields?.documentNumber ? `BI ${ocrResults[previewDoc._id].fields.documentNumber} • ` : ''}
+                                {ocrResults[previewDoc._id].fields?.nuit ? `NUIT ${ocrResults[previewDoc._id].fields.nuit} • ` : ''}
+                                {ocrResults[previewDoc._id].fields?.fullName ? `${ocrResults[previewDoc._id].fields.fullName} • ` : ''}
+                                {ocrResults[previewDoc._id].comparison?.summary}
+                            </div>
+                        )}
+                        <div style={{ flex: 1, overflow: 'auto', padding: compareMode ? '1.25rem' : 0, background: '#020617', minHeight: '480px' }}>
+                            {compareMode ? (
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem', height: '100%' }}>
+                                    {/* Painel Esquerdo: Foto do Documento (BI) */}
+                                    <div style={{ background: 'var(--bg-card)', borderRadius: '18px', border: '1px solid var(--border-light)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                                        <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <strong style={{ fontSize: '0.88rem' }}>1. Foto do Documento (BI)</strong>
+                                            <span style={{ fontSize: '0.74rem', fontWeight: 700, color: previewDoc.identityComparison?.identityDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
+                                                {previewDoc.identityComparison?.identityDoc
+                                                    ? (previewDoc.identityComparison.identityDoc.isVerified ? 'Aprovado' : 'Pendente')
+                                                    : 'Em falta'}
+                                            </span>
+                                        </div>
+                                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000', minHeight: '360px', padding: '0.5rem' }}>
+                                            <SecureDocumentPreview
+                                                doc={previewDoc.identityComparison?.identityDoc}
+                                                style={{ width: '100%', height: '100%', maxHeight: '58vh' }}
+                                                imgStyle={{ objectFit: 'contain' }}
+                                                alt="Foto do BI"
+                                                fallback={
+                                                    <div style={{ color: '#f59e0b', textAlign: 'center', padding: '2rem' }}>
+                                                        <FiFileText size={36} style={{ marginBottom: '0.5rem' }} />
+                                                        <div style={{ fontWeight: 700 }}>Cliente ainda não enviou a foto do BI.</div>
+                                                    </div>
+                                                }
+                                            />
+                                        </div>
+                                    </div>
+
+                                    {/* Painel Direito: Foto Tirada pelo Cliente (Selfie) */}
+                                    <div style={{ background: 'var(--bg-card)', borderRadius: '18px', border: '1px solid var(--border-light)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                                        <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <strong style={{ fontSize: '0.88rem' }}>2. Foto do Cliente (Selfie)</strong>
+                                            <span style={{ fontSize: '0.74rem', fontWeight: 700, color: previewDoc.identityComparison?.selfieDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
+                                                {previewDoc.identityComparison?.selfieDoc
+                                                    ? (previewDoc.identityComparison.selfieDoc.isVerified ? 'Aprovado' : 'Pendente')
+                                                    : 'Em falta'}
+                                            </span>
+                                        </div>
+                                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000', minHeight: '360px', padding: '0.5rem' }}>
+                                            <SecureDocumentPreview
+                                                doc={previewDoc.identityComparison?.selfieDoc}
+                                                style={{ width: '100%', height: '100%', maxHeight: '58vh' }}
+                                                imgStyle={{ objectFit: 'contain' }}
+                                                alt="Foto do Cliente (Selfie)"
+                                                fallback={
+                                                    <div style={{ color: '#f59e0b', textAlign: 'center', padding: '2rem' }}>
+                                                        <FiUser size={36} style={{ marginBottom: '0.5rem' }} />
+                                                        <div style={{ fontWeight: 700 }}>Cliente ainda não tirou a foto (Selfie) para validação facial.</div>
+                                                    </div>
+                                                }
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
                             ) : (
-                                <iframe
-                                    src={getViewUrl(previewDoc)}
-                                    style={{ width: '100%', height: '70vh', border: 'none' }}
-                                    title="PDF Preview"
-                                />
+                                <div style={{ width: '100%', height: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    <SecureDocumentPreview
+                                        doc={previewDoc}
+                                        style={{ width: '100%', height: '100%' }}
+                                        imgStyle={{ objectFit: 'contain', maxHeight: '70vh' }}
+                                        alt="Documento"
+                                    />
+                                </div>
                             )}
                         </div>
                     </div>

@@ -18,6 +18,7 @@ import { isWebPushSupported, getWebPushPermission, subscribeToWebPush } from '..
 import { notificationService } from '../../services';
 import { PRIVACY_POLICY_URL, TERMS_URL, openLegalUrl } from '../../constants/legal';
 import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass, Bell, CheckCircle2, Shield } from 'lucide-react-native';
+import SecureDocumentImage from '../../components/SecureDocumentImage';
 
 export default function ProfileScreen({ navigation }) {
     const { user, logout, deleteAccount, updateUser } = useAuth();
@@ -145,6 +146,24 @@ export default function ProfileScreen({ navigation }) {
     );
 
     const institutionName = user?.activeInstitution?.name || user?.institution?.name || 'Sem Instituição';
+    const userDocs = Array.isArray(user?.documents) ? user.documents : [];
+    const selfieDocs = userDocs.filter(d => d && d.type === 'selfie' && d._id);
+    const selfieDoc = selfieDocs.length > 0 ? selfieDocs[selfieDocs.length - 1] : null;
+    const hasIdentityDoc = userDocs.some(d => d && (d.type === 'identity_card' || d.type === 'bi'));
+    const hasSelfieDoc = userDocs.some(d => d && d.type === 'selfie');
+    const isIdentityMismatch =
+        user?.identityVerification?.status === 'mismatch' ||
+        userDocs.some(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
+
+    const unverifiedBadgeLabel = isIdentityMismatch
+        ? 'Não Elegível • Fotos do BI e Selfie Divergentes'
+        : !hasIdentityDoc && !hasSelfieDoc
+            ? 'Não Verificada • Enviar BI e Foto do Cliente'
+            : hasIdentityDoc && !hasSelfieDoc
+                ? 'Falta Foto do Cliente (Selfie) • Completar'
+                : !hasIdentityDoc && hasSelfieDoc
+                    ? 'Falta Foto do BI • Completar'
+                    : 'Documentação em Análise • Ver Estado';
 
     return (
         <SafeAreaView style={styles.safeArea}>
@@ -155,11 +174,27 @@ export default function ProfileScreen({ navigation }) {
                 </View>
 
                 <View style={styles.profileCard}>
-                    <View style={styles.avatar}>
-                        <Text style={styles.avatarText}>
-                            {user?.name ? user.name.charAt(0).toUpperCase() : 'U'}
-                        </Text>
-                    </View>
+                    <TouchableOpacity
+                        style={styles.avatar}
+                        onPress={() => navigation.navigate('DocumentCenter')}
+                        activeOpacity={0.85}
+                    >
+                        {selfieDoc?._id ? (
+                            <SecureDocumentImage
+                                documentId={selfieDoc._id}
+                                style={styles.avatarImage}
+                                fallback={
+                                    <Text style={styles.avatarText}>
+                                        {user?.name ? user.name.charAt(0).toUpperCase() : 'U'}
+                                    </Text>
+                                }
+                            />
+                        ) : (
+                            <Text style={styles.avatarText}>
+                                {user?.name ? user.name.charAt(0).toUpperCase() : 'U'}
+                            </Text>
+                        )}
+                    </TouchableOpacity>
                     <Text style={styles.userName}>{user?.name || 'Utilizador'}</Text>
                     
                     <View style={styles.institutionContainer}>
@@ -169,19 +204,19 @@ export default function ProfileScreen({ navigation }) {
                     <Text style={styles.userContact}>{user?.email || 'Sem email'}</Text>
                     <Text style={styles.userContact}>{user?.phone || 'Sem telefone'}</Text>
                     
-                    {user?.isVerified ? (
+                    {user?.isVerified && !isIdentityMismatch ? (
                         <View style={[styles.badgeContainer, { backgroundColor: '#d1fae5', borderColor: '#a7f3d0', borderWidth: 1 }]}>
                             <ShieldCheck size={14} color="#059669" />
                             <Text style={[styles.badgeText, { color: '#059669' }]}>Conta Verificada</Text>
                         </View>
-                    ) : (user?.documents && user.documents.length > 0) ? (
+                    ) : (!isIdentityMismatch && hasIdentityDoc && hasSelfieDoc) ? (
                         <TouchableOpacity
                             style={[styles.badgeContainer, { backgroundColor: '#fef3c7', borderColor: '#fde68a', borderWidth: 1 }]}
                             onPress={() => navigation.navigate('DocumentCenter')}
                             activeOpacity={0.8}
                         >
                             <Clock size={14} color="#d97706" />
-                            <Text style={[styles.badgeText, { color: '#d97706' }]}>Documentação em Análise</Text>
+                            <Text style={[styles.badgeText, { color: '#d97706' }]}>Documentação em Análise • Ver Estado</Text>
                         </TouchableOpacity>
                     ) : (
                         <TouchableOpacity
@@ -190,7 +225,7 @@ export default function ProfileScreen({ navigation }) {
                             activeOpacity={0.8}
                         >
                             <AlertCircle size={14} color="#dc2626" />
-                            <Text style={[styles.badgeText, { color: '#dc2626' }]}>Não Verificada • Submeter Documentação</Text>
+                            <Text style={[styles.badgeText, { color: '#dc2626' }]}>{unverifiedBadgeLabel}</Text>
                         </TouchableOpacity>
                     )}
                 </View>
@@ -347,19 +382,23 @@ const styles = StyleSheet.create({
         elevation: 5,
     },
     avatar: {
-        width: 80,
-        height: 80,
-        borderRadius: 40,
+        width: 84,
+        height: 84,
+        borderRadius: 42,
         backgroundColor: '#3b82f6',
         justifyContent: 'center',
         alignItems: 'center',
         marginBottom: 16,
+        overflow: 'hidden',
+        borderWidth: 3,
+        borderColor: '#dbeafe',
         shadowColor: '#3b82f6',
         shadowOffset: { width: 0, height: 6 },
         shadowOpacity: 0.3,
         shadowRadius: 12,
         elevation: 4,
     },
+    avatarImage: { width: '100%', height: '100%' },
     avatarText: { fontSize: 32, fontWeight: '800', color: '#ffffff' },
     userName: { fontSize: 22, fontWeight: '700', color: '#1e293b', marginBottom: 4 },
     institutionContainer: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
