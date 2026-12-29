@@ -12,7 +12,7 @@ const documentSchema = new mongoose.Schema({
     },
     type: {
         type: String,
-        enum: ['identity_card', 'proof_of_address', 'contract', 'income_proof', 'nuit', 'residence_proof', 'selfie', 'bank_statement', 'other'],
+        enum: ['identity_card', 'identity_back', 'proof_of_address', 'contract', 'income_proof', 'nuit', 'residence_proof', 'selfie', 'bank_statement', 'other'],
         required: true
     },
     credit: {

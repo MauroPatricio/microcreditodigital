@@ -86,27 +86,33 @@ export default function IdDocumentStep({ formData, updateData }) {
       return;
     }
 
-    const { status } = await ImagePicker.requestCameraPermissionsAsync();
-    if (status !== 'granted') {
-      alert('Desculpe, precisamos de permissões de câmara para isto!');
-      return;
-    }
-
-    let result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [4, 3],
-      quality: 0.85,
-    });
-
-    if (!result.canceled && result.assets?.[0]) {
-      const asset = result.assets[0];
-      if (side === 'front') {
-        updateData({ documentFrontImage: asset.uri });
-      } else {
-        updateData({ documentBackImage: asset.uri });
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        alert('Desculpe, precisamos de permissões de câmara para isto!');
+        return;
       }
-      runOcrOnAsset(asset);
+
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        // Desactivar cropper nativo no Android (evita crashes em vários fabricantes)
+        allowsEditing: Platform.OS === 'ios',
+        aspect: [4, 3],
+        quality: 0.7,
+      });
+
+      if (!result.canceled && result.assets?.[0]) {
+        const asset = result.assets[0];
+        if (side === 'front') {
+          updateData({ documentFrontImage: asset.uri });
+        } else {
+          updateData({ documentBackImage: asset.uri });
+        }
+        runOcrOnAsset(asset);
+      }
+    } catch (e) {
+      console.error('Erro ao fotografar documento:', e);
+      alert('Não foi possível abrir a câmara. Tente novamente.');
     }
   };
 
@@ -272,8 +278,10 @@ export default function IdDocumentStep({ formData, updateData }) {
               ) : (
                 <ScanLine size={16} color="#d97706" />
               )}
-              <Text style={{ fontSize: 12, fontFamily: typography.family.semibold, color: '#0f172a', flex: 1 }}>
-                {ocrInfo.engineLabel} {ocrInfo.confidence > 0 ? `(${ocrInfo.confidence}%)` : ''}
+              <Text style={{ fontSize: 12, fontFamily: typography.family.semibold, color: (!ocrInfo.success || ocrInfo.fields?.isExpired || (ocrInfo.warnings && ocrInfo.warnings.length > 0)) ? '#b91c1c' : '#0f172a', flex: 1 }}>
+                {(!ocrInfo.success || ocrInfo.fields?.isExpired || (ocrInfo.warnings && ocrInfo.warnings.length > 0))
+                  ? 'Erro na validação do OCR'
+                  : `${ocrInfo.engineLabel}${ocrInfo.confidence > 0 ? ` (${ocrInfo.confidence}%)` : ''}`}
               </Text>
             </View>
             {lastScannedAsset && (

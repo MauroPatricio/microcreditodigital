@@ -1,10 +1,14 @@
 import axios from 'axios';
 
 const getBaseURL = () => {
+    // Em ambiente local (npm run dev), aponta sempre para o backend local (:4000)
+    if (import.meta.env.DEV) {
+        return import.meta.env.VITE_LOCAL_API_URL || `${window.location.protocol}//${window.location.hostname}:4000/api`;
+    }
+    // Em produção (npm run build), usa VITE_API_URL (.env.production)
     if (import.meta.env.VITE_API_URL) {
         return import.meta.env.VITE_API_URL;
     }
-    // Fallback para o IP da rede local se estiver em desenvolvimento
     return `${window.location.protocol}//${window.location.hostname}:4000/api`;
 };
 

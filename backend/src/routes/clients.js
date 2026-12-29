@@ -649,7 +649,7 @@ router.post('/documents/me', protect, upload.single('document'), async (req, res
         });
 
         const userUpdate = { $push: { documents: document._id } };
-        if (['identity_card', 'bi', 'selfie'].includes(String(docType || '').toLowerCase())) {
+        if (['identity_card', 'identity_back', 'bi', 'selfie'].includes(String(docType || '').toLowerCase())) {
             userUpdate.$set = {
                 isVerified: false,
                 onboardingStatus: 'pending_verification',
@@ -804,7 +804,7 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
 
         // Sincronizar estado de validação facial (BI ↔ Selfie)
         const clientId = document.client?._id || document.client;
-        if (clientId && ['identity_card', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase())) {
+        if (clientId && ['identity_card', 'identity_back', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase())) {
             if (!isVerified) {
                 const mismatchMsg = rejectionReason || 'Foto do documento/cliente rejeitada.';
                 await User.findByIdAndUpdate(clientId, {
@@ -816,17 +816,19 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
                     'identityVerification.verifiedAt': new Date()
                 });
             } else {
-                const [latestId, latestSelfie] = await Promise.all([
+                const [latestId, latestIdBack, latestSelfie] = await Promise.all([
                     Document.findOne({ client: clientId, type: { $in: ['identity_card', 'bi'] } }).sort({ createdAt: -1 }),
+                    Document.findOne({ client: clientId, type: 'identity_back' }).sort({ createdAt: -1 }),
                     Document.findOne({ client: clientId, type: 'selfie' }).sort({ createdAt: -1 })
                 ]);
-                if (latestId?.isVerified && latestSelfie?.isVerified) {
+                if (latestId?.isVerified && latestIdBack?.isVerified && latestSelfie?.isVerified) {
                     await User.findByIdAndUpdate(clientId, {
                         'identityVerification.status': 'matched',
                         'identityVerification.mismatchReason': null,
                         'identityVerification.verifiedBy': req.user._id,
                         'identityVerification.verifiedAt': new Date(),
                         'identityVerification.identityDocId': latestId._id,
+                        'identityVerification.identityBackDocId': latestIdBack._id,
                         'identityVerification.selfieDocId': latestSelfie._id
                     });
                 }
@@ -835,7 +837,7 @@ router.put('/documents/:docId/verify', protect, authorize('manager', 'owner', 's
 
         // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
         if (clientId && isVerified) {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
             const verifiedDocs = await Document.find({
                 client: clientId,
                 type: { $in: REQUIRED_DOC_TYPES },

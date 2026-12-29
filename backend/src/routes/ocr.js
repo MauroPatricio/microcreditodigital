@@ -242,6 +242,7 @@ router.post(
 
       const docTypeMap = {
         identity_card: 'identity',
+        identity_back: 'identity',
         bi: 'identity',
         passport: 'identity',
         dire: 'identity',
@@ -276,5 +277,90 @@ router.post(
     }
   }
 );
+
+// @route   POST /api/ocr/validate-identity
+// @desc    Pré-validar elegibilidade do BI (Frente e Verso) e Selfie antes da submissão
+// @access  Private
+router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
+  try {
+    const { frontOcr, backOcr, hasSelfie = false } = req.body || {};
+    const reasons = [];
+    const warnings = [];
+
+    const frontFields = frontOcr?.fields || {};
+    const backFields = backOcr?.fields || {};
+
+    if (frontOcr) {
+      if (!frontOcr.success) {
+        reasons.push('BI (Frente) ilegível na validação OCR. Fotografe novamente com boa iluminação.');
+      }
+      if (frontFields.isExpired) {
+        reasons.push(`BI (Frente) caducado (${frontFields.expiryDate?.display || 'validade expirada'}).`);
+      }
+      if (frontOcr.success && !frontFields.documentNumber && !frontFields.fullName) {
+        reasons.push('Não foi possível identificar o número do BI nem o nome na frente do documento.');
+      }
+    }
+
+    if (backOcr) {
+      if (!backOcr.success) {
+        reasons.push('BI (Verso) ilegível na validação OCR. Fotografe novamente com boa iluminação.');
+      }
+      if (backFields.isExpired) {
+        reasons.push(`BI (Verso) caducado (${backFields.expiryDate?.display || 'validade expirada'}).`);
+      }
+    }
+
+    if (frontFields.documentNumber && backFields.documentNumber) {
+      if (normalizeComparable(frontFields.documentNumber) !== normalizeComparable(backFields.documentNumber)) {
+        reasons.push('O número do BI na frente e no verso do documento não coincidem.');
+      }
+    }
+
+    const mergedFields = {
+      documentNumber: frontFields.documentNumber || backFields.documentNumber || null,
+      fullName: frontFields.fullName || backFields.fullName || null,
+      nuit: frontFields.nuit || backFields.nuit || null,
+    };
+
+    const comparison = buildClientComparison(req.user, mergedFields);
+    if (comparison.mismatches.length > 0) {
+      for (const m of comparison.mismatches) {
+        if (m.field === 'documentNumber') {
+          reasons.push(`O Nº do BI lido (${m.extracted}) não confere com o registado no perfil (${m.registered}).`);
+        } else {
+          warnings.push(`Divergência em ${m.label}: lido "${m.extracted}" vs perfil "${m.registered}".`);
+        }
+      }
+    }
+
+    const hasAllThree = Boolean(frontOcr && backOcr && hasSelfie);
+    const eligible = reasons.length === 0 && Boolean(frontOcr || backOcr);
+    const status = reasons.length > 0 ? 'not_eligible' : hasAllThree && eligible ? 'eligible' : 'incomplete';
+
+    return res.json({
+      success: true,
+      data: {
+        eligible,
+        status,
+        reasons,
+        warnings,
+        comparison,
+        summary:
+          reasons.length > 0
+            ? reasons[0]
+            : status === 'eligible'
+            ? 'BI (Frente e Verso) e Selfie pré-validados e elegíveis para submissão.'
+            : 'Complete as fotografias em falta para concluir a pré-validação.',
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Erro ao validar elegibilidade pré-envio.',
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+    });
+  }
+});
 
 export default router;

@@ -150,6 +150,7 @@ const userSchema = new mongoose.Schema({
         verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
         verifiedAt: { type: Date, default: null },
         identityDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
+        identityBackDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
         selfieDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null }
     },
     riskProfile: {

@@ -1243,7 +1243,7 @@ const LoanDetail = () => {
 
                             {hasPermission('creditos.approve') && (
                                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                    {identityEligibility.identityDoc && identityEligibility.selfieDoc && identityEligibility.status !== 'matched' && (
+                                    {identityEligibility.identityDoc && identityEligibility.identityBackDoc && identityEligibility.selfieDoc && identityEligibility.status !== 'matched' && (
                                         <button
                                             type="button"
                                             disabled={identityActionLoading}
@@ -1265,7 +1265,7 @@ const LoanDetail = () => {
                                             <FiCheck size={15} /> Confirmar Fotos (Elegível)
                                         </button>
                                     )}
-                                    {(identityEligibility.identityDoc || identityEligibility.selfieDoc) && identityEligibility.status !== 'mismatch' && (
+                                    {(identityEligibility.identityDoc || identityEligibility.identityBackDoc || identityEligibility.selfieDoc) && identityEligibility.status !== 'mismatch' && (
                                         <button
                                             type="button"
                                             disabled={identityActionLoading}
@@ -1291,22 +1291,22 @@ const LoanDetail = () => {
                             )}
                         </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.9rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.9rem' }}>
                             <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-light)', background: '#0f172a' }}>
                                 <SecureDocumentPreview
                                     doc={identityEligibility.identityDoc}
-                                    style={{ width: '100%', height: '165px' }}
+                                    style={{ width: '100%', height: '160px' }}
                                     imgStyle={{ objectFit: 'contain', background: '#000' }}
-                                    alt="Foto do Documento (BI)"
+                                    alt="BI (Frente)"
                                     fallback={
-                                        <div style={{ height: '165px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                        <div style={{ height: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
                                             <FiFileText size={24} />
-                                            <span>Foto do BI não enviada</span>
+                                            <span>BI (Frente) em falta</span>
                                         </div>
                                     }
                                 />
                                 <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-card)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                                    <strong>1. Foto do Documento (BI)</strong>
+                                    <strong>1. BI (Frente)</strong>
                                     <span style={{ color: identityEligibility.identityDoc?.isVerified ? '#10b981' : identityEligibility.identityDoc?.rejectionReason ? '#ef4444' : '#f59e0b', fontWeight: 700 }}>
                                         {identityEligibility.identityDoc
                                             ? (identityEligibility.identityDoc.isVerified ? 'Aprovado' : identityEligibility.identityDoc.rejectionReason ? 'Divergente' : 'Pendente')
@@ -1317,19 +1317,42 @@ const LoanDetail = () => {
 
                             <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-light)', background: '#0f172a' }}>
                                 <SecureDocumentPreview
-                                    doc={identityEligibility.selfieDoc}
-                                    style={{ width: '100%', height: '165px' }}
+                                    doc={identityEligibility.identityBackDoc}
+                                    style={{ width: '100%', height: '160px' }}
                                     imgStyle={{ objectFit: 'contain', background: '#000' }}
-                                    alt="Foto Tirada pelo Cliente (Selfie)"
+                                    alt="BI (Verso)"
                                     fallback={
-                                        <div style={{ height: '165px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
-                                            <FiUser size={24} />
-                                            <span>Foto do cliente (Selfie) em falta</span>
+                                        <div style={{ height: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                            <FiFileText size={24} />
+                                            <span>BI (Verso) em falta</span>
                                         </div>
                                     }
                                 />
                                 <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-card)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                                    <strong>2. Foto do Cliente (Selfie)</strong>
+                                    <strong>2. BI (Verso)</strong>
+                                    <span style={{ color: identityEligibility.identityBackDoc?.isVerified ? '#10b981' : identityEligibility.identityBackDoc?.rejectionReason ? '#ef4444' : '#f59e0b', fontWeight: 700 }}>
+                                        {identityEligibility.identityBackDoc
+                                            ? (identityEligibility.identityBackDoc.isVerified ? 'Aprovado' : identityEligibility.identityBackDoc.rejectionReason ? 'Divergente' : 'Pendente')
+                                            : 'Em falta'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-light)', background: '#0f172a' }}>
+                                <SecureDocumentPreview
+                                    doc={identityEligibility.selfieDoc}
+                                    style={{ width: '100%', height: '160px' }}
+                                    imgStyle={{ objectFit: 'contain', background: '#000' }}
+                                    alt="Foto Tirada pelo Cliente (Selfie)"
+                                    fallback={
+                                        <div style={{ height: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                            <FiUser size={24} />
+                                            <span>Selfie em falta</span>
+                                        </div>
+                                    }
+                                />
+                                <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-card)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                                    <strong>3. Foto do Cliente (Selfie)</strong>
                                     <span style={{ color: identityEligibility.selfieDoc?.isVerified ? '#10b981' : identityEligibility.selfieDoc?.rejectionReason ? '#ef4444' : '#f59e0b', fontWeight: 700 }}>
                                         {identityEligibility.selfieDoc
                                             ? (identityEligibility.selfieDoc.isVerified ? 'Aprovado' : identityEligibility.selfieDoc.rejectionReason ? 'Divergente' : 'Pendente')

@@ -329,8 +329,10 @@ export default function PaymentScreen({ route, navigation }) {
                         <View style={[styles.ocrBox, { borderColor: ocrResult.fields?.transactionId || ocrResult.fields?.amount ? '#10b981' : '#f59e0b', flexDirection: 'column', alignItems: 'stretch' }]}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                 <ScanLine size={15} color="#0f172a" />
-                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', flex: 1 }}>
-                                    OCR: {ocrResult.engineLabel}
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: (!ocrResult.success || (ocrResult.warnings && ocrResult.warnings.length > 0)) ? '#b91c1c' : '#0f172a', flex: 1 }}>
+                                    {(!ocrResult.success || (ocrResult.warnings && ocrResult.warnings.length > 0))
+                                        ? 'Erro na validação do OCR'
+                                        : `OCR: ${ocrResult.engineLabel}`}
                                 </Text>
                             </View>
                             {ocrResult.fields?.transactionId ? (

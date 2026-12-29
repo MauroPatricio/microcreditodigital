@@ -85,17 +85,17 @@ export default function RequestCreditScreen({ route, navigation }) {
         }, [checkVerificationStatus])
     );
 
-    const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+    const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
     const userDocs = userData?.documents || [];
     const verifiedDocsCount = userDocs.filter(d => d && d.isVerified && REQUIRED_DOC_TYPES.includes(d.type)).length;
     const allDocsVerified = verifiedDocsCount >= REQUIRED_DOC_TYPES.length;
     const isIdentityMismatch =
         userData?.identityVerification?.status === 'mismatch' ||
-        userDocs.some(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
+        userDocs.some(d => d && ['identity_card', 'identity_back', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
     const mismatchReasonText =
         userData?.identityVerification?.mismatchReason ||
-        userDocs.find(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && d.rejectionReason)?.rejectionReason ||
-        'A foto do seu BI e a foto tirada (Selfie) são diferentes. Não é possível autorizar crédito até submeter fotografias válidas que coincidam.';
+        userDocs.find(d => d && ['identity_card', 'identity_back', 'bi', 'selfie'].includes(d.type) && d.rejectionReason)?.rejectionReason ||
+        'A foto do seu BI (frente/verso) e a foto tirada (Selfie) são diferentes. Não é possível autorizar crédito até submeter fotografias válidas que coincidam.';
 
     // Cliente está validado apenas se não houver divergência facial e estiver verificado
     const isValidated = !isIdentityMismatch && Boolean(userData?.isVerified || allDocsVerified);

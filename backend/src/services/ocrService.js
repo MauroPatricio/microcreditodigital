@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const OCR_CACHE_DIR = path.resolve(process.cwd(), '.ocr-cache');
 let nativeTesseractProbe = null;
 let sharedTesseractWorkerPromise = null;
+let tesseractQueue = Promise.resolve();
 
 function decodePdfLiteralString(raw) {
   let out = '';
@@ -182,6 +183,21 @@ async function runNativeTesseract(buffer, mimeType, originalName) {
   }
 }
 
+async function resetTesseractWorker() {
+  const prevPromise = sharedTesseractWorkerPromise;
+  sharedTesseractWorkerPromise = null;
+  if (prevPromise) {
+    try {
+      const w = await prevPromise;
+      if (w && typeof w.terminate === 'function') {
+        await w.terminate();
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function getTesseractJsWorker() {
   if (!sharedTesseractWorkerPromise) {
     sharedTesseractWorkerPromise = (async () => {
@@ -190,6 +206,10 @@ async function getTesseractJsWorker() {
       const worker = await createWorker('por+eng', 1, {
         cachePath: OCR_CACHE_DIR,
         logger: () => {},
+        errorHandler: (err) => {
+          console.warn('[OCR Worker Error]', err?.message || err);
+          sharedTesseractWorkerPromise = null;
+        },
       });
       return worker;
     })().catch((err) => {
@@ -200,19 +220,33 @@ async function getTesseractJsWorker() {
   return sharedTesseractWorkerPromise;
 }
 
-async function runTesseractJs(buffer) {
-  const worker = await getTesseractJsWorker();
-  const result = await worker.recognize(buffer);
-  const rawText = String(result?.data?.text || '').trim();
-  const engineConfidence = Number.isFinite(result?.data?.confidence)
-    ? Math.round(result.data.confidence)
-    : null;
+function runTesseractJs(buffer) {
+  const task = tesseractQueue.then(async () => {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const worker = await getTesseractJsWorker();
+        const result = await worker.recognize(buffer);
+        const rawText = String(result?.data?.text || '').trim();
+        const engineConfidence = Number.isFinite(result?.data?.confidence)
+          ? Math.round(result.data.confidence)
+          : null;
 
-  return {
-    rawText,
-    engineConfidence,
-    engine: 'tesseract_js',
-  };
+        return {
+          rawText,
+          engineConfidence,
+          engine: 'tesseract_js',
+        };
+      } catch (err) {
+        console.warn(`[OCR] Falha na tentativa ${attempt} do tesseract.js:`, err?.message || err);
+        await resetTesseractWorker();
+        if (attempt === 2) throw err;
+      }
+    }
+  });
+
+  // Garantir que a fila continua mesmo se uma tarefa falhar
+  tesseractQueue = task.catch(() => {});
+  return task;
 }
 
 export async function getOcrEngineStatus() {
@@ -286,7 +320,22 @@ export async function extractFromBuffer({ buffer, mimeType = '', originalName = 
 
   // 3) Universal fallback: tesseract.js (pure JS/WASM, zero OS dependencies)
   if (!ocrResult) {
-    ocrResult = await runTesseractJs(buffer);
+    try {
+      ocrResult = await runTesseractJs(buffer);
+    } catch (jsErr) {
+      console.error('[OCR] Falha ao processar imagem com tesseract.js:', jsErr?.message || jsErr);
+      return {
+        success: false,
+        engine: 'unavailable',
+        documentType: documentType === 'auto' ? 'identity' : documentType,
+        confidence: 0,
+        fields: {},
+        rawText: '',
+        warnings: [
+          'Não foi possível ler automaticamente esta imagem. Tire uma foto mais nítida ou carregue novamente.',
+        ],
+      };
+    }
   }
 
   const parsed = parseOcrText(ocrResult.rawText, documentType, ocrResult.engineConfidence);

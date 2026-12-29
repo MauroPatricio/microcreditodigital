@@ -1,7 +1,7 @@
 import User from '../models/User.js';
 import Document from '../models/Document.js';
 
-const IDENTITY_DOC_TYPES = ['identity_card', 'bi'];
+const IDENTITY_FRONT_TYPES = ['identity_card', 'bi'];
 
 function serializeDocSummary(doc) {
     if (!doc) return null;
@@ -17,14 +17,14 @@ function serializeDocSummary(doc) {
 }
 
 /**
- * Avalia se a foto do documento de identificação (BI) e a foto tirada pelo cliente (Selfie)
- * coincidem e permitem a autorização de crédito.
+ * Avalia se as fotografias do BI (frente e verso) e a foto tirada pelo cliente (Selfie)
+ * estão completas, coincidem e permitem a autorização de crédito.
  *
  * Estados possíveis:
  * - 'mismatch'       -> Fotos diferentes / rejeitadas (NÃO ELEGÍVEL — bloqueio absoluto)
- * - 'missing_photos' -> Falta BI ou Selfie
- * - 'pending_review' -> Ambas existem, mas ainda não foram validadas visualmente
- * - 'matched'        -> Fotos conferem (Elegível)
+ * - 'missing_photos' -> Falta BI (Frente), BI (Verso) ou Selfie
+ * - 'pending_review' -> Todas existem, mas ainda não foram validadas visualmente
+ * - 'matched'        -> Todas conferem (Elegível)
  */
 export async function evaluateClientIdentityEligibility(clientId) {
     if (!clientId) {
@@ -32,19 +32,24 @@ export async function evaluateClientIdentityEligibility(clientId) {
             eligible: false,
             status: 'missing_photos',
             code: 'IDENTITY_PHOTOS_MISSING',
-            reason: 'Cliente não identificado para validação facial (BI ↔ Selfie).',
+            reason: 'Cliente não identificado para validação facial (BI frente/verso ↔ Selfie).',
             mismatchReason: null,
             verifiedAt: null,
             identityDoc: null,
+            identityBackDoc: null,
             selfieDoc: null
         };
     }
 
-    const [user, identityDoc, selfieDoc] = await Promise.all([
+    const [user, identityDoc, identityBackDoc, selfieDoc] = await Promise.all([
         User.findById(clientId)
             .select('name identityDocument isVerified onboardingStatus identityVerification')
             .lean(),
-        Document.findOne({ client: clientId, type: { $in: IDENTITY_DOC_TYPES } })
+        Document.findOne({ client: clientId, type: { $in: IDENTITY_FRONT_TYPES } })
+            .select('_id type fileName fileType isVerified rejectionReason createdAt')
+            .sort({ createdAt: -1 })
+            .lean(),
+        Document.findOne({ client: clientId, type: 'identity_back' })
             .select('_id type fileName fileType isVerified rejectionReason createdAt')
             .sort({ createdAt: -1 })
             .lean(),
@@ -55,41 +60,58 @@ export async function evaluateClientIdentityEligibility(clientId) {
     ]);
 
     const iv = user?.identityVerification || {};
-    const hasDocRejection = Boolean(identityDoc?.rejectionReason) || Boolean(selfieDoc?.rejectionReason);
+    const hasDocRejection =
+        Boolean(identityDoc?.rejectionReason) ||
+        Boolean(identityBackDoc?.rejectionReason) ||
+        Boolean(selfieDoc?.rejectionReason);
     const isExplicitMismatch = iv.status === 'mismatch' || hasDocRejection;
 
     if (isExplicitMismatch) {
         const mismatchReason =
             iv.mismatchReason ||
             identityDoc?.rejectionReason ||
+            identityBackDoc?.rejectionReason ||
             selfieDoc?.rejectionReason ||
-            'As fotos do BI e do cliente (Selfie) não coincidem.';
+            'As fotos do BI (frente/verso) e do cliente (Selfie) não coincidem.';
         return {
             eligible: false,
             status: 'mismatch',
             code: 'IDENTITY_PHOTO_MISMATCH',
-            reason: `Cliente não elegível para crédito: a foto do documento (BI) e a foto tirada pelo cliente (Selfie) são diferentes. (${mismatchReason})`,
+            reason: `Cliente não elegível para crédito: a foto do documento (BI frente/verso) e a foto tirada pelo cliente (Selfie) são diferentes ou foram rejeitadas. (${mismatchReason})`,
             mismatchReason,
             verifiedAt: iv.verifiedAt || null,
             identityDoc: serializeDocSummary(identityDoc),
+            identityBackDoc: serializeDocSummary(identityBackDoc),
             selfieDoc: serializeDocSummary(selfieDoc)
         };
     }
 
-    if (!identityDoc || !selfieDoc) {
+    const missingParts = [];
+    if (!identityDoc) missingParts.push('BI (Frente)');
+    if (!identityBackDoc) missingParts.push('BI (Verso)');
+    if (!selfieDoc) missingParts.push('Selfie');
+
+    if (missingParts.length > 0) {
         return {
             eligible: false,
             status: 'missing_photos',
             code: 'IDENTITY_PHOTOS_MISSING',
-            reason: 'Cliente não elegível para autorização de crédito: é obrigatório submeter a foto do BI e a foto do cliente (Selfie) para validação facial.',
+            missingParts,
+            reason: `Cliente não elegível para autorização de crédito: é obrigatório submeter frente e verso do BI e a foto do cliente (Selfie). Em falta: ${missingParts.join(', ')}.`,
             mismatchReason: null,
             verifiedAt: null,
             identityDoc: serializeDocSummary(identityDoc),
+            identityBackDoc: serializeDocSummary(identityBackDoc),
             selfieDoc: serializeDocSummary(selfieDoc)
         };
     }
 
-    const isMatched = iv.status === 'matched' || (Boolean(identityDoc.isVerified) && Boolean(selfieDoc.isVerified));
+    const allDocsVerified =
+        Boolean(identityDoc.isVerified) &&
+        Boolean(identityBackDoc.isVerified) &&
+        Boolean(selfieDoc.isVerified);
+    const isMatched = iv.status === 'matched' || allDocsVerified;
+
     if (isMatched) {
         return {
             eligible: true,
@@ -99,6 +121,7 @@ export async function evaluateClientIdentityEligibility(clientId) {
             mismatchReason: null,
             verifiedAt: iv.verifiedAt || null,
             identityDoc: serializeDocSummary(identityDoc),
+            identityBackDoc: serializeDocSummary(identityBackDoc),
             selfieDoc: serializeDocSummary(selfieDoc)
         };
     }
@@ -107,10 +130,11 @@ export async function evaluateClientIdentityEligibility(clientId) {
         eligible: false,
         status: 'pending_review',
         code: 'IDENTITY_PENDING_MATCH',
-        reason: 'Autorização bloqueada: valide visualmente se a foto do BI confere com a foto tirada pelo cliente (Selfie) antes de autorizar o crédito.',
+        reason: 'Autorização bloqueada: valide visualmente se o BI (frente e verso) confere com a foto tirada pelo cliente (Selfie) antes de autorizar o crédito.',
         mismatchReason: null,
         verifiedAt: null,
         identityDoc: serializeDocSummary(identityDoc),
+        identityBackDoc: serializeDocSummary(identityBackDoc),
         selfieDoc: serializeDocSummary(selfieDoc)
     };
 }

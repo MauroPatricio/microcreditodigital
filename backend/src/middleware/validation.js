@@ -57,5 +57,5 @@ export const paymentValidation = [
 
 // Validações para upload de documento
 export const documentValidation = [
-    body('type').isIn(['identity_card', 'proof_of_address', 'contract', 'income_proof', 'other']).withMessage('Tipo de documento inválido')
+    body('type').isIn(['identity_card', 'identity_back', 'nuit', 'residence_proof', 'proof_of_address', 'contract', 'income_proof', 'selfie', 'bank_statement', 'other']).withMessage('Tipo de documento inválido')
 ];

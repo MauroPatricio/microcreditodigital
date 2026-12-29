@@ -149,21 +149,27 @@ export default function ProfileScreen({ navigation }) {
     const userDocs = Array.isArray(user?.documents) ? user.documents : [];
     const selfieDocs = userDocs.filter(d => d && d.type === 'selfie' && d._id);
     const selfieDoc = selfieDocs.length > 0 ? selfieDocs[selfieDocs.length - 1] : null;
-    const hasIdentityDoc = userDocs.some(d => d && (d.type === 'identity_card' || d.type === 'bi'));
+    const hasIdentityFront = userDocs.some(d => d && (d.type === 'identity_card' || d.type === 'bi'));
+    const hasIdentityBack = userDocs.some(d => d && d.type === 'identity_back');
     const hasSelfieDoc = userDocs.some(d => d && d.type === 'selfie');
+    const hasAllIdentityPhotos = hasIdentityFront && hasIdentityBack && hasSelfieDoc;
     const isIdentityMismatch =
         user?.identityVerification?.status === 'mismatch' ||
-        userDocs.some(d => d && ['identity_card', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
+        userDocs.some(d => d && ['identity_card', 'identity_back', 'bi', 'selfie'].includes(d.type) && Boolean(d.rejectionReason));
 
     const unverifiedBadgeLabel = isIdentityMismatch
         ? 'Não Elegível • Fotos do BI e Selfie Divergentes'
-        : !hasIdentityDoc && !hasSelfieDoc
-            ? 'Não Verificada • Enviar BI e Foto do Cliente'
-            : hasIdentityDoc && !hasSelfieDoc
-                ? 'Falta Foto do Cliente (Selfie) • Completar'
-                : !hasIdentityDoc && hasSelfieDoc
-                    ? 'Falta Foto do BI • Completar'
-                    : 'Documentação em Análise • Ver Estado';
+        : !hasIdentityFront && !hasIdentityBack && !hasSelfieDoc
+            ? 'Não Verificada • Enviar BI (Frente/Verso) e Selfie'
+            : !hasIdentityFront && !hasIdentityBack
+                ? 'Falta Frente e Verso do BI • Completar'
+                : !hasIdentityFront
+                    ? 'Falta Frente do BI • Completar'
+                    : !hasIdentityBack
+                        ? 'Falta Verso do BI • Completar'
+                        : !hasSelfieDoc
+                            ? 'Falta Foto do Cliente (Selfie) • Completar'
+                            : 'Documentação em Análise • Ver Estado';
 
     return (
         <SafeAreaView style={styles.safeArea}>
@@ -209,7 +215,7 @@ export default function ProfileScreen({ navigation }) {
                             <ShieldCheck size={14} color="#059669" />
                             <Text style={[styles.badgeText, { color: '#059669' }]}>Conta Verificada</Text>
                         </View>
-                    ) : (!isIdentityMismatch && hasIdentityDoc && hasSelfieDoc) ? (
+                    ) : (!isIdentityMismatch && hasAllIdentityPhotos) ? (
                         <TouchableOpacity
                             style={[styles.badgeContainer, { backgroundColor: '#fef3c7', borderColor: '#fde68a', borderWidth: 1 }]}
                             onPress={() => navigation.navigate('DocumentCenter')}

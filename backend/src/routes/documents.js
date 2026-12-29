@@ -49,7 +49,7 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
         if (clientIds.length > 0) {
             const identityDocs = await Document.find({
                 client: { $in: clientIds },
-                type: { $in: ['identity_card', 'bi', 'selfie'] }
+                type: { $in: ['identity_card', 'identity_back', 'bi', 'selfie'] }
             })
                 .select('_id client type fileName fileType isVerified rejectionReason createdAt')
                 .sort({ createdAt: -1 })
@@ -59,11 +59,22 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
                 const cId = item.client?.toString();
                 if (!cId) continue;
                 if (!identityMap.has(cId)) {
-                    identityMap.set(cId, { identityDoc: null, selfieDoc: null });
+                    identityMap.set(cId, { identityDoc: null, identityBackDoc: null, selfieDoc: null });
                 }
                 const entry = identityMap.get(cId);
                 if ((item.type === 'identity_card' || item.type === 'bi') && !entry.identityDoc) {
                     entry.identityDoc = {
+                        _id: item._id,
+                        type: item.type,
+                        fileName: item.fileName,
+                        fileType: item.fileType,
+                        isVerified: Boolean(item.isVerified),
+                        rejectionReason: item.rejectionReason || null,
+                        createdAt: item.createdAt
+                    };
+                }
+                if (item.type === 'identity_back' && !entry.identityBackDoc) {
+                    entry.identityBackDoc = {
                         _id: item._id,
                         type: item.type,
                         fileName: item.fileName,
@@ -89,7 +100,7 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
 
         const enrichedDocuments = documents.map(doc => {
             const cId = doc.client?._id?.toString();
-            const pair = (cId && identityMap.get(cId)) || { identityDoc: null, selfieDoc: null };
+            const pair = (cId && identityMap.get(cId)) || { identityDoc: null, identityBackDoc: null, selfieDoc: null };
             return {
                 ...doc,
                 identityComparison: pair
@@ -131,7 +142,7 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
 
         // Sincronizar estado de validação facial (BI ↔ Selfie) no perfil do cliente
         if (document.client?._id) {
-            const isIdentityType = ['identity_card', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase());
+            const isIdentityType = ['identity_card', 'identity_back', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase());
             if (isIdentityType) {
                 if (!isApproved) {
                     const mismatchMsg = reason || 'A foto do documento ou a foto do cliente (Selfie) foi rejeitada.';
@@ -144,17 +155,19 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
                         'identityVerification.verifiedAt': new Date()
                     });
                 } else {
-                    const [latestId, latestSelfie] = await Promise.all([
+                    const [latestId, latestIdBack, latestSelfie] = await Promise.all([
                         Document.findOne({ client: document.client._id, type: { $in: ['identity_card', 'bi'] } }).sort({ createdAt: -1 }),
+                        Document.findOne({ client: document.client._id, type: 'identity_back' }).sort({ createdAt: -1 }),
                         Document.findOne({ client: document.client._id, type: 'selfie' }).sort({ createdAt: -1 })
                     ]);
-                    if (latestId?.isVerified && latestSelfie?.isVerified) {
+                    if (latestId?.isVerified && latestIdBack?.isVerified && latestSelfie?.isVerified) {
                         await User.findByIdAndUpdate(document.client._id, {
                             'identityVerification.status': 'matched',
                             'identityVerification.mismatchReason': null,
                             'identityVerification.verifiedBy': req.user._id,
                             'identityVerification.verifiedAt': new Date(),
                             'identityVerification.identityDocId': latestId._id,
+                            'identityVerification.identityBackDocId': latestIdBack._id,
                             'identityVerification.selfieDocId': latestSelfie._id
                         });
                     }
@@ -164,7 +177,7 @@ router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 
 
         // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
         if (document.client?._id && isApproved) {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
             const verifiedDocs = await Document.find({
                 client: document.client._id,
                 type: { $in: REQUIRED_DOC_TYPES },
@@ -219,26 +232,31 @@ router.put('/verify-identity-pair/:clientId', protect, authorize('manager', 'own
             return res.status(403).json({ success: false, message: 'Acesso negado a cliente de outra instituição' });
         }
 
-        const [identityDoc, selfieDoc] = await Promise.all([
+        const [identityDoc, identityBackDoc, selfieDoc] = await Promise.all([
             Document.findOne({ client: client._id, type: { $in: ['identity_card', 'bi'] } }).sort({ createdAt: -1 }),
+            Document.findOne({ client: client._id, type: 'identity_back' }).sort({ createdAt: -1 }),
             Document.findOne({ client: client._id, type: 'selfie' }).sort({ createdAt: -1 })
         ]);
 
-        if (!identityDoc && !selfieDoc) {
+        if (!identityDoc && !identityBackDoc && !selfieDoc) {
             return res.status(400).json({
                 success: false,
-                message: 'O cliente ainda não submeteu foto do BI nem foto de verificação (Selfie).'
+                message: 'O cliente ainda não submeteu frente/verso do BI nem foto de verificação (Selfie).'
             });
         }
 
-        if (isApproved && requireBoth && (!identityDoc || !selfieDoc)) {
+        if (isApproved && requireBoth && (!identityDoc || !identityBackDoc || !selfieDoc)) {
+            const missing = [];
+            if (!identityDoc) missing.push('BI (Frente)');
+            if (!identityBackDoc) missing.push('BI (Verso)');
+            if (!selfieDoc) missing.push('Selfie');
             return res.status(400).json({
                 success: false,
-                message: 'Para aprovar a comparação facial, o cliente precisa ter submetido tanto a foto do BI como a Selfie.'
+                message: `Para aprovar a validação de identidade, faltam: ${missing.join(', ')}.`
             });
         }
 
-        const targets = [identityDoc, selfieDoc].filter(Boolean);
+        const targets = [identityDoc, identityBackDoc, selfieDoc].filter(Boolean);
         const now = new Date();
         const defaultMismatchReason = 'A foto do cliente não corresponde à foto do documento de identificação (BI). Cliente não elegível para crédito.';
         const finalReason = isApproved ? null : (reason || defaultMismatchReason);
@@ -259,6 +277,7 @@ router.put('/verify-identity-pair/:clientId', protect, authorize('manager', 'own
                 verifiedBy: req.user._id,
                 verifiedAt: now,
                 identityDocId: identityDoc?._id || null,
+                identityBackDocId: identityBackDoc?._id || null,
                 selfieDocId: selfieDoc?._id || null
             }
         };
@@ -268,10 +287,10 @@ router.put('/verify-identity-pair/:clientId', protect, authorize('manager', 'own
         }
         await User.findByIdAndUpdate(client._id, identityUpdate);
 
-        // Verificar se os 5 documentos obrigatórios estão todos aprovados
+        // Verificar se os 6 documentos obrigatórios estão todos aprovados
         let accountVerified = isApproved ? client.isVerified : false;
         if (isApproved) {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
             const verifiedDocs = await Document.find({
                 client: client._id,
                 type: { $in: REQUIRED_DOC_TYPES },
@@ -289,14 +308,15 @@ router.put('/verify-identity-pair/:clientId', protect, authorize('manager', 'own
             user: client._id,
             institution: client.institution,
             type: 'document_update',
-            title: isApproved ? 'Identidade Visual Aprovada (BI + Selfie)' : 'Não Elegível — Fotos Divergentes',
+            title: isApproved ? 'Identidade Visual Aprovada (BI Frente/Verso + Selfie)' : 'Não Elegível — Fotos Divergentes',
             message: isApproved
-                ? 'A foto do seu documento e a sua selfie foram comparadas e validadas com sucesso.'
-                : `As fotos do seu BI e da sua selfie são diferentes e não permitem autorização de crédito. Motivo: ${finalReason} Submeta novas fotografias que coincidam.`,
+                ? 'A frente e o verso do seu BI e a sua selfie foram comparados e validados com sucesso.'
+                : `As fotos do seu BI (frente/verso) e da sua selfie são diferentes e não permitem autorização de crédito. Motivo: ${finalReason} Submeta novas fotografias que coincidam.`,
             metadata: {
                 pairVerified: true,
                 identityStatus: isApproved ? 'matched' : 'mismatch',
                 identityDocId: identityDoc?._id || null,
+                identityBackDocId: identityBackDoc?._id || null,
                 selfieDocId: selfieDoc?._id || null,
                 accountVerified
             }
@@ -305,10 +325,11 @@ router.put('/verify-identity-pair/:clientId', protect, authorize('manager', 'own
         res.json({
             success: true,
             message: isApproved
-                ? 'Foto do BI e Selfie aprovadas — cliente elegível!'
+                ? 'BI (Frente e Verso) e Selfie aprovados — cliente elegível!'
                 : 'Fotos marcadas como diferentes — cliente marcado como NÃO ELEGÍVEL para crédito.',
             data: {
                 identityDoc,
+                identityBackDoc,
                 selfieDoc,
                 accountVerified,
                 identityVerification: identityUpdate.identityVerification

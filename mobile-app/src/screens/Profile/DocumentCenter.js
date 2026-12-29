@@ -13,7 +13,8 @@ import { ocrService } from '../../services';
 import SecureDocumentImage from '../../components/SecureDocumentImage';
 
 const REQUIRED_DOC_TYPES = [
-    { type: 'identity_card', label: 'Bilhete de Identidade', icon: 'file-text' },
+    { type: 'identity_card', label: 'Bilhete de Identidade (Frente)', icon: 'file-text' },
+    { type: 'identity_back', label: 'Bilhete de Identidade (Verso)', icon: 'file-text' },
     { type: 'nuit', label: 'NUIT', icon: 'hash' },
     { type: 'residence_proof', label: 'Comprovativo de Residência', icon: 'home' },
     { type: 'income_proof', label: 'Extrato Bancário (3 Meses)', icon: 'file-text', isPdfAllowed: true },
@@ -36,20 +37,83 @@ const DocumentCenter = ({ navigation }) => {
     const [uploadingIndex, setUploadingIndex] = useState(null);
     const [fetching, setFetching] = useState(true);
     const [cameraVisible, setCameraVisible] = useState(false);
+    const [cameraMode, setCameraMode] = useState('selfie'); // 'selfie' | 'document'
+    const [cameraTargetIndex, setCameraTargetIndex] = useState(null);
+    const [isCapturing, setIsCapturing] = useState(false);
+    const [cameraReady, setCameraReady] = useState(false);
     const [permission, requestPermission] = useCameraPermissions();
     const cameraRef = useRef(null);
+
+    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const updateDocumentAt = (index, patch) => {
+        setDocuments((prev) =>
+            prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item))
+        );
+    };
 
     // Modal de seleção de tipo de arquivo
     const [pickerModalVisible, setPickerModalVisible] = useState(false);
     const [activeDocIndex, setActiveDocIndex] = useState(null);
     const [isAccountVerified, setIsAccountVerified] = useState(false);
     const [identityVerification, setIdentityVerification] = useState(null);
+    const [clientProfile, setClientProfile] = useState({ name: '', identityDocument: '' });
     const [ocrPreviews, setOcrPreviews] = useState({});
     const { showAlert } = useAlert();
     const { updateUser } = useAuth();
 
+    const normalizeCmp = (val) =>
+        String(val || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-zA-Z0-9]/g, '')
+            .toUpperCase();
+
+    const getDocOcrEligibility = (docType) => {
+        if (!['identity_card', 'identity_back'].includes(docType)) {
+            return { checked: false, eligible: true, reasons: [] };
+        }
+        const state = ocrPreviews[docType];
+        if (!state) return { checked: false, eligible: true, reasons: [] };
+        if (state.loading) return { checked: false, eligible: false, loading: true, reasons: ['A validar documento com OCR...'] };
+        const res = state.result;
+        if (!res) return { checked: false, eligible: true, reasons: [] };
+
+        const reasons = [];
+        const f = res.fields || {};
+        if (!res.success) {
+            reasons.push('Erro na validação do OCR: imagem ilegível. Fotografe novamente.');
+        }
+        if (f.isExpired) {
+            reasons.push(`Documento caducado (validade: ${f.expiryDate?.display || 'expirada'}).`);
+        }
+        if (docType === 'identity_card' && res.success && !f.documentNumber && !f.fullName) {
+            reasons.push('Não foi possível ler o número do BI nem o nome na frente do documento.');
+        }
+        if (docType === 'identity_back' && res.success && (!res.rawText || res.rawText.trim().length < 10)) {
+            reasons.push('Verso do BI ilegível. Fotografe com boa iluminação.');
+        }
+        if (f.documentNumber && clientProfile.identityDocument) {
+            if (normalizeCmp(f.documentNumber) !== normalizeCmp(clientProfile.identityDocument)) {
+                reasons.push(`Nº do BI (${f.documentNumber}) não confere com o seu perfil (${clientProfile.identityDocument}).`);
+            }
+        }
+        const otherType = docType === 'identity_card' ? 'identity_back' : 'identity_card';
+        const otherDocNum = ocrPreviews[otherType]?.result?.fields?.documentNumber;
+        if (f.documentNumber && otherDocNum && normalizeCmp(f.documentNumber) !== normalizeCmp(otherDocNum)) {
+            reasons.push('O número do BI na frente e no verso não coincidem.');
+        }
+
+        return {
+            checked: true,
+            eligible: reasons.length === 0,
+            loading: false,
+            reasons,
+        };
+    };
+
     const triggerDocOcrPreview = async (docType, asset) => {
-        if (!['identity_card', 'nuit'].includes(docType) || !asset?.uri) return;
+        if (!['identity_card', 'identity_back', 'nuit'].includes(docType) || !asset?.uri) return;
         setOcrPreviews((prev) => ({ ...prev, [docType]: { loading: true, result: null } }));
         try {
             const targetType = docType === 'nuit' ? 'nuit' : 'identity';
@@ -78,6 +142,10 @@ const DocumentCenter = ({ navigation }) => {
             const user = res.data?.data?.user || res.data?.data || {};
             setIsAccountVerified(Boolean(user.isVerified));
             setIdentityVerification(user.identityVerification || null);
+            setClientProfile({
+                name: user.name || '',
+                identityDocument: user.identityDocument || '',
+            });
             const userDocs = user.documents || res.data?.documents || [];
 
             setDocuments(prevDocs => prevDocs.map(doc => {
@@ -160,15 +228,15 @@ const DocumentCenter = ({ navigation }) => {
                     }
                 }
                 if (picked) {
-                    const newDocs = [...documents];
                     const selfieIndex = documents.findIndex(d => d.type === 'selfie');
                     if (selfieIndex !== -1) {
-                        newDocs[selfieIndex].file = picked.uri;
-                        newDocs[selfieIndex].rawFile = picked.rawFile;
-                        newDocs[selfieIndex].fileName = picked.fileName || 'selfie.jpg';
-                        newDocs[selfieIndex].mimeType = picked.mimeType || 'image/jpeg';
-                        newDocs[selfieIndex].status = 'pending';
-                        setDocuments(newDocs);
+                        updateDocumentAt(selfieIndex, {
+                            file: picked.uri,
+                            rawFile: picked.rawFile,
+                            fileName: picked.fileName || 'selfie.jpg',
+                            mimeType: picked.mimeType || 'image/jpeg',
+                            status: 'pending',
+                        });
                     }
                 }
             } catch (e) {
@@ -178,25 +246,70 @@ const DocumentCenter = ({ navigation }) => {
             return;
         }
 
-        if (!permission?.granted) {
-            const result = await requestPermission();
-            if (!result.granted) return showAlert('Permissão', 'Acesso à câmara é necessário para tirar a selfie de validação.');
+        try {
+            if (!permission?.granted) {
+                const result = await requestPermission();
+                if (!result.granted) return showAlert('Permissão', 'Acesso à câmara é necessário para tirar a selfie de validação.');
+            }
+            const selfieIndex = documents.findIndex(d => d.type === 'selfie');
+            setCameraMode('selfie');
+            setCameraTargetIndex(selfieIndex !== -1 ? selfieIndex : null);
+            setCameraReady(false);
+            setCameraVisible(true);
+        } catch (err) {
+            console.error('Erro ao abrir câmara de selfie:', err);
+            showAlert('Erro', 'Não foi possível abrir a câmara.');
         }
-        setCameraVisible(true);
     };
 
-    const captureSelfiePhoto = async () => {
-        if (cameraRef.current) {
-            const photo = await cameraRef.current.takePictureAsync({ quality: 0.7 });
-            const newDocs = [...documents];
-            const selfieIndex = documents.findIndex(d => d.type === 'selfie');
-            newDocs[selfieIndex].file = photo.uri;
-            newDocs[selfieIndex].rawFile = null;
-            newDocs[selfieIndex].fileName = 'selfie.jpg';
-            newDocs[selfieIndex].mimeType = 'image/jpeg';
-            newDocs[selfieIndex].status = 'pending';
-            setDocuments(newDocs);
-            setCameraVisible(false);
+    const captureInAppPhoto = async () => {
+        if (isCapturing || !cameraRef.current) return;
+        setIsCapturing(true);
+        try {
+            const photo = await cameraRef.current.takePictureAsync({
+                quality: 0.7,
+                skipProcessing: false,
+            });
+            if (!photo?.uri) {
+                showAlert('Erro', 'Não foi possível guardar a fotografia. Tente novamente.');
+                return;
+            }
+            const isSelfieMode = cameraMode === 'selfie';
+            const targetIdx = isSelfieMode
+                ? documents.findIndex(d => d.type === 'selfie')
+                : cameraTargetIndex;
+
+            if (targetIdx !== null && targetIdx !== -1 && documents[targetIdx]) {
+                const targetType = documents[targetIdx].type;
+                const fileName = isSelfieMode ? 'selfie.jpg' : `doc_${targetType}_${Date.now()}.jpg`;
+                updateDocumentAt(targetIdx, {
+                    file: photo.uri,
+                    rawFile: null,
+                    fileName,
+                    mimeType: 'image/jpeg',
+                    status: 'pending',
+                });
+                setCameraVisible(false);
+                setCameraReady(false);
+                if (!isSelfieMode) {
+                    // Correr OCR depois da câmara fechar (nunca durante a captura)
+                    setTimeout(() => {
+                        triggerDocOcrPreview(targetType, {
+                            uri: photo.uri,
+                            file: null,
+                            fileName,
+                            mimeType: 'image/jpeg',
+                        });
+                    }, 300);
+                }
+            } else {
+                setCameraVisible(false);
+            }
+        } catch (err) {
+            console.error('Erro ao capturar foto na câmara integrada:', err);
+            showAlert('Erro', 'Falha ao capturar a fotografia. Tente novamente com boa iluminação.');
+        } finally {
+            setIsCapturing(false);
         }
     };
 
@@ -212,72 +325,88 @@ const DocumentCenter = ({ navigation }) => {
         setPickerModalVisible(false);
         if (index === null || index === undefined || !documents[index]) return;
         try {
-            let asset = null;
             if (Platform.OS === 'web') {
                 const picked = await pickWebCameraFile('environment');
                 if (picked) {
-                    asset = {
+                    const targetType = documents[index].type;
+                    updateDocumentAt(index, {
+                        file: picked.uri,
+                        rawFile: picked.rawFile || null,
+                        fileName: picked.fileName || `doc_${targetType}.jpg`,
+                        mimeType: picked.mimeType || 'image/jpeg',
+                        status: 'pending',
+                    });
+                    triggerDocOcrPreview(targetType, {
                         uri: picked.uri,
                         file: picked.rawFile,
                         fileName: picked.fileName,
                         mimeType: picked.mimeType,
-                    };
+                    });
                 }
-            } else {
-                const { status } = await ImagePicker.requestCameraPermissionsAsync();
-                if (status !== 'granted') {
+                return;
+            }
+
+            // Aguardar o fecho completo do Modal antes de pedir permissão / abrir câmara nativa
+            await delay(350);
+
+            if (!permission?.granted) {
+                const result = await requestPermission();
+                if (!result.granted) {
                     return showAlert('Permissão', 'Autorize o acesso à câmara para fotografar o documento.');
-                }
-                const result = await ImagePicker.launchCameraAsync({
-                    mediaTypes: ['images'],
-                    allowsEditing: true,
-                    quality: 0.85,
-                });
-                if (!result.canceled && result.assets?.[0]) {
-                    asset = result.assets[0];
                 }
             }
 
-            if (asset) {
-                const newDocs = [...documents];
-                newDocs[index].file = asset.uri;
-                newDocs[index].rawFile = asset.file || null;
-                newDocs[index].fileName = asset.fileName || `doc_${newDocs[index].type}.jpg`;
-                newDocs[index].mimeType = asset.mimeType || asset.file?.type || 'image/jpeg';
-                newDocs[index].status = 'pending';
-                setDocuments(newDocs);
-                triggerDocOcrPreview(newDocs[index].type, asset);
-            }
+            // Usar câmara integrada (<CameraView>) em vez de Intent externa para evitar
+            // crashes de cropper (allowsEditing) e fecho da app por falta de memória no Android
+            setCameraMode('document');
+            setCameraTargetIndex(index);
+            setCameraReady(false);
+            setCameraVisible(true);
         } catch (err) {
-            console.error('Erro ao fotografar documento:', err);
-            showAlert('Erro', 'Não foi possível capturar a fotografia do documento.');
+            console.error('Erro ao abrir câmara do documento:', err);
+            showAlert('Erro', 'Não foi possível abrir a câmara para fotografar o documento.');
         }
     };
 
     const openImagePicker = async (index) => {
         setPickerModalVisible(false);
-        let result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ImagePicker.MediaTypeOptions.Images,
-            allowsEditing: true,
-            quality: 0.7,
-        });
+        if (index === null || index === undefined || !documents[index]) return;
+        try {
+            if (Platform.OS !== 'web') {
+                await delay(350);
+            }
+            const result = await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                // Evitar cropper nativo no Android (causa crashes em vários fabricantes)
+                allowsEditing: Platform.OS === 'ios',
+                quality: 0.7,
+            });
 
-        if (!result.canceled && result.assets?.[0]) {
-            const asset = result.assets[0];
-            const newDocs = [...documents];
-            newDocs[index].file = asset.uri;
-            newDocs[index].rawFile = asset.file || null;
-            newDocs[index].fileName = asset.fileName || `doc_${newDocs[index].type}.jpg`;
-            newDocs[index].mimeType = asset.mimeType || asset.file?.type || 'image/jpeg';
-            newDocs[index].status = 'pending';
-            setDocuments(newDocs);
-            triggerDocOcrPreview(newDocs[index].type, asset);
+            if (!result.canceled && result.assets?.[0]) {
+                const asset = result.assets[0];
+                const targetType = documents[index].type;
+                updateDocumentAt(index, {
+                    file: asset.uri,
+                    rawFile: asset.file || null,
+                    fileName: asset.fileName || `doc_${targetType}.jpg`,
+                    mimeType: asset.mimeType || asset.file?.type || 'image/jpeg',
+                    status: 'pending',
+                });
+                triggerDocOcrPreview(targetType, asset);
+            }
+        } catch (err) {
+            console.error('Erro ao escolher imagem da galeria:', err);
+            showAlert('Erro', 'Não foi possível seleccionar a imagem da galeria.');
         }
     };
 
     const openDocumentPicker = async (index) => {
         setPickerModalVisible(false);
+        if (index === null || index === undefined || !documents[index]) return;
         try {
+            if (Platform.OS !== 'web') {
+                await delay(350);
+            }
             const result = await DocumentPicker.getDocumentAsync({
                 type: 'application/pdf',
                 copyToCacheDirectory: true
@@ -285,16 +414,18 @@ const DocumentCenter = ({ navigation }) => {
 
             if (!result.canceled && result.assets && result.assets.length > 0) {
                 const asset = result.assets[0];
-                const newDocs = [...documents];
-                newDocs[index].file = asset.uri;
-                newDocs[index].rawFile = asset.file || null;
-                newDocs[index].fileName = asset.name || `doc_${newDocs[index].type}.pdf`;
-                newDocs[index].mimeType = asset.mimeType || asset.file?.type || 'application/pdf';
-                newDocs[index].status = 'pending';
-                setDocuments(newDocs);
+                const targetType = documents[index].type;
+                updateDocumentAt(index, {
+                    file: asset.uri,
+                    rawFile: asset.file || null,
+                    fileName: asset.name || `doc_${targetType}.pdf`,
+                    mimeType: asset.mimeType || asset.file?.type || 'application/pdf',
+                    status: 'pending',
+                });
             }
         } catch (error) {
             console.error('Erro ao escolher PDF:', error);
+            showAlert('Erro', 'Não foi possível seleccionar o ficheiro PDF.');
         }
     };
 
@@ -317,6 +448,43 @@ const DocumentCenter = ({ navigation }) => {
 
     const uploadDoc = async (doc, index) => {
         if (!doc.file && !doc.rawFile) return;
+
+        // Pré-validação OCR obrigatória antes de submeter BI (Frente/Verso) ou Selfie
+        if (['identity_card', 'identity_back'].includes(doc.type)) {
+            const elig = getDocOcrEligibility(doc.type);
+            if (elig.loading) {
+                showAlert('Aguarde', 'A validação OCR ainda está em curso.');
+                return;
+            }
+            if (elig.checked && !elig.eligible) {
+                showAlert(
+                    'Não Elegível para Submissão',
+                    elig.reasons.join('\n') || 'Corrija a fotografia do BI antes de submeter.'
+                );
+                return;
+            }
+        }
+
+        if (doc.type === 'selfie') {
+            const frontElig = getDocOcrEligibility('identity_card');
+            const backElig = getDocOcrEligibility('identity_back');
+            const frontReady = (frontElig.checked && frontElig.eligible) || ['uploaded', 'verified'].includes(identityDocItem?.status);
+            const backReady = (backElig.checked && backElig.eligible) || ['uploaded', 'verified'].includes(identityBackItem?.status);
+            if ((frontElig.checked && !frontElig.eligible) || (backElig.checked && !backElig.eligible)) {
+                showAlert(
+                    'BI Não Elegível',
+                    'Corrija primeiro o BI (Frente/Verso) que falhou na validação OCR antes de submeter a Selfie.'
+                );
+                return;
+            }
+            if (!frontReady || !backReady) {
+                showAlert(
+                    'Valide o BI Primeiro',
+                    'Antes de submeter a Selfie, carregue e valide a Frente e o Verso do BI.'
+                );
+                return;
+            }
+        }
 
         setUploadingIndex(index);
         try {
@@ -381,8 +549,10 @@ const DocumentCenter = ({ navigation }) => {
     const submittedCount = documents.filter(d => d.status === 'uploaded' || d.status === 'verified').length;
     const allSubmitted = submittedCount === documents.length;
     const identityDocIndex = documents.findIndex(d => d.type === 'identity_card');
+    const identityBackIndex = documents.findIndex(d => d.type === 'identity_back');
     const selfieDocIndex = documents.findIndex(d => d.type === 'selfie');
     const identityDocItem = identityDocIndex !== -1 ? documents[identityDocIndex] : null;
+    const identityBackItem = identityBackIndex !== -1 ? documents[identityBackIndex] : null;
     const selfieDocItem = selfieDocIndex !== -1 ? documents[selfieDocIndex] : null;
 
     if (fetching) {
@@ -468,7 +638,7 @@ const DocumentCenter = ({ navigation }) => {
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.progressTitle}>Verificação de Conta</Text>
                                 <Text style={styles.progressSubtitle}>
-                                    Submeta todos os 5 documentos obrigatórios para que a instituição de crédito possa validar a sua conta.
+                                    Submeta todos os {documents.length} documentos obrigatórios (BI frente e verso) para que a instituição de crédito possa validar a sua conta.
                                 </Text>
                             </View>
                         </View>
@@ -482,16 +652,56 @@ const DocumentCenter = ({ navigation }) => {
                 )}
             </View>
 
-            {/* Cartão de Validação Visual: Foto do Documento (BI) ↔ Foto do Cliente (Selfie) */}
-            {identityDocItem && selfieDocItem && (
+            {/* Cartão de Validação Visual: BI (Frente e Verso) ↔ Foto do Cliente (Selfie) */}
+            {identityDocItem && identityBackItem && selfieDocItem && (
                 <View style={styles.identityPairCard}>
                     <View style={styles.identityPairHeader}>
                         <Feather name="shield" size={18} color="#1d4ed8" />
-                        <Text style={styles.identityPairTitle}>Validação Visual (BI ↔ Foto do Cliente)</Text>
+                        <Text style={styles.identityPairTitle}>Validação Facial: BI (Frente/Verso) ↔ sua foto</Text>
                     </View>
                     <Text style={styles.identityPairSubtitle}>
-                        Envie a foto do seu Bilhete de Identidade e tire uma selfie nítida. A equipa compara as duas fotos para validar a sua conta.
+                        Envie a frente e o verso do seu Bilhete de Identidade e tire uma selfie nítida. O sistema OCR valida a elegibilidade antes de submeter.
                     </Text>
+                    {(() => {
+                        const frontElig = getDocOcrEligibility('identity_card');
+                        const backElig = getDocOcrEligibility('identity_back');
+                        const allReasons = [...frontElig.reasons, ...backElig.reasons];
+                        const hasFront = Boolean(identityDocItem.file || ['uploaded', 'verified'].includes(identityDocItem.status));
+                        const hasBack = Boolean(identityBackItem.file || ['uploaded', 'verified'].includes(identityBackItem.status));
+                        const hasSelfie = Boolean(selfieDocItem.file || ['uploaded', 'verified'].includes(selfieDocItem.status));
+                        if (!frontElig.checked && !backElig.checked && !hasSelfie) return null;
+
+                        const isNotEligible = allReasons.length > 0;
+                        const isFullyEligible = !isNotEligible && hasFront && hasBack && hasSelfie &&
+                            (!identityDocItem.file || frontElig.eligible) &&
+                            (!identityBackItem.file || backElig.eligible);
+
+                        return (
+                            <View style={{
+                                marginBottom: 12,
+                                padding: 10,
+                                borderRadius: 10,
+                                backgroundColor: isNotEligible ? '#fef2f2' : isFullyEligible ? '#ecfdf5' : '#fffbeb',
+                                borderWidth: 1,
+                                borderColor: isNotEligible ? '#ef4444' : isFullyEligible ? '#10b981' : '#f59e0b',
+                            }}>
+                                <Text style={{
+                                    fontSize: 12,
+                                    fontWeight: '800',
+                                    color: isNotEligible ? '#991b1b' : isFullyEligible ? '#065f46' : '#92400e',
+                                }}>
+                                    {isNotEligible
+                                        ? 'Não Elegível — Corrija antes de submeter'
+                                        : isFullyEligible
+                                        ? 'Elegível para Submissão (BI Frente/Verso + Selfie validados)'
+                                        : 'Pré-validação em curso — complete as 3 fotografias'}
+                                </Text>
+                                {allReasons.map((r, ri) => (
+                                    <Text key={ri} style={{ fontSize: 11.5, color: '#7f1d1d', marginTop: 2 }}>• {r}</Text>
+                                ))}
+                            </View>
+                        );
+                    })()}
                     {identityVerification?.status === 'mismatch' && (
                         <View style={{
                             marginBottom: 12,
@@ -505,12 +715,12 @@ const DocumentCenter = ({ navigation }) => {
                                 Não Elegível para Crédito — Fotos Divergentes
                             </Text>
                             <Text style={{ fontSize: 11.5, color: '#7f1d1d', marginTop: 2, lineHeight: 16 }}>
-                                {identityVerification.mismatchReason || 'A foto do BI e a sua selfie não coincidem. Tire novas fotos válidas e reenvie ambos os documentos.'}
+                                {identityVerification.mismatchReason || 'As fotos do BI (frente/verso) e a sua selfie não coincidem. Tire novas fotos válidas e reenvie.'}
                             </Text>
                         </View>
                     )}
                     <View style={styles.identityPairRow}>
-                        {/* Slot BI */}
+                        {/* Slot BI Frente */}
                         <TouchableOpacity
                             style={[
                                 styles.identitySlot,
@@ -530,24 +740,64 @@ const DocumentCenter = ({ navigation }) => {
                                     fallback={
                                         <View style={styles.identitySlotEmpty}>
                                             <Feather name="credit-card" size={26} color="#2563eb" />
-                                            <Text style={styles.identitySlotEmptyText}>BI enviado</Text>
+                                            <Text style={styles.identitySlotEmptyText}>BI (Frente) enviado</Text>
                                         </View>
                                     }
                                 />
                             ) : (
                                 <View style={styles.identitySlotEmpty}>
                                     <Feather name="credit-card" size={26} color="#2563eb" />
-                                    <Text style={styles.identitySlotEmptyText}>Fotografar BI</Text>
+                                    <Text style={styles.identitySlotEmptyText}>Fotografar Frente</Text>
                                 </View>
                             )}
                             <View style={styles.identitySlotFooter}>
-                                <Text style={styles.identitySlotLabel}>1. Foto do BI</Text>
+                                <Text style={styles.identitySlotLabel}>1. BI (Frente)</Text>
                                 <Text style={[styles.identitySlotStatus, { color: getStatusColor(identityDocItem.status) }]}>
                                     {getStatusLabel(identityDocItem.status)}
                                 </Text>
                             </View>
                         </TouchableOpacity>
 
+                        {/* Slot BI Verso */}
+                        <TouchableOpacity
+                            style={[
+                                styles.identitySlot,
+                                identityBackItem.status === 'verified' && { borderColor: '#10b981' },
+                                identityBackItem.status === 'rejected' && { borderColor: '#ef4444' }
+                            ]}
+                            onPress={() => pickImage(identityBackIndex)}
+                            activeOpacity={0.85}
+                        >
+                            {identityBackItem.file ? (
+                                <Image source={{ uri: identityBackItem.file }} style={styles.identitySlotImg} />
+                            ) : identityBackItem.id ? (
+                                <SecureDocumentImage
+                                    documentId={identityBackItem.id}
+                                    style={styles.identitySlotImg}
+                                    showLoader
+                                    fallback={
+                                        <View style={styles.identitySlotEmpty}>
+                                            <Feather name="credit-card" size={26} color="#2563eb" />
+                                            <Text style={styles.identitySlotEmptyText}>BI (Verso) enviado</Text>
+                                        </View>
+                                    }
+                                />
+                            ) : (
+                                <View style={styles.identitySlotEmpty}>
+                                    <Feather name="credit-card" size={26} color="#2563eb" />
+                                    <Text style={styles.identitySlotEmptyText}>Fotografar Verso</Text>
+                                </View>
+                            )}
+                            <View style={styles.identitySlotFooter}>
+                                <Text style={styles.identitySlotLabel}>2. BI (Verso)</Text>
+                                <Text style={[styles.identitySlotStatus, { color: getStatusColor(identityBackItem.status) }]}>
+                                    {getStatusLabel(identityBackItem.status)}
+                                </Text>
+                            </View>
+                        </TouchableOpacity>
+                    </View>
+
+                    <View style={[styles.identityPairRow, { marginTop: 10 }]}>
                         {/* Slot Selfie */}
                         <TouchableOpacity
                             style={[
@@ -579,7 +829,7 @@ const DocumentCenter = ({ navigation }) => {
                                 </View>
                             )}
                             <View style={styles.identitySlotFooter}>
-                                <Text style={styles.identitySlotLabel}>2. Foto do Cliente</Text>
+                                <Text style={styles.identitySlotLabel}>3. Foto do Cliente (Selfie)</Text>
                                 <Text style={[styles.identitySlotStatus, { color: getStatusColor(selfieDocItem.status) }]}>
                                     {getStatusLabel(selfieDocItem.status)}
                                 </Text>
@@ -649,57 +899,133 @@ const DocumentCenter = ({ navigation }) => {
                                             </TouchableOpacity>
                                         </View>
 
-                                        {ocrPreviews[doc.type] && (
-                                            <View style={[
-                                                styles.ocrPreviewStrip,
-                                                ocrPreviews[doc.type].result?.fields?.isExpired && { backgroundColor: '#fef2f2', borderColor: '#fecaca' }
-                                            ]}>
-                                                {ocrPreviews[doc.type].loading ? (
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                        <ActivityIndicator size="small" color="#2563eb" />
-                                                        <Text style={styles.ocrPreviewText}>A verificar documento com OCR...</Text>
-                                                    </View>
-                                                ) : ocrPreviews[doc.type].result ? (
-                                                    <View>
-                                                        <Text style={styles.ocrPreviewTitle}>
-                                                            OCR: {ocrPreviews[doc.type].result.engineLabel}
-                                                        </Text>
-                                                        {ocrPreviews[doc.type].result.fields?.documentNumber ? (
-                                                            <Text style={styles.ocrPreviewText}>
-                                                                BI detectado: {ocrPreviews[doc.type].result.fields.documentNumber}
-                                                                {ocrPreviews[doc.type].result.fields?.expiryDate?.display ? ` • Val: ${ocrPreviews[doc.type].result.fields.expiryDate.display}` : ''}
+                                        {ocrPreviews[doc.type] && (() => {
+                                            const ocrItem = ocrPreviews[doc.type];
+                                            const ocrRes = ocrItem.result;
+                                            const docElig = getDocOcrEligibility(doc.type);
+                                            const hasOcrError = Boolean(
+                                                (docElig.checked && !docElig.eligible) ||
+                                                (ocrRes && (
+                                                    !ocrRes.success ||
+                                                    ocrRes.fields?.isExpired ||
+                                                    (Array.isArray(ocrRes.warnings) && ocrRes.warnings.length > 0)
+                                                ))
+                                            );
+                                            return (
+                                                <View style={[
+                                                    styles.ocrPreviewStrip,
+                                                    hasOcrError && { backgroundColor: '#fef2f2', borderColor: '#fecaca' }
+                                                ]}>
+                                                    {ocrItem.loading ? (
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                            <ActivityIndicator size="small" color="#2563eb" />
+                                                            <Text style={styles.ocrPreviewText}>A validar documento com OCR...</Text>
+                                                        </View>
+                                                    ) : ocrRes ? (
+                                                        <View>
+                                                            <Text style={[
+                                                                styles.ocrPreviewTitle,
+                                                                hasOcrError && { color: '#b91c1c' }
+                                                            ]}>
+                                                                {hasOcrError
+                                                                    ? 'Erro na validação do OCR (Não Elegível)'
+                                                                    : `Elegível • ${ocrRes.engineLabel}`}
                                                             </Text>
-                                                        ) : null}
-                                                        {ocrPreviews[doc.type].result.fields?.nuit ? (
-                                                            <Text style={styles.ocrPreviewText}>
-                                                                NUIT detectado: {ocrPreviews[doc.type].result.fields.nuit}
-                                                            </Text>
-                                                        ) : null}
-                                                        {ocrPreviews[doc.type].result.warnings?.map((w, wi) => (
-                                                            <Text key={wi} style={[styles.ocrPreviewText, { color: ocrPreviews[doc.type].result.fields?.isExpired ? '#b91c1c' : '#92400e', marginTop: 2 }]}>
-                                                                • {w}
-                                                            </Text>
-                                                        ))}
-                                                    </View>
-                                                ) : null}
-                                            </View>
-                                        )}
+                                                            {ocrRes.fields?.documentNumber ? (
+                                                                <Text style={styles.ocrPreviewText}>
+                                                                    BI detectado: {ocrRes.fields.documentNumber}
+                                                                    {ocrRes.fields?.expiryDate?.display ? ` • Val: ${ocrRes.fields.expiryDate.display}` : ''}
+                                                                </Text>
+                                                            ) : null}
+                                                            {ocrRes.fields?.nuit ? (
+                                                                <Text style={styles.ocrPreviewText}>
+                                                                    NUIT detectado: {ocrRes.fields.nuit}
+                                                                </Text>
+                                                            ) : null}
+                                                            {docElig.reasons.map((r, ri) => (
+                                                                <Text key={`er-${ri}`} style={[styles.ocrPreviewText, { color: '#b91c1c', marginTop: 2, fontWeight: '600' }]}>
+                                                                    • {r}
+                                                                </Text>
+                                                            ))}
+                                                            {docElig.reasons.length === 0 && ocrRes.warnings?.map((w, wi) => (
+                                                                <Text key={wi} style={[styles.ocrPreviewText, { color: '#b91c1c', marginTop: 2 }]}>
+                                                                    • {w}
+                                                                </Text>
+                                                            ))}
+                                                        </View>
+                                                    ) : null}
+                                                </View>
+                                            );
+                                        })()}
 
-                                        <TouchableOpacity 
-                                            onPress={() => uploadDoc(doc, index)} 
-                                            disabled={isUploading} 
-                                            style={styles.submitBtn}
-                                            activeOpacity={0.8}
-                                        >
-                                            {isUploading ? (
-                                                <ActivityIndicator color="#fff" size="small" />
-                                            ) : (
-                                                <>
-                                                    <Feather name="upload-cloud" size={16} color="#fff" />
-                                                    <Text style={styles.btnText}>Submeter Documento</Text>
-                                                </>
-                                            )}
-                                        </TouchableOpacity>
+                                        {(() => {
+                                            const ocrRes = ocrPreviews[doc.type]?.result;
+                                            const ocrLoading = Boolean(ocrPreviews[doc.type]?.loading);
+                                            const docElig = getDocOcrEligibility(doc.type);
+                                            const hasOcrError = Boolean(
+                                                (docElig.checked && !docElig.eligible) ||
+                                                (ocrRes && (
+                                                    !ocrRes.success ||
+                                                    ocrRes.fields?.isExpired ||
+                                                    (Array.isArray(ocrRes.warnings) && ocrRes.warnings.length > 0)
+                                                ))
+                                            );
+                                            if (ocrLoading) {
+                                                return (
+                                                    <TouchableOpacity
+                                                        disabled
+                                                        style={[styles.submitBtn, { opacity: 0.7 }]}
+                                                    >
+                                                        <ActivityIndicator color="#fff" size="small" />
+                                                        <Text style={styles.btnText}>A validar elegibilidade...</Text>
+                                                    </TouchableOpacity>
+                                                );
+                                            }
+                                            if (hasOcrError) {
+                                                const allowBypass = !['identity_card', 'identity_back'].includes(doc.type) || (docElig.eligible && !ocrRes?.fields?.isExpired);
+                                                return (
+                                                    <View style={{ gap: 8 }}>
+                                                        <TouchableOpacity
+                                                            onPress={() => pickImage(index)}
+                                                            disabled={isUploading}
+                                                            style={[styles.submitBtn, { backgroundColor: '#dc2626' }]}
+                                                            activeOpacity={0.8}
+                                                        >
+                                                            <Feather name="refresh-cw" size={16} color="#fff" />
+                                                            <Text style={styles.btnText}>Carregar novamente</Text>
+                                                        </TouchableOpacity>
+                                                        {allowBypass && (
+                                                            <TouchableOpacity
+                                                                onPress={() => uploadDoc(doc, index)}
+                                                                disabled={isUploading}
+                                                                style={{ alignItems: 'center', paddingVertical: 4 }}
+                                                            >
+                                                                <Text style={{ fontSize: 12, color: '#64748b', fontWeight: '600', textDecorationLine: 'underline' }}>
+                                                                    {isUploading ? 'A enviar...' : 'Submeter mesmo assim'}
+                                                                </Text>
+                                                            </TouchableOpacity>
+                                                        )}
+                                                    </View>
+                                                );
+                                            }
+                                            return (
+                                                <TouchableOpacity 
+                                                    onPress={() => uploadDoc(doc, index)} 
+                                                    disabled={isUploading} 
+                                                    style={styles.submitBtn}
+                                                    activeOpacity={0.8}
+                                                >
+                                                    {isUploading ? (
+                                                        <ActivityIndicator color="#fff" size="small" />
+                                                    ) : (
+                                                        <>
+                                                            <Feather name="upload-cloud" size={16} color="#fff" />
+                                                            <Text style={styles.btnText}>Submeter Documento</Text>
+                                                        </>
+                                                    )}
+                                                </TouchableOpacity>
+                                            );
+                                        })()}
                                     </View>
                                 ) : doc.status === 'uploaded' ? (
                                     /* DOCUMENTO SUBMETIDO / EM ANÁLISE: Botão passa de Enviar Novo para Em Análise */
@@ -760,26 +1086,66 @@ const DocumentCenter = ({ navigation }) => {
                 })}
             </View>
 
-            {/* Selfie Camera Modal */}
-            <Modal visible={cameraVisible} animationType="slide">
-                <CameraView style={{ flex: 1 }} facing="front" ref={cameraRef}>
-                    <View style={styles.cameraOverlay}>
-                        <TouchableOpacity onPress={() => setCameraVisible(false)} style={styles.closeCamera}>
+            {/* In-App Camera Modal (Selfie & BI Frente/Verso / Documentos) */}
+            <Modal
+                visible={cameraVisible}
+                animationType="slide"
+                onRequestClose={() => setCameraVisible(false)}
+            >
+                <View style={{ flex: 1, backgroundColor: '#000' }}>
+                    {cameraVisible && (
+                        <CameraView
+                            style={StyleSheet.absoluteFill}
+                            facing={cameraMode === 'selfie' ? 'front' : 'back'}
+                            ref={cameraRef}
+                            onCameraReady={() => setCameraReady(true)}
+                            onMountError={(e) => {
+                                console.error('Erro ao iniciar CameraView:', e);
+                                setCameraVisible(false);
+                                showAlert('Câmara Indisponível', 'Não foi possível iniciar a câmara. Pode escolher a foto pela Galeria.');
+                            }}
+                        />
+                    )}
+                    <View style={[StyleSheet.absoluteFill, styles.cameraOverlay]} pointerEvents="box-none">
+                        <TouchableOpacity
+                            onPress={() => {
+                                setCameraVisible(false);
+                                setCameraReady(false);
+                            }}
+                            style={styles.closeCamera}
+                        >
                             <Feather name="x" size={28} color="#fff" />
                         </TouchableOpacity>
+
                         <View style={styles.selfieInstructionBox}>
                             <Text style={styles.selfieInstructionText}>
-                                Posicione o seu rosto dentro da moldura para comparação com a foto do BI
+                                {cameraMode === 'selfie'
+                                    ? 'Posicione o seu rosto dentro da moldura para comparação com a foto do BI'
+                                    : cameraTargetIndex !== null && documents[cameraTargetIndex]?.type === 'identity_card'
+                                        ? 'Enquadre a FRENTE do Bilhete de Identidade dentro da moldura'
+                                        : cameraTargetIndex !== null && documents[cameraTargetIndex]?.type === 'identity_back'
+                                            ? 'Enquadre o VERSO do Bilhete de Identidade dentro da moldura'
+                                            : 'Enquadre o documento dentro da moldura com boa luz'}
                             </Text>
                         </View>
-                        <View style={styles.faceGuide} />
+
+                        <View style={cameraMode === 'selfie' ? styles.faceGuide : styles.documentGuide} />
+
                         <View style={styles.cameraControls}>
-                            <TouchableOpacity onPress={captureSelfiePhoto} style={styles.captureBtn}>
-                                <View style={styles.captureBtnInner} />
+                            <TouchableOpacity
+                                onPress={captureInAppPhoto}
+                                style={[styles.captureBtn, (isCapturing || !cameraReady) && { opacity: 0.5 }]}
+                                disabled={isCapturing || !cameraReady}
+                            >
+                                {isCapturing ? (
+                                    <ActivityIndicator color="#fff" />
+                                ) : (
+                                    <View style={styles.captureBtnInner} />
+                                )}
                             </TouchableOpacity>
                         </View>
                     </View>
-                </CameraView>
+                </View>
             </Modal>
 
             {/* Premium File Type Picker Modal */}
@@ -1104,11 +1470,20 @@ const styles = StyleSheet.create({
 
     cameraOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'space-between', alignItems: 'center', padding: 40 },
     faceGuide: {
-        width: 280,
-        height: 380,
+        width: 260,
+        height: 340,
         borderWidth: 2,
         borderColor: '#fff',
-        borderRadius: 140,
+        borderRadius: 130,
+        borderStyle: 'dashed',
+        marginTop: 40
+    },
+    documentGuide: {
+        width: '92%',
+        aspectRatio: 1.586,
+        borderWidth: 2.5,
+        borderColor: '#38bdf8',
+        borderRadius: 14,
         borderStyle: 'dashed',
         marginTop: 40
     },

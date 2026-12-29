@@ -168,7 +168,7 @@ router.post('/simulate', protect, async (req, res) => {
 
         // Se for cliente, validar se todos os documentos obrigatórios foram submetidos para análise
         if (req.user && req.user.role === 'client') {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+            const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
             const userDocs = await Document.find({
                 client: req.user._id,
                 type: { $in: REQUIRED_DOC_TYPES },
@@ -447,7 +447,7 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
         }
 
         // Validar documentos obrigatórios e elegibilidade KYC do cliente
-        const REQUIRED_DOC_TYPES = ['identity_card', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
+        const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
         const userDocs = await Document.find({
             client: client._id,
             type: { $in: REQUIRED_DOC_TYPES },

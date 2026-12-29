@@ -35,7 +35,8 @@ import {
 import { useAlert } from '../../context/AlertContext';
 
 const REQUIRED_DOCS = [
-    { type: 'identity_card', label: 'Bilhete de Identidade' },
+    { type: 'identity_card', label: 'Bilhete de Identidade (Frente)' },
+    { type: 'identity_back', label: 'Bilhete de Identidade (Verso)' },
     { type: 'nuit', label: 'NUIT' },
     { type: 'residence_proof', label: 'Comprovativo de Residência' },
     { type: 'income_proof', label: 'Extrato Bancário (3 Meses)' },

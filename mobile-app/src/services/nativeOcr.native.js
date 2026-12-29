@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as ImageManipulator from 'expo-image-manipulator';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 
 let textExtractorModule = null;
 let loadAttempted = false;
@@ -8,11 +9,11 @@ function getExtractor() {
   if (loadAttempted) return textExtractorModule;
   loadAttempted = true;
   try {
-    // Carregamento dinâmico seguro: evita falhas no Expo Go ou antes do novo EAS Build
-    // eslint-disable-next-line global-require
-    const mod = require('expo-text-extractor');
-    if (mod && typeof mod.extractTextFromImage === 'function') {
-      textExtractorModule = mod;
+    // Usa requireOptionalNativeModule para nunca lançar erro nem abrir RedBox
+    // quando a app corre no Expo Go ou num build nativo anterior à instalação do módulo.
+    const nativeMod = requireOptionalNativeModule('ExpoTextExtractor');
+    if (nativeMod && typeof nativeMod.extractTextFromImage === 'function') {
+      textExtractorModule = nativeMod;
     }
   } catch {
     textExtractorModule = null;
@@ -49,7 +50,8 @@ export async function runNativeOcr(imageUri) {
   }
 
   try {
-    const rawResult = await mod.extractTextFromImage(targetUri);
+    const processedUri = String(targetUri).replace(/^file:\/\//, '');
+    const rawResult = await mod.extractTextFromImage(processedUri);
     const lines = Array.isArray(rawResult)
       ? rawResult.map((l) => String(l || '').trim()).filter(Boolean)
       : typeof rawResult === 'string'

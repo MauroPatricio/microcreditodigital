@@ -320,6 +320,9 @@ const ClientProfile = () => {
     const latestIdentityDoc = [...clientDocsList]
         .reverse()
         .find(d => d && (d.type === 'identity_card' || d.type === 'bi'));
+    const latestIdentityBackDoc = [...clientDocsList]
+        .reverse()
+        .find(d => d && d.type === 'identity_back');
     const latestSelfieDoc = [...clientDocsList]
         .reverse()
         .find(d => d && d.type === 'selfie');
@@ -332,13 +335,15 @@ const ClientProfile = () => {
                 requireBoth: status === 'approved'
             });
             if (res.data?.success) {
-                const { identityDoc, selfieDoc, accountVerified } = res.data.data || {};
+                const { identityDoc, identityBackDoc, selfieDoc, accountVerified, identityVerification } = res.data.data || {};
                 const updatedMap = new Map();
                 if (identityDoc?._id) updatedMap.set(identityDoc._id, identityDoc);
+                if (identityBackDoc?._id) updatedMap.set(identityBackDoc._id, identityBackDoc);
                 if (selfieDoc?._id) updatedMap.set(selfieDoc._id, selfieDoc);
                 setClient(prev => ({
                     ...prev,
                     isVerified: accountVerified !== undefined ? accountVerified : prev.isVerified,
+                    identityVerification: identityVerification || prev.identityVerification,
                     documents: (prev.documents || []).map(d => updatedMap.has(d._id) ? { ...d, ...updatedMap.get(d._id) } : d)
                 }));
                 if (previewDoc && updatedMap.has(previewDoc._id)) {
@@ -347,7 +352,7 @@ const ClientProfile = () => {
                 alert(res.data.message || 'Validação concluída!');
             }
         } catch (error) {
-            alert('Erro ao validar BI + Selfie: ' + (error.response?.data?.message || error.message));
+            alert('Erro ao validar BI (Frente/Verso) + Selfie: ' + (error.response?.data?.message || error.message));
         }
     };
 
@@ -1130,8 +1135,8 @@ const ClientProfile = () => {
                             </div>
                         </div>
 
-                        {/* Painel de Validação Visual: Foto do BI ↔ Foto Tirada pelo Cliente (Selfie) */}
-                        {(latestIdentityDoc || latestSelfieDoc) && (
+                        {/* Painel de Validação Visual: BI (Frente e Verso) ↔ Foto Tirada pelo Cliente (Selfie) */}
+                        {(latestIdentityDoc || latestIdentityBackDoc || latestSelfieDoc) && (
                             <div style={{
                                 marginBottom: '1.25rem',
                                 padding: '1rem',
@@ -1143,13 +1148,13 @@ const ClientProfile = () => {
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                         <FiShield color="#38bdf8" size={18} />
                                         <div>
-                                            <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>Validação Visual: BI ↔ Foto do Cliente</div>
+                                            <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>Validação Facial: BI (Frente/Verso) ↔ sua foto</div>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                Compare o rosto na foto tirada pelo cliente com a fotografia do documento antes de aprovar.
+                                                Compare frente e verso do BI com a foto tirada pelo cliente antes de aprovar.
                                             </div>
                                         </div>
                                     </div>
-                                    {latestIdentityDoc && latestSelfieDoc && (!latestIdentityDoc.isVerified || !latestSelfieDoc.isVerified) && (
+                                    {latestIdentityDoc && latestIdentityBackDoc && latestSelfieDoc && (!latestIdentityDoc.isVerified || !latestIdentityBackDoc.isVerified || !latestSelfieDoc.isVerified) && (
                                         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                             <button
                                                 type="button"
@@ -1168,7 +1173,7 @@ const ClientProfile = () => {
                                                     gap: '0.35rem'
                                                 }}
                                             >
-                                                <FiCheck size={14} /> Validar BI + Selfie (Confere)
+                                                <FiCheck size={14} /> Validar BI (F/V) + Selfie
                                             </button>
                                             <button
                                                 type="button"
@@ -1212,7 +1217,7 @@ const ClientProfile = () => {
                                         NÃO ELEGÍVEL PARA CRÉDITO — Fotos divergentes: {client.identityVerification.mismatchReason || 'A foto do BI e a foto tirada pelo cliente (Selfie) não coincidem.'}
                                     </div>
                                 )}
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.9rem' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.9rem' }}>
                                     <div
                                         onClick={() => latestIdentityDoc && setPreviewDoc(latestIdentityDoc)}
                                         style={{
@@ -1225,20 +1230,50 @@ const ClientProfile = () => {
                                     >
                                         <SecureDocumentPreview
                                             doc={latestIdentityDoc}
-                                            style={{ width: '100%', height: '160px' }}
+                                            style={{ width: '100%', height: '150px' }}
                                             imgStyle={{ objectFit: 'contain', background: '#000' }}
-                                            alt="Foto do BI"
+                                            alt="BI (Frente)"
                                             fallback={
-                                                <div style={{ height: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                                <div style={{ height: '150px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
                                                     <FiFileText size={24} />
-                                                    <span>Foto do BI não enviada</span>
+                                                    <span>BI (Frente) em falta</span>
                                                 </div>
                                             }
                                         />
                                         <div style={{ padding: '0.5rem 0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)' }}>
-                                            <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>1. Foto do Documento (BI)</span>
+                                            <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>1. BI (Frente)</span>
                                             <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestIdentityDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
                                                 {latestIdentityDoc ? (latestIdentityDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <div
+                                        onClick={() => latestIdentityBackDoc && setPreviewDoc(latestIdentityBackDoc)}
+                                        style={{
+                                            borderRadius: '12px',
+                                            overflow: 'hidden',
+                                            border: `1px solid ${latestIdentityBackDoc?.isVerified ? 'rgba(16,185,129,0.45)' : 'var(--border-light)'}`,
+                                            background: 'rgba(0,0,0,0.35)',
+                                            cursor: latestIdentityBackDoc ? 'pointer' : 'default'
+                                        }}
+                                    >
+                                        <SecureDocumentPreview
+                                            doc={latestIdentityBackDoc}
+                                            style={{ width: '100%', height: '150px' }}
+                                            imgStyle={{ objectFit: 'contain', background: '#000' }}
+                                            alt="BI (Verso)"
+                                            fallback={
+                                                <div style={{ height: '150px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                                    <FiFileText size={24} />
+                                                    <span>BI (Verso) em falta</span>
+                                                </div>
+                                            }
+                                        />
+                                        <div style={{ padding: '0.5rem 0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)' }}>
+                                            <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>2. BI (Verso)</span>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestIdentityBackDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
+                                                {latestIdentityBackDoc ? (latestIdentityBackDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
                                             </span>
                                         </div>
                                     </div>
@@ -1255,18 +1290,18 @@ const ClientProfile = () => {
                                     >
                                         <SecureDocumentPreview
                                             doc={latestSelfieDoc}
-                                            style={{ width: '100%', height: '160px' }}
+                                            style={{ width: '100%', height: '150px' }}
                                             imgStyle={{ objectFit: 'contain', background: '#000' }}
                                             alt="Foto do Cliente (Selfie)"
                                             fallback={
-                                                <div style={{ height: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
+                                                <div style={{ height: '150px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', fontSize: '0.8rem', gap: '0.35rem' }}>
                                                     <FiUser size={24} />
-                                                    <span>Foto do cliente (Selfie) em falta</span>
+                                                    <span>Selfie em falta</span>
                                                 </div>
                                             }
                                         />
                                         <div style={{ padding: '0.5rem 0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)' }}>
-                                            <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>2. Foto do Cliente (Selfie)</span>
+                                            <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>3. Foto do Cliente</span>
                                             <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestSelfieDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
                                                 {latestSelfieDoc ? (latestSelfieDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
                                             </span>
@@ -1794,36 +1829,53 @@ const ClientProfile = () => {
                         </div>
 
                         <div className="doc-preview-body">
-                            {['identity_card', 'bi', 'selfie'].includes(previewDoc.type) && (latestIdentityDoc || latestSelfieDoc) ? (
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem', width: '100%', padding: '1rem' }}>
+                            {['identity_card', 'identity_back', 'bi', 'selfie'].includes(previewDoc.type) && (latestIdentityDoc || latestIdentityBackDoc || latestSelfieDoc) ? (
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', width: '100%', padding: '1rem' }}>
                                     <div style={{ background: '#0f172a', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.1)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                                         <div style={{ padding: '0.6rem 0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                            <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>1. Foto do Documento (BI)</strong>
+                                            <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>1. BI (Frente)</strong>
                                             <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestIdentityDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
                                                 {latestIdentityDoc ? (latestIdentityDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
                                             </span>
                                         </div>
-                                        <div style={{ flex: 1, minHeight: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000' }}>
+                                        <div style={{ flex: 1, minHeight: '280px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000' }}>
                                             <SecureDocumentPreview
                                                 doc={latestIdentityDoc}
-                                                style={{ width: '100%', height: '100%', maxHeight: '55vh' }}
+                                                style={{ width: '100%', height: '100%', maxHeight: '52vh' }}
                                                 imgStyle={{ objectFit: 'contain' }}
-                                                alt="Foto do BI"
-                                                fallback={<p style={{ color: '#f59e0b', padding: '1.5rem', textAlign: 'center' }}>Foto do BI em falta</p>}
+                                                alt="BI (Frente)"
+                                                fallback={<p style={{ color: '#f59e0b', padding: '1.5rem', textAlign: 'center' }}>BI (Frente) em falta</p>}
                                             />
                                         </div>
                                     </div>
                                     <div style={{ background: '#0f172a', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.1)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                                         <div style={{ padding: '0.6rem 0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                            <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>2. Foto do Cliente (Selfie)</strong>
+                                            <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>2. BI (Verso)</strong>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestIdentityBackDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
+                                                {latestIdentityBackDoc ? (latestIdentityBackDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
+                                            </span>
+                                        </div>
+                                        <div style={{ flex: 1, minHeight: '280px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000' }}>
+                                            <SecureDocumentPreview
+                                                doc={latestIdentityBackDoc}
+                                                style={{ width: '100%', height: '100%', maxHeight: '52vh' }}
+                                                imgStyle={{ objectFit: 'contain' }}
+                                                alt="BI (Verso)"
+                                                fallback={<p style={{ color: '#f59e0b', padding: '1.5rem', textAlign: 'center' }}>BI (Verso) em falta</p>}
+                                            />
+                                        </div>
+                                    </div>
+                                    <div style={{ background: '#0f172a', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.1)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                                        <div style={{ padding: '0.6rem 0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                                            <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>3. Foto do Cliente (Selfie)</strong>
                                             <span style={{ fontSize: '0.72rem', fontWeight: 700, color: latestSelfieDoc?.isVerified ? '#10b981' : '#f59e0b' }}>
                                                 {latestSelfieDoc ? (latestSelfieDoc.isVerified ? 'Aprovado' : 'Pendente') : 'Em falta'}
                                             </span>
                                         </div>
-                                        <div style={{ flex: 1, minHeight: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000' }}>
+                                        <div style={{ flex: 1, minHeight: '280px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000' }}>
                                             <SecureDocumentPreview
                                                 doc={latestSelfieDoc}
-                                                style={{ width: '100%', height: '100%', maxHeight: '55vh' }}
+                                                style={{ width: '100%', height: '100%', maxHeight: '52vh' }}
                                                 imgStyle={{ objectFit: 'contain' }}
                                                 alt="Foto do Cliente (Selfie)"
                                                 fallback={<p style={{ color: '#f59e0b', padding: '1.5rem', textAlign: 'center' }}>Foto do cliente (Selfie) em falta</p>}

@@ -1,15 +1,17 @@
 import { Platform } from 'react-native';
+import * as ImageManipulator from 'expo-image-manipulator';
 import api from './api';
 import { isNativeOcrAvailable, runNativeOcr } from './nativeOcr';
 import { parseOcrText } from '../utils/ocrParser';
 import { appendFileToFormData, getMultipartRequestConfig } from '../utils/webUpload';
 
 const ENGINE_LABELS = {
-  mlkit_on_device: 'Google ML Kit (offline no telemóvel)',
-  apple_vision_on_device: 'Apple Vision (offline no iPhone)',
-  tesseract_native: 'Tesseract (Servidor VPS)',
-  tesseract_js: 'Tesseract (Servidor)',
-  pdf_text: 'Texto nativo PDF',
+  mlkit_on_device: 'Leitura no dispositivo (Offline)',
+  apple_vision_on_device: 'Leitura no dispositivo (Apple Vision)',
+  tesseract_native: 'Validação Automática (OCR)',
+  tesseract_js: 'Validação Automática (OCR)',
+  pdf_text: 'Leitura de texto PDF',
+  unavailable: 'Erro na validação do OCR',
 };
 
 export function getOcrEngineLabel(engine) {
@@ -61,12 +63,32 @@ export async function extractDocumentOcr(fileInput, documentType = 'auto') {
 
   // 2) Fallback / Web PWA / PDF: enviar ao backend gratuito (/api/ocr/extract)
   try {
+    let uploadInput = fileInput;
+    if (Platform.OS !== 'web' && !isPdf && uri) {
+      try {
+        const manipulated = await ImageManipulator.manipulateAsync(
+          uri,
+          [{ resize: { width: 1600 } }],
+          { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG }
+        );
+        if (manipulated?.uri) {
+          uploadInput = {
+            uri: manipulated.uri,
+            fileName: 'ocr_upload.jpg',
+            mimeType: 'image/jpeg',
+          };
+        }
+      } catch {
+        uploadInput = fileInput;
+      }
+    }
+
     const formData = new FormData();
     formData.append('documentType', documentType);
     await appendFileToFormData(
       formData,
       'file',
-      fileInput,
+      uploadInput,
       isPdf ? 'document.pdf' : 'document.jpg',
       isPdf ? 'application/pdf' : 'image/jpeg'
     );

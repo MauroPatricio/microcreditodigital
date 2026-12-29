@@ -56,11 +56,16 @@
         "uploading": "Enviando...",
         "upload_error": "Erro ao enviar documento",
         "doc_types": {
-            "identity_card": "Documento de Identidade (BI)",
+            "identity_card": "BI (Frente)",
+            "identity_back": "BI (Verso)",
+            "nuit": "NUIT",
+            "residence_proof": "Comprovativo de Residência",
+            "selfie": "Foto do Cliente (Selfie)",
             "passport": "Passaporte",
             "proof_of_address": "Comprovativo de Morada",
             "income_proof": "Comprovativo de Rendimentos",
             "contract": "Contrato Assinado",
+            "bank_statement": "Extrato Bancário",
             "other": "Outro"
         }
     },
