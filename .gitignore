@@ -9,3 +9,6 @@ node_modules/
 backend/.vapid-keys.json
 .ocr-cache/
 backend/.ocr-cache/
+backend/.wwebjs_auth/
+backend/.wwebjs_cache/
+backend/uploads/

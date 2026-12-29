@@ -1,0 +1,32 @@
+# Dependências e controlo de versão
+.git/
+node_modules/
+**/node_modules/
+
+# Variáveis de ambiente e segredos
+.env
+**/.env
+.vapid-keys.json
+backend/.vapid-keys.json
+backend/*-firebase-adminsdk-*.json
+mobile-app/*-firebase-adminsdk-*.json
+
+# Logs e caches
+*.log
+error_log.txt
+.ocr-cache/
+backend/.ocr-cache/
+backend/.wwebjs_auth/
+backend/.wwebjs_cache/
+backend/uploads/
+
+# Excluir ficheiros do backend e admin-web (mantendo package.json para workspaces)
+backend/*
+!backend/package.json
+admin-web/*
+!admin-web/package.json
+
+# Artefactos locais do mobile-app
+mobile-app/.expo/
+mobile-app/dist/
+mobile-app/web-build/
