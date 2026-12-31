@@ -8,14 +8,14 @@ import { appendFileToFormData, getMultipartRequestConfig } from '../utils/webUpl
 const ENGINE_LABELS = {
   mlkit_on_device: 'Leitura no dispositivo (Offline)',
   apple_vision_on_device: 'Leitura no dispositivo (Apple Vision)',
-  tesseract_native: 'Validação Automática (OCR)',
-  tesseract_js: 'Validação Automática (OCR)',
+  tesseract_native: 'Validação Automática',
+  tesseract_js: 'Validação Automática',
   pdf_text: 'Leitura de texto PDF',
-  unavailable: 'Erro na validação do OCR',
+  unavailable: 'Erro na validação do documento',
 };
 
 export function getOcrEngineLabel(engine) {
-  return ENGINE_LABELS[engine] || 'OCR Automático';
+  return ENGINE_LABELS[engine] || 'Validação Automática';
 }
 
 function isPdfAsset(fileInput) {
@@ -38,13 +38,32 @@ export async function extractDocumentOcr(fileInput, documentType = 'auto') {
       documentType,
       confidence: 0,
       fields: {},
-      warnings: ['Nenhum ficheiro seleccionado para leitura OCR.'],
+      warnings: ['Nenhum ficheiro seleccionado para leitura do documento.'],
       rawText: '',
     };
   }
 
   const uri = typeof fileInput === 'string' ? fileInput : fileInput?.uri || '';
   const isPdf = isPdfAsset(fileInput);
+
+  // Pré-validação local de resolução antes de chamar o servidor (evita chamadas desnecessárias)
+  const rawW = Number(fileInput?.width || 0);
+  const rawH = Number(fileInput?.height || 0);
+  if (!isPdf && rawW > 0 && rawH > 0 && (rawW < 420 || rawH < 300)) {
+    return {
+      success: false,
+      offline: false,
+      engine: 'quality_gate',
+      engineLabel: getOcrEngineLabel('unavailable'),
+      documentType,
+      confidence: 0,
+      qualityPassed: false,
+      qualityIssue: 'lowResolution',
+      fields: {},
+      warnings: ['A resolução da fotografia é muito baixa. Aproxime o BI da câmara com boa luz.'],
+      rawText: '',
+    };
+  }
 
   // 1) Tentar motor nativo on-device (Android ML Kit / iOS Apple Vision)
   if (Platform.OS !== 'web' && !isPdf && uri && isNativeOcrAvailable()) {
@@ -105,6 +124,10 @@ export async function extractDocumentOcr(fileInput, documentType = 'auto') {
       engineLabel: getOcrEngineLabel(data.engine || 'tesseract_js'),
       documentType: data.documentType || documentType,
       confidence: Number(data.confidence || 0),
+      qualityPassed: data.qualityPassed !== false,
+      qualityIssue: data.qualityIssue || null,
+      qualityIssues: Array.isArray(data.qualityIssues) ? data.qualityIssues : [],
+      lowConfidence: Boolean(data.lowConfidence),
       fields: data.fields || {},
       warnings: Array.isArray(data.warnings) ? data.warnings : [],
       rawText: data.rawText || '',
@@ -114,7 +137,7 @@ export async function extractDocumentOcr(fileInput, documentType = 'auto') {
       success: false,
       offline: false,
       engine: 'unavailable',
-      engineLabel: 'OCR indisponível',
+      engineLabel: 'Leitura automática indisponível',
       documentType,
       confidence: 0,
       fields: {},

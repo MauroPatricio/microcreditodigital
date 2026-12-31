@@ -207,7 +207,7 @@ export default function IdDocumentStep({ formData, updateData }) {
 
       <Text style={[styles.sectionTitle, { color: colors.text.primary, marginTop: spacing.lg }]}>Fotografias do Documento</Text>
       <Text style={[styles.subtitle, { color: colors.text.secondary }]}>
-        Ao fotografar a frente ou o verso (MRZ), o sistema preenche os dados automaticamente via OCR.
+        Ao fotografar a frente ou o verso, o sistema preenche os dados automaticamente.
       </Text>
 
       <View style={styles.photoSection}>
@@ -252,7 +252,7 @@ export default function IdDocumentStep({ formData, updateData }) {
         <View style={[styles.ocrBanner, { backgroundColor: `${colors.primary}12`, borderColor: `${colors.primary}40` }]}>
           <ActivityIndicator size="small" color={colors.primary} />
           <Text style={[styles.ocrBannerText, { color: colors.text.primary }]}>
-            A extrair dados do documento (OCR)...
+            A extrair dados do documento...
           </Text>
         </View>
       )}
@@ -280,7 +280,7 @@ export default function IdDocumentStep({ formData, updateData }) {
               )}
               <Text style={{ fontSize: 12, fontFamily: typography.family.semibold, color: (!ocrInfo.success || ocrInfo.fields?.isExpired || (ocrInfo.warnings && ocrInfo.warnings.length > 0)) ? '#b91c1c' : '#0f172a', flex: 1 }}>
                 {(!ocrInfo.success || ocrInfo.fields?.isExpired || (ocrInfo.warnings && ocrInfo.warnings.length > 0))
-                  ? 'Erro na validação do OCR'
+                  ? 'Erro na validação do documento'
                   : `${ocrInfo.engineLabel}${ocrInfo.confidence > 0 ? ` (${ocrInfo.confidence}%)` : ''}`}
               </Text>
             </View>

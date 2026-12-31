@@ -100,6 +100,14 @@ const LoanList = () => {
 
     useEffect(() => {
         fetchLoans(page);
+        const handleRealtime = (e) => {
+            const eventType = e?.detail?.eventType;
+            if (['credit_requested', 'credit_simulated', 'payment_submitted'].includes(eventType)) {
+                fetchLoans(page);
+            }
+        };
+        window.addEventListener('nhiquela:realtime', handleRealtime);
+        return () => window.removeEventListener('nhiquela:realtime', handleRealtime);
     }, [statusFilter, riskFilter, page]);
 
     const getStatusStyle = (status) => {

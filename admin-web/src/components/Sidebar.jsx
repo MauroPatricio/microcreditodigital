@@ -16,6 +16,10 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
     const navigate = useNavigate();
     const [pendingSubsCount, setPendingSubsCount] = React.useState(0);
     const [pendingPaymentsCount, setPendingPaymentsCount] = React.useState(0);
+    const [pendingClientsCount, setPendingClientsCount] = React.useState(0);
+    const [pendingDocsCount, setPendingDocsCount] = React.useState(0);
+    const [pendingLoansCount, setPendingLoansCount] = React.useState(0);
+    const [newUpdateByPath, setNewUpdateByPath] = React.useState({});
 
     // Calcular status e dias restantes da subscrição
     const activeInst = user?.activeInstitution || user?.institution;
@@ -43,6 +47,9 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 if (res.data?.success && res.data.data) {
                     setPendingSubsCount(res.data.data.pendingSubscriptions || 0);
                     setPendingPaymentsCount(res.data.data.pendingPayments || 0);
+                    setPendingClientsCount(res.data.data.pendingClients || 0);
+                    setPendingDocsCount(res.data.data.pendingDocuments || 0);
+                    setPendingLoansCount(res.data.data.pendingLoans || 0);
                 }
             } catch {
                 if (user?.role === 'super_admin') {
@@ -54,12 +61,29 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 }
             }
         };
+        const handleRealtimeBadge = (e) => {
+            const eventType = e?.detail?.eventType;
+            const pathMap = {
+                client_registered: '/clients',
+                document_submitted: '/pending-documents',
+                credit_requested: '/loans',
+                credit_simulated: '/loans',
+                payment_submitted: '/payments',
+            };
+            const targetPath = pathMap[eventType];
+            if (targetPath) {
+                setNewUpdateByPath((prev) => ({ ...prev, [targetPath]: true }));
+            }
+            fetchBadges();
+        };
         fetchBadges();
         const timer = setInterval(fetchBadges, 25000);
         window.addEventListener('badges:refresh', fetchBadges);
+        window.addEventListener('nhiquela:realtime', handleRealtimeBadge);
         return () => {
             clearInterval(timer);
             window.removeEventListener('badges:refresh', fetchBadges);
+            window.removeEventListener('nhiquela:realtime', handleRealtimeBadge);
         };
     }, [user]);
 
@@ -70,9 +94,9 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                 { name: 'Visão Geral', icon: <FiBarChart2 size={17} />, path: '/global-dashboard', roles: ['owner', 'super_admin'], feature: 'multi_institution' },
                 { name: 'Painel Inicial', icon: <FiHome size={17} />, path: '/dashboard', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin'], feature: 'dashboard' },
                 { name: 'Caixa e Movimentos', icon: <FiCreditCard size={17} />, path: '/cashflow', roles: ['owner', 'manager', 'admin', 'financial'], feature: 'cashflow' },
-                { name: 'Clientes', icon: <FiUsers size={17} />, path: '/clients', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'collector', 'auditor'], feature: 'clients' },
-                { name: 'Documentos Pendentes', icon: <FiFileText size={17} />, path: '/pending-documents', roles: ['owner', 'manager', 'admin', 'supervisor', 'agent', 'analyst', 'representative'], feature: 'documents' },
-                { name: 'Empréstimos', icon: <FiBriefcase size={17} />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans' },
+                { name: 'Clientes', icon: <FiUsers size={17} />, path: '/clients', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'collector', 'auditor'], feature: 'clients', badge: pendingClientsCount },
+                { name: 'Documentos Pendentes', icon: <FiFileText size={17} />, path: '/pending-documents', roles: ['owner', 'manager', 'admin', 'supervisor', 'agent', 'analyst', 'representative'], feature: 'documents', badge: pendingDocsCount },
+                { name: 'Empréstimos', icon: <FiBriefcase size={17} />, path: '/loans', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'analyst', 'approver', 'collector', 'auditor'], feature: 'loans', badge: pendingLoansCount },
                 { name: 'Modelos de Contratos', icon: <FiFileText size={17} />, path: '/contract-templates', roles: ['owner', 'manager', 'admin', 'super_admin', 'supervisor'], feature: 'contracts' },
                 { name: 'Cobranças e Pagamentos', icon: <FiDollarSign size={17} />, path: '/payments', roles: ['owner', 'manager', 'agent', 'representative', 'supervisor', 'admin', 'financial', 'collector', 'auditor'], feature: 'payments', badge: pendingPaymentsCount },
                 { name: 'Gestão de Risco', icon: <FiShield size={17} />, path: '/risk-management', roles: ['owner', 'manager', 'admin', 'supervisor', 'analyst', 'auditor'], feature: 'risk_management' },
@@ -270,6 +294,13 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                                                     e.preventDefault();
                                                     return;
                                                 }
+                                                if (newUpdateByPath[item.path]) {
+                                                    setNewUpdateByPath((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[item.path];
+                                                        return next;
+                                                    });
+                                                }
                                                 if (onCloseMobile) onCloseMobile();
                                             }}
                                             title={featureLocked ? 'Funcionalidade não incluída no pacote actual. Clique para fazer upgrade.' : item.name}
@@ -285,9 +316,29 @@ const Sidebar = ({ mobileOpen = false, onCloseMobile = () => {} }) => {
                                                 <span className="nav-item-label">{item.name}</span>
                                             </span>
                                             {featureLocked && <FiLock size={13} color="#f59e0b" />}
-                                            {item.badge > 0 && (
-                                                <span className="nav-item-badge">
-                                                    {item.badge > 99 ? '99+' : item.badge}
+                                            {!featureLocked && (newUpdateByPath[item.path] || item.badge > 0) && (
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                    {newUpdateByPath[item.path] && (
+                                                        <span
+                                                            style={{
+                                                                fontSize: '0.62rem',
+                                                                fontWeight: 800,
+                                                                padding: '2px 6px',
+                                                                borderRadius: '999px',
+                                                                background: '#10b981',
+                                                                color: '#ffffff',
+                                                                letterSpacing: '0.02em',
+                                                                textTransform: 'uppercase',
+                                                            }}
+                                                        >
+                                                            Novo
+                                                        </span>
+                                                    )}
+                                                    {item.badge > 0 && (
+                                                        <span className="nav-item-badge">
+                                                            {item.badge > 99 ? '99+' : item.badge}
+                                                        </span>
+                                                    )}
                                                 </span>
                                             )}
                                         </NavLink>

@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import rateLimit from 'express-rate-limit';
 import Document from '../models/Document.js';
+import User from '../models/User.js';
 import { protect, authorize } from '../middleware/auth.js';
 import {
   extractFromBuffer,
@@ -11,6 +12,10 @@ import {
   extractFromRawText,
   getOcrEngineStatus,
 } from '../services/ocrService.js';
+import {
+  compareIdAndSelfieFaces,
+  compareClientIdentityDocs,
+} from '../services/faceMatchService.js';
 
 const router = express.Router();
 
@@ -22,7 +27,7 @@ const ocrLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === 'test',
   message: {
     success: false,
-    message: 'Demasiados pedidos de leitura OCR em pouco tempo. Aguarde alguns minutos.',
+    message: 'Demasiados pedidos de validação de documentos em pouco tempo. Aguarde alguns minutos.',
   },
 });
 
@@ -47,7 +52,7 @@ const upload = multer({
     if (ALLOWED_MIMES.has(mime) || ALLOWED_EXTS.has(ext)) {
       return cb(null, true);
     }
-    return cb(new Error('Formato não suportado para OCR. Envie JPG, PNG, WEBP ou PDF.'));
+    return cb(new Error('Formato não suportado. Envie JPG, PNG, WEBP ou PDF.'));
   },
 });
 
@@ -56,7 +61,7 @@ const handleUpload = (req, res, next) => {
     if (err) {
       return res.status(400).json({
         success: false,
-        message: err.message || 'Erro ao receber ficheiro para OCR.',
+        message: err.message || 'Erro ao receber ficheiro para validação.',
       });
     }
     next();
@@ -140,6 +145,21 @@ function buildClientComparison(client, extractedFields = {}) {
     }
   }
 
+  // Compare Birth Date
+  if (extractedFields.birthDate?.iso && client.dateOfBirth) {
+    const profDate = new Date(client.dateOfBirth);
+    if (!isNaN(profDate.getTime())) {
+      const localYmd = `${profDate.getFullYear()}-${String(profDate.getMonth() + 1).padStart(2, '0')}-${String(profDate.getDate()).padStart(2, '0')}`;
+      const utcYmd = profDate.toISOString().slice(0, 10);
+      const profDisplay = profDate.toLocaleDateString('pt-PT');
+      if (extractedFields.birthDate.iso === localYmd || extractedFields.birthDate.iso === utcYmd) {
+        matches.push({ field: 'birthDate', label: 'Data de Nascimento', extracted: extractedFields.birthDate.display, registered: profDisplay });
+      } else {
+        mismatches.push({ field: 'birthDate', label: 'Data de Nascimento', extracted: extractedFields.birthDate.display, registered: profDisplay });
+      }
+    }
+  }
+
   let summary = 'Sem campos em comum suficientes para validação cruzada.';
   if (mismatches.length > 0) {
     summary = `Divergência detectada em: ${mismatches.map((m) => m.label).join(', ')}.`;
@@ -196,7 +216,7 @@ router.post('/extract', ocrLimiter, handleUpload, async (req, res) => {
     console.error('[OCR] Erro ao extrair dados:', error);
     return res.status(500).json({
       success: false,
-      message: 'Não foi possível processar o documento por OCR. Preencha os dados manualmente.',
+      message: 'Não foi possível processar o documento automaticamente. Preencha os dados manualmente.',
       error: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
@@ -242,7 +262,7 @@ router.post(
 
       const docTypeMap = {
         identity_card: 'identity',
-        identity_back: 'identity',
+        identity_back: 'identity_back',
         bi: 'identity',
         passport: 'identity',
         dire: 'identity',
@@ -257,6 +277,22 @@ router.post(
       });
 
       const comparison = buildClientComparison(document.client, ocrResult.fields || {});
+
+      document.ocrSnapshot = {
+        success: Boolean(ocrResult.success),
+        engine: ocrResult.engine,
+        confidence: ocrResult.confidence || 0,
+        qualityPassed: ocrResult.qualityPassed !== false,
+        qualityIssue: ocrResult.qualityIssue || null,
+        fields: ocrResult.fields || {},
+        warnings: ocrResult.warnings || [],
+        rawText: String(ocrResult.rawText || '').slice(0, 1500),
+      };
+      document.intelligentAnalysis = {
+        checkedAt: new Date(),
+        comparison,
+      };
+      await document.save().catch(() => {});
 
       return res.json({
         success: true,
@@ -278,12 +314,40 @@ router.post(
   }
 );
 
+const handleFaceCompareUpload = (req, res, next) => {
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.includes('multipart/form-data')) {
+    return next();
+  }
+  upload.fields([
+    { name: 'idImage', maxCount: 1 },
+    { name: 'selfieImage', maxCount: 1 },
+  ])(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message || 'Erro ao receber fotografias para comparação facial.',
+      });
+    }
+    next();
+  });
+};
+
 // @route   POST /api/ocr/validate-identity
-// @desc    Pré-validar elegibilidade do BI (Frente e Verso) e Selfie antes da submissão
+// @desc    Pré-validar elegibilidade do BI (Frente e Verso) e Selfie (incluindo comparação facial) antes da submissão
 // @access  Private
-router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
+router.post('/validate-identity', protect, ocrLimiter, handleFaceCompareUpload, async (req, res) => {
   try {
-    const { frontOcr, backOcr, hasSelfie = false } = req.body || {};
+    let { frontOcr, backOcr, hasSelfie = false, idImageBase64, selfieImageBase64, useStoredDocs = false } = req.body || {};
+    if (typeof frontOcr === 'string') {
+      try { frontOcr = JSON.parse(frontOcr); } catch { frontOcr = null; }
+    }
+    if (typeof backOcr === 'string') {
+      try { backOcr = JSON.parse(backOcr); } catch { backOcr = null; }
+    }
+    hasSelfie = hasSelfie === true || hasSelfie === 'true';
+    useStoredDocs = useStoredDocs === true || useStoredDocs === 'true';
+
     const reasons = [];
     const warnings = [];
 
@@ -292,10 +356,13 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
 
     if (frontOcr) {
       if (!frontOcr.success) {
-        reasons.push('BI (Frente) ilegível na validação OCR. Fotografe novamente com boa iluminação.');
+        reasons.push('BI (Frente) ilegível na validação. Fotografe novamente com boa iluminação.');
       }
       if (frontFields.isExpired) {
-        reasons.push(`BI (Frente) caducado (${frontFields.expiryDate?.display || 'validade expirada'}).`);
+        reasons.push(`O documento já não é válido ou está caducado/expirado (validade: ${frontFields.expiryDate?.display || 'expirada'}).`);
+      }
+      if (frontFields.isInvalidIssueDate) {
+        reasons.push(`BI (Frente): data de emissão inválida (${frontFields.issueDate?.display || ''}).`);
       }
       if (frontOcr.success && !frontFields.documentNumber && !frontFields.fullName) {
         reasons.push('Não foi possível identificar o número do BI nem o nome na frente do documento.');
@@ -304,10 +371,13 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
 
     if (backOcr) {
       if (!backOcr.success) {
-        reasons.push('BI (Verso) ilegível na validação OCR. Fotografe novamente com boa iluminação.');
+        reasons.push('BI (Verso) ilegível na validação. Fotografe novamente com boa iluminação.');
       }
       if (backFields.isExpired) {
-        reasons.push(`BI (Verso) caducado (${backFields.expiryDate?.display || 'validade expirada'}).`);
+        reasons.push(`O documento já não é válido ou está caducado/expirado (validade: ${backFields.expiryDate?.display || 'expirada'}).`);
+      }
+      if (backFields.isInvalidIssueDate) {
+        reasons.push(`BI (Verso): data de emissão inválida (${backFields.issueDate?.display || ''}) — deve ser igual ou inferior ao ano corrente.`);
       }
     }
 
@@ -321,6 +391,7 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
       documentNumber: frontFields.documentNumber || backFields.documentNumber || null,
       fullName: frontFields.fullName || backFields.fullName || null,
       nuit: frontFields.nuit || backFields.nuit || null,
+      birthDate: frontFields.birthDate || backFields.birthDate || null,
     };
 
     const comparison = buildClientComparison(req.user, mergedFields);
@@ -328,14 +399,50 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
       for (const m of comparison.mismatches) {
         if (m.field === 'documentNumber') {
           reasons.push(`O Nº do BI lido (${m.extracted}) não confere com o registado no perfil (${m.registered}).`);
+        } else if (m.field === 'birthDate') {
+          reasons.push(`A data de nascimento lida (${m.extracted}) não confere com a definida no perfil (${m.registered}).`);
         } else {
           warnings.push(`Divergência em ${m.label}: lido "${m.extracted}" vs perfil "${m.registered}".`);
         }
       }
     }
 
-    const hasAllThree = Boolean(frontOcr && backOcr && hasSelfie);
-    const eligible = reasons.length === 0 && Boolean(frontOcr || backOcr);
+    // Comparação facial automática (BI Frente ↔ Selfie) quando ambas as imagens estiverem disponíveis
+    let faceMatch = null;
+    const uploadedIdFile = req.files?.idImage?.[0];
+    const uploadedSelfieFile = req.files?.selfieImage?.[0];
+    const idSource = uploadedIdFile?.buffer || idImageBase64 || null;
+    const selfieSource = uploadedSelfieFile?.buffer || selfieImageBase64 || null;
+
+    try {
+      if (idSource && selfieSource) {
+        faceMatch = await compareIdAndSelfieFaces(idSource, selfieSource);
+      } else if (useStoredDocs) {
+        faceMatch = await compareClientIdentityDocs(req.user._id, { saveToUser: true });
+      }
+    } catch (faceErr) {
+      faceMatch = {
+        success: false,
+        matched: false,
+        status: 'error',
+        score: 0,
+        distance: null,
+        message: 'Não foi possível concluir a comparação facial automática neste momento.',
+      };
+    }
+
+    if (faceMatch) {
+      if (faceMatch.status === 'mismatch') {
+        reasons.push(`As fotos do BI e da Selfie são diferentes (${faceMatch.score}% de semelhança). Cliente não elegível.`);
+      } else if (faceMatch.status === 'no_face_id' || faceMatch.status === 'no_face_selfie') {
+        reasons.push(faceMatch.message);
+      } else if (faceMatch.status === 'review') {
+        warnings.push(faceMatch.message);
+      }
+    }
+
+    const hasAllThree = Boolean(frontOcr && backOcr && (hasSelfie || selfieSource));
+    const eligible = reasons.length === 0 && Boolean(frontOcr || backOcr || faceMatch);
     const status = reasons.length > 0 ? 'not_eligible' : hasAllThree && eligible ? 'eligible' : 'incomplete';
 
     return res.json({
@@ -346,11 +453,14 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
         reasons,
         warnings,
         comparison,
+        faceMatch,
         summary:
           reasons.length > 0
             ? reasons[0]
             : status === 'eligible'
-            ? 'BI (Frente e Verso) e Selfie pré-validados e elegíveis para submissão.'
+            ? faceMatch?.status === 'matched'
+              ? `BI (Frente e Verso) e Selfie validados com ${faceMatch.score}% de semelhança facial.`
+              : 'BI (Frente e Verso) e Selfie pré-validados e elegíveis para submissão.'
             : 'Complete as fotografias em falta para concluir a pré-validação.',
       },
     });
@@ -362,5 +472,40 @@ router.post('/validate-identity', protect, ocrLimiter, async (req, res) => {
     });
   }
 });
+
+// @route   POST /api/ocr/compare-faces/:clientId
+// @desc    Executar comparação facial automática (BI Frente ↔ Selfie) para um cliente no painel Admin
+// @access  Private (Staff)
+router.post(
+  '/compare-faces/:clientId',
+  protect,
+  authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'agent', 'analyst', 'representative'),
+  async (req, res) => {
+    try {
+      const client = await User.findById(req.params.clientId).select('_id institution role');
+      if (!client) {
+        return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+      }
+      if (req.user.role !== 'super_admin') {
+        const instId = req.institutionId || req.user.institution?._id || req.user.institution || req.user.activeInstitution;
+        if (instId && client.institution && client.institution.toString() !== instId.toString()) {
+          return res.status(403).json({ success: false, message: 'Acesso negado a este cliente.' });
+        }
+      }
+
+      const result = await compareClientIdentityDocs(client._id, { saveToUser: true });
+      return res.json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: 'Erro ao comparar fotografias do BI e Selfie.',
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+      });
+    }
+  }
+);
 
 export default router;

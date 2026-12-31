@@ -5,7 +5,12 @@ import zlib from 'zlib';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { createRequire } from 'module';
 import { parseOcrText } from '../utils/ocrParser.js';
+import { assessDocumentImageQuality, QUALITY_MESSAGES, logOcrEvent } from './imageQualityService.js';
+
+const require = createRequire(import.meta.url);
+const MIN_IDENTITY_OCR_CONFIDENCE = 35;
 
 const execFileAsync = promisify(execFile);
 
@@ -278,7 +283,13 @@ export async function extractFromRawText({ rawText, documentType = 'auto', engin
   };
 }
 
-export async function extractFromBuffer({ buffer, mimeType = '', originalName = '', documentType = 'auto' }) {
+export async function extractFromBuffer({
+  buffer,
+  mimeType = '',
+  originalName = '',
+  documentType = 'auto',
+  skipQualityCheck = false,
+}) {
   if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new Error('Ficheiro vazio ou inválido para OCR.');
   }
@@ -294,6 +305,7 @@ export async function extractFromBuffer({ buffer, mimeType = '', originalName = 
       return {
         success: true,
         engine: 'pdf_text',
+        qualityPassed: true,
         ...parsed,
       };
     }
@@ -302,15 +314,60 @@ export async function extractFromBuffer({ buffer, mimeType = '', originalName = 
       engine: 'pdf_text_empty',
       documentType: documentType === 'auto' ? 'identity' : documentType,
       confidence: 0,
+      qualityPassed: true,
       fields: {},
       rawText: '',
       warnings: [
-        'Este PDF parece ser uma imagem digitalizada sem camada de texto. Envie uma fotografia (JPG/PNG) para leitura automática por OCR.',
+        'Este PDF parece ser uma imagem digitalizada sem camada de texto. Envie uma fotografia (JPG/PNG) para leitura automática.',
       ],
     };
   }
 
-  // 2) Try native OS tesseract binary (fastest on Linux VPS)
+  const isIdentityFlow = ['identity', 'identity_back', 'auto'].includes(String(documentType || '').toLowerCase());
+  let qualityReport = { passed: true, issues: [], primaryIssue: null, skewWarning: false, metrics: {} };
+
+  // 1b) Validação automática da qualidade da imagem ANTES de executar o OCR (evita chamadas desnecessárias)
+  if (isIdentityFlow && !skipQualityCheck) {
+    try {
+      qualityReport = await assessDocumentImageQuality(buffer);
+      if (!qualityReport.passed) {
+        await logOcrEvent({
+          stage: 'quality_gate',
+          documentType,
+          originalName,
+          primaryIssue: qualityReport.primaryIssue,
+          issues: qualityReport.issues,
+          metrics: qualityReport.metrics,
+        });
+        return {
+          success: false,
+          engine: 'quality_gate',
+          documentType,
+          confidence: 0,
+          qualityPassed: false,
+          qualityIssue: qualityReport.primaryIssue,
+          qualityIssues: qualityReport.issues,
+          qualityMetrics: qualityReport.metrics,
+          fields: {},
+          rawText: '',
+          warnings: [qualityReport.message || QUALITY_MESSAGES.ocrFailed],
+        };
+      }
+    } catch (qErr) {
+      console.warn('[OCR] Erro na verificação de qualidade (seguindo para OCR):', qErr?.message || qErr);
+    }
+  }
+
+  // Helper para executar OCR numa imagem (buffer)
+  const recognizeImageBuffer = async (imgBuf, label = 'ocr.jpg') => {
+    try {
+      return await runNativeTesseract(imgBuf, 'image/jpeg', label);
+    } catch {
+      return runTesseractJs(imgBuf);
+    }
+  };
+
+  // 2) Primeira leitura (tenta nativo ou tesseract.js)
   let ocrResult = null;
   try {
     ocrResult = await runNativeTesseract(buffer, mimeType, originalName);
@@ -318,31 +375,149 @@ export async function extractFromBuffer({ buffer, mimeType = '', originalName = 
     console.warn('[OCR] Fallback para tesseract.js após erro no tesseract nativo:', nativeErr.message);
   }
 
-  // 3) Universal fallback: tesseract.js (pure JS/WASM, zero OS dependencies)
   if (!ocrResult) {
     try {
       ocrResult = await runTesseractJs(buffer);
     } catch (jsErr) {
       console.error('[OCR] Falha ao processar imagem com tesseract.js:', jsErr?.message || jsErr);
+      await logOcrEvent({
+        stage: 'ocr_engine_failure',
+        documentType,
+        originalName,
+        error: jsErr?.message || String(jsErr),
+      });
       return {
         success: false,
         engine: 'unavailable',
         documentType: documentType === 'auto' ? 'identity' : documentType,
         confidence: 0,
+        qualityPassed: qualityReport.passed,
         fields: {},
         rawText: '',
-        warnings: [
-          'Não foi possível ler automaticamente esta imagem. Tire uma foto mais nítida ou carregue novamente.',
-        ],
+        warnings: [QUALITY_MESSAGES.ocrFailed],
       };
     }
   }
 
-  const parsed = parseOcrText(ocrResult.rawText, documentType, ocrResult.engineConfidence);
+  let bestParsed = parseOcrText(ocrResult.rawText, documentType, ocrResult.engineConfidence);
+  let bestOcrResult = ocrResult;
+
+  // 3) Pré-processamento avançado: contraste, redução de ruído, rotação, deskew e recorte MRZ no verso
+  const needsRetry =
+    isIdentityFlow &&
+    (!bestParsed.fields?.documentNumber || bestParsed.confidence < 55 || qualityReport.skewWarning);
+
+  if (needsRetry) {
+    try {
+      const Jimp = require('jimp');
+      const baseImg = await Jimp.read(buffer);
+      if (Math.max(baseImg.bitmap.width, baseImg.bitmap.height) < 1600) {
+        baseImg.scaleToFit(1800, 1800);
+      }
+
+      const angles = qualityReport.skewWarning ? [-4, 4, 0, 90, 270] : [0, 90, 270];
+      let bestOrientedImg = baseImg;
+
+      for (const angle of angles) {
+        const variant = baseImg.clone().greyscale().contrast(0.35).normalize();
+        if (angle !== 0) variant.rotate(angle);
+        const variantBuf = await variant.getBufferAsync(Jimp.MIME_JPEG);
+
+        const retryOcr = await recognizeImageBuffer(variantBuf, `ocr_${angle}.jpg`).catch(() => null);
+        if (!retryOcr?.rawText) continue;
+
+        const retryParsed = parseOcrText(retryOcr.rawText, documentType, retryOcr.engineConfidence);
+        const retryScore =
+          (retryParsed.fields?.documentNumber ? 50 : 0) +
+          (retryParsed.fields?.fullName ? 25 : 0) +
+          (retryParsed.confidence || 0);
+        const currentScore =
+          (bestParsed.fields?.documentNumber ? 50 : 0) +
+          (bestParsed.fields?.fullName ? 25 : 0) +
+          (bestParsed.confidence || 0);
+
+        if (retryScore > currentScore) {
+          bestParsed = retryParsed;
+          bestOcrResult = retryOcr;
+          bestOrientedImg = variant;
+          if (bestParsed.fields?.documentNumber && bestParsed.confidence >= 70) break;
+        }
+      }
+
+      // Tratamento específico da zona MRZ no verso do BI (terço inferior do cartão)
+      if (String(documentType).toLowerCase() === 'identity_back' && !bestParsed.fields?.documentNumber) {
+        const bw = bestOrientedImg.bitmap.width;
+        const bh = bestOrientedImg.bitmap.height;
+        const mrzTop = Math.floor(bh * 0.56);
+        const mrzHeight = Math.max(40, bh - mrzTop);
+        const mrzCrop = bestOrientedImg
+          .clone()
+          .crop(0, mrzTop, bw, mrzHeight)
+          .greyscale()
+          .contrast(0.5)
+          .normalize();
+        if (mrzCrop.bitmap.width < 1600) {
+          mrzCrop.scaleToFit(1800, 1800);
+        }
+        const mrzBuf = await mrzCrop.getBufferAsync(Jimp.MIME_JPEG);
+        const mrzOcr = await recognizeImageBuffer(mrzBuf, 'ocr_mrz.jpg').catch(() => null);
+        if (mrzOcr?.rawText) {
+          const combinedText = `${bestOcrResult.rawText || ''}\n${mrzOcr.rawText}`.trim();
+          const combinedParsed = parseOcrText(
+            combinedText,
+            documentType,
+            Math.max(bestOcrResult.engineConfidence || 0, mrzOcr.engineConfidence || 0)
+          );
+          if (
+            combinedParsed.fields?.documentNumber ||
+            combinedParsed.confidence > bestParsed.confidence
+          ) {
+            bestParsed = combinedParsed;
+          }
+        }
+      }
+    } catch (prepErr) {
+      console.warn('[OCR] Pré-processamento avançado ignorado:', prepErr?.message || prepErr);
+    }
+  }
+
+  // 4) Controlo de confiança mínima: não aceitar silenciosamente leituras fracas
+  const hasCoreData = Boolean(
+    bestParsed.fields?.documentNumber ||
+      bestParsed.fields?.fullName ||
+      bestParsed.fields?.expiryDate ||
+      bestParsed.fields?.issueDate
+  );
+
+  if (isIdentityFlow && (!hasCoreData || bestParsed.confidence < MIN_IDENTITY_OCR_CONFIDENCE)) {
+    await logOcrEvent({
+      stage: 'low_confidence',
+      documentType,
+      originalName,
+      confidence: bestParsed.confidence,
+      metrics: qualityReport.metrics,
+      extractedFields: bestParsed.fields,
+    });
+    return {
+      success: false,
+      engine: bestOcrResult.engine,
+      qualityPassed: true,
+      lowConfidence: true,
+      ...bestParsed,
+      warnings: [
+        ...(Array.isArray(bestParsed.warnings) && bestParsed.warnings.length > 0
+          ? bestParsed.warnings
+          : [QUALITY_MESSAGES.ocrFailed]),
+      ],
+    };
+  }
+
   return {
     success: true,
-    engine: ocrResult.engine,
-    ...parsed,
+    engine: bestOcrResult.engine,
+    qualityPassed: qualityReport.passed,
+    qualityMetrics: qualityReport.metrics,
+    ...bestParsed,
   };
 }
 

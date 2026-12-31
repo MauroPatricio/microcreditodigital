@@ -1,6 +1,9 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import Notification from '../models/Notification.js';
 import Payment from '../models/Payment.js';
+import Document from '../models/Document.js';
+import Credit from '../models/Credit.js';
 import SubscriptionRequest from '../models/SubscriptionRequest.js';
 import User from '../models/User.js';
 import Institution from '../models/Institution.js';
@@ -9,9 +12,36 @@ import emailService from '../services/emailService.js';
 import webPushService from '../services/webPushService.js';
 import pushNotificationService from '../services/pushNotification.js';
 import cashflowService from '../services/cashflowService.js';
+import { registerSseClient } from '../services/realtimeEvents.js';
 import { protect, authorize } from '../middleware/auth.js';
 
 const router = express.Router();
+
+// @route   GET /api/notifications/stream
+// @desc    Canal SSE de atualizações em tempo real para o painel administrativo
+// @access  Private (via query token ou header Bearer)
+router.get('/stream', async (req, res) => {
+    try {
+        let token = req.query?.token;
+        if (!token && req.headers.authorization?.startsWith('Bearer ')) {
+            token = req.headers.authorization.split(' ')[1];
+        }
+        if (!token) {
+            return res.status(401).json({ success: false, message: 'Token não fornecido' });
+        }
+        const decoded = jwt.verify(String(token), process.env.JWT_SECRET);
+        const user = await User.findById(decoded.id).select('_id role institution activeInstitution isBlocked isActive tokenVersion');
+        if (!user || user.isBlocked || user.isActive === false) {
+            return res.status(401).json({ success: false, message: 'Acesso não autorizado' });
+        }
+        if (decoded.tv !== undefined && (user.tokenVersion || 0) !== decoded.tv) {
+            return res.status(401).json({ success: false, message: 'Sessão expirada' });
+        }
+        registerSseClient({ req, res, user });
+    } catch {
+        return res.status(401).json({ success: false, message: 'Token inválido ou expirado' });
+    }
+});
 
 // @route   GET /api/notifications/email-preferences
 // @desc    Obter preferência de email do utilizador autenticado para receber alertas de pagamentos
@@ -115,17 +145,39 @@ router.get('/badges', protect, async (req, res) => {
         });
 
         let pendingPayments = 0;
+        let pendingClients = 0;
+        let pendingDocuments = 0;
+        let pendingLoans = 0;
         const instId = req.institutionId || req.institution?._id || req.user?.activeInstitution?._id || req.user?.institution?._id;
-        if (instId && ['owner', 'admin', 'manager', 'financial', 'collector'].includes(req.user.role)) {
-            pendingPayments = await Payment.countDocuments({
-                institution: instId,
-                status: 'pending',
-            });
-        } else if (req.user.role === 'super_admin' && instId) {
-            pendingPayments = await Payment.countDocuments({
-                institution: instId,
-                status: 'pending',
-            });
+        if (instId) {
+            const [clientsCnt, docsCnt, loansCnt, paymentsCnt] = await Promise.all([
+                User.countDocuments({
+                    institution: instId,
+                    role: 'client',
+                    isVerified: false,
+                    isActive: { $ne: false },
+                }),
+                Document.countDocuments({
+                    institution: instId,
+                    isVerified: false,
+                    $or: [
+                        { rejectionReason: { $exists: false } },
+                        { rejectionReason: null },
+                        { rejectionReason: '' },
+                    ],
+                }),
+                Credit.countDocuments({
+                    institution: instId,
+                    status: { $in: ['pending', 'submitted', 'under_analysis', 'under_review', 'waiting_documents', 'awaiting_correction', 'recommended'] },
+                }),
+                (['owner', 'admin', 'manager', 'financial', 'collector', 'super_admin'].includes(req.user.role))
+                    ? Payment.countDocuments({ institution: instId, status: 'pending' })
+                    : Promise.resolve(0),
+            ]);
+            pendingClients = clientsCnt;
+            pendingDocuments = docsCnt;
+            pendingLoans = loansCnt;
+            pendingPayments = paymentsCnt;
         }
 
         let pendingSubscriptions = 0;
@@ -137,6 +189,9 @@ router.get('/badges', protect, async (req, res) => {
             success: true,
             data: {
                 unreadNotifications,
+                pendingClients,
+                pendingDocuments,
+                pendingLoans,
                 pendingPayments,
                 pendingSubscriptions,
             },

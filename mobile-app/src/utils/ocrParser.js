@@ -339,30 +339,55 @@ export function detectDocumentType(text) {
 function parseMrz(lines) {
   const result = {};
   const mrzLines = lines
-    .map((l) => l.replace(/\s+/g, '').toUpperCase().replace(/[^A-Z0-9<]/g, ''))
-    .filter((l) => l.length >= 26 && (l.includes('<<') || l.includes('<<<') || /^(ID|P<)MOZ/.test(l)));
+    .map((l) =>
+      l
+        .replace(/\s+/g, '')
+        .toUpperCase()
+        .replace(/[«‹]/g, '<')
+        .replace(/[^A-Z0-9<]/g, '')
+    )
+    .filter(
+      (l) =>
+        l.length >= 20 &&
+        (l.includes('<<') || l.includes('<<<') || /(?:ID|1D|I0|LD)M[O0][Z2]|P[A-Z<]M[O0][Z2]/.test(l))
+    );
 
   if (mrzLines.length === 0) return result;
 
-  // TD1 (BI)
-  const td1Start = mrzLines.findIndex((l) => l.startsWith('IDMOZ') || (l.startsWith('I') && l.includes('MOZ')));
+  // TD1 (BI) — tolera pequenas confusões de OCR em IDMOZ (ex.: 1DMOZ, I0MOZ, IDM0Z)
+  const td1Start = mrzLines.findIndex(
+    (l) =>
+      /(?:ID|1D|I0|LD)M[O0][Z2]/.test(l) ||
+      (l.startsWith('I') && /M[O0][Z2]/.test(l.slice(0, 8)))
+  );
   if (td1Start !== -1) {
     const l1 = mrzLines[td1Start] || '';
     const l2 = mrzLines[td1Start + 1] || '';
     const l3 = mrzLines[td1Start + 2] || '';
 
-    const docMatch = l1.match(/MOZ([A-Z0-9]{9,13})/);
-    if (docMatch) {
-      result.documentNumber = docMatch[1].replace(/</g, '');
+    const docBiMatch = l1.match(/M[O0][Z2]<*([0-9OILQ]{12}[A-Z])/);
+    if (docBiMatch) {
+      const digitsPart = normalizeDigitChars(docBiMatch[1].slice(0, 12));
+      const letterPart = docBiMatch[1].slice(12).toUpperCase();
+      if (/^\d{12}$/.test(digitsPart)) {
+        result.documentNumber = `${digitsPart}${letterPart}`;
+      }
     }
-    const l2Match = l2.match(/^([0-9OIL]{6})\d?([MFX<])([0-9OIL]{6})/i);
+    if (!result.documentNumber) {
+      const docMatch = l1.match(/M[O0][Z2]<*([A-Z0-9]{9,13})/);
+      if (docMatch) {
+        result.documentNumber = docMatch[1].replace(/</g, '');
+      }
+    }
+    const l2Match = l2.match(/([0-9OIL]{6})\d?([MFX<])([0-9OIL]{6})/i);
     if (l2Match) {
       result.birthDate = parseMrzDate(normalizeDigitChars(l2Match[1]), 'birth');
       result.gender = l2Match[2] === 'F' ? 'Feminino' : l2Match[2] === 'M' ? 'Masculino' : null;
       result.expiryDate = parseMrzDate(normalizeDigitChars(l2Match[3]), 'expiry');
     }
-    if (l3.includes('<<')) {
-      const [surnamePart, givenPart] = l3.split('<<');
+    const nameLine = l3.includes('<<') ? l3 : (mrzLines[td1Start + 3]?.includes('<<') ? mrzLines[td1Start + 3] : '');
+    if (nameLine.includes('<<')) {
+      const [surnamePart, givenPart] = nameLine.split('<<');
       const surname = normalizeName(surnamePart);
       const given = normalizeName(givenPart);
       if (given && surname) {
@@ -427,7 +452,8 @@ function getLabelValue(lines, labelRegex, minLength = 2) {
   return null;
 }
 
-export function parseMozambiqueIdentity(rawText, engineConfidence = null) {
+export function parseMozambiqueIdentity(rawText, engineConfidence = null, options = {}) {
+  const isBackSide = Boolean(options?.isBackSide);
   const text = normalizeOcrText(rawText);
   const lines = text.split('\n');
   const normText = stripDiacritics(text);
@@ -447,6 +473,7 @@ export function parseMozambiqueIdentity(rawText, engineConfidence = null) {
     province: null,
     nuit: null,
     isExpired: false,
+    isInvalidIssueDate: false,
   };
 
   if (/passaporte|passport|\bp<moz/i.test(normText)) {
@@ -542,9 +569,26 @@ export function parseMozambiqueIdentity(rawText, engineConfidence = null) {
     }
   }
 
-  if (fields.expiryDate?.iso && isDatePast(fields.expiryDate.iso)) {
-    fields.isExpired = true;
-    warnings.push(`Atenção: o documento aparenta estar caducado (validade: ${fields.expiryDate.display}).`);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  if (fields.issueDate?.iso) {
+    const issueYear = Number(fields.issueDate.iso.slice(0, 4));
+    if (issueYear > currentYear || fields.issueDate.iso > todayIso) {
+      fields.isInvalidIssueDate = true;
+      warnings.push(
+        `Data de emissão inválida (${fields.issueDate.display}): deve ser igual ou inferior ao ano/data corrente.`
+      );
+    }
+  }
+
+  if (fields.expiryDate?.iso) {
+    const expiryYear = Number(fields.expiryDate.iso.slice(0, 4));
+    if (expiryYear < currentYear || isDatePast(fields.expiryDate.iso) || fields.expiryDate.iso < todayIso) {
+      fields.isExpired = true;
+      warnings.push(
+        `O documento já não é válido ou está caducado/expirado (validade: ${fields.expiryDate.display}).`
+      );
+    }
   }
 
   if (!fields.gender) {
@@ -587,12 +631,17 @@ export function parseMozambiqueIdentity(rawText, engineConfidence = null) {
     score = Math.round(score * 0.75 + Math.min(100, engineConfidence) * 0.25);
   }
 
-  if (!fields.documentNumber && !fields.fullName) {
+  const hasBackContext =
+    isBackSide &&
+    (/\b(?:filiacao|residencia|estado\s*civil|local\s*de\s*emissao|validade|valido|altura|pai|mae|solteiro|casado|moz)\b/i.test(normText) ||
+      Boolean(fields.expiryDate || fields.residence || fields.issueLocation));
+
+  if (!fields.documentNumber && !fields.fullName && !hasBackContext) {
     warnings.push('Não foi possível ler automaticamente o número do BI ou nome. Tire uma foto com boa luz e sem reflexos.');
   }
 
   return {
-    documentType: 'identity',
+    documentType: isBackSide ? 'identity_back' : 'identity',
     confidence: Math.min(100, score),
     fields,
     warnings,
@@ -788,7 +837,9 @@ export function parseOcrText(rawText, documentType = 'auto', engineConfidence = 
   if (resolvedType === 'nuit') {
     return parseMozambiqueNuit(normalized, engineConfidence);
   }
-  return parseMozambiqueIdentity(normalized, engineConfidence);
+  return parseMozambiqueIdentity(normalized, engineConfidence, {
+    isBackSide: resolvedType === 'identity_back',
+  });
 }
 
 export function parseIsoDateToLocalDate(iso) {

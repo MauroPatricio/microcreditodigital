@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import Sidebar from './Sidebar';
 import { useAuth } from '../context/AuthContext';
-import { FiAlertTriangle, FiLock, FiMenu } from 'react-icons/fi';
+import { FiAlertTriangle, FiBell, FiLock, FiMenu, FiX } from 'react-icons/fi';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import NotificationBell from './NotificationBell';
+import api from '../api';
 
 const ROLE_LABELS = {
     super_admin: 'Super Administrador',
@@ -25,6 +26,43 @@ const Layout = ({ children }) => {
     const location = useLocation();
     const navigate = useNavigate();
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+    const [realtimeToast, setRealtimeToast] = useState(null);
+
+    // Canal em tempo real (SSE) para atualizar telas e notificações instantaneamente
+    useEffect(() => {
+        if (!user?._id) return;
+        const token = localStorage.getItem('token');
+        if (!token) return;
+
+        const baseUrl = String(api.defaults.baseURL || '').replace(/\/+$/, '');
+        const streamUrl = `${baseUrl}/notifications/stream?token=${encodeURIComponent(token)}`;
+        let eventSource;
+        let toastTimer;
+
+        try {
+            eventSource = new EventSource(streamUrl);
+            eventSource.addEventListener('activity', (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    window.dispatchEvent(new Event('badges:refresh'));
+                    window.dispatchEvent(new CustomEvent('nhiquela:realtime', { detail: data }));
+
+                    setRealtimeToast(data);
+                    if (toastTimer) clearTimeout(toastTimer);
+                    toastTimer = setTimeout(() => setRealtimeToast(null), 6500);
+                } catch {
+                    // ignore malformed SSE payload
+                }
+            });
+        } catch {
+            // EventSource unavailable
+        }
+
+        return () => {
+            if (toastTimer) clearTimeout(toastTimer);
+            if (eventSource) eventSource.close();
+        };
+    }, [user?._id]);
 
     // Fechar sidebar mobile ao navegar entre rotas
     useEffect(() => {
@@ -201,6 +239,53 @@ const Layout = ({ children }) => {
                     )}
                 </main>
             </div>
+
+            {realtimeToast && (
+                <div
+                    role="status"
+                    onClick={() => {
+                        const target = realtimeToast.link;
+                        setRealtimeToast(null);
+                        if (target) navigate(target);
+                    }}
+                    style={{
+                        position: 'fixed',
+                        top: '84px',
+                        right: '24px',
+                        zIndex: 9999,
+                        maxWidth: '360px',
+                        background: '#0f172a',
+                        color: '#f8fafc',
+                        border: '1px solid rgba(59,130,246,0.45)',
+                        borderRadius: '14px',
+                        padding: '0.9rem 1rem',
+                        boxShadow: '0 16px 36px rgba(15, 23, 42, 0.35)',
+                        cursor: realtimeToast.link ? 'pointer' : 'default',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '0.75rem',
+                    }}
+                >
+                    <div style={{ width: '34px', height: '34px', borderRadius: '10px', background: 'rgba(59,130,246,0.2)', color: '#60a5fa', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                        <FiBell size={18} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: '0.2rem' }}>{realtimeToast.title}</div>
+                        <div style={{ fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.4 }}>{realtimeToast.message}</div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setRealtimeToast(null);
+                        }}
+                        style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 2 }}
+                        aria-label="Fechar alerta"
+                    >
+                        <FiX size={16} />
+                    </button>
+                </div>
+            )}
         </div>
     );
 };

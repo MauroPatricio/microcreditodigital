@@ -15,6 +15,7 @@ import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
 import { paymentValidation, validate } from '../middleware/validation.js';
 import uploadPaymentReceipt from '../middleware/uploadPaymentMiddleware.js';
+import { emitInstitutionRealtimeEvent } from '../services/realtimeEvents.js';
 import fs from 'fs';
 
 const router = express.Router();
@@ -261,6 +262,15 @@ router.post('/', protect, handlePaymentReceiptUpload, paymentValidation, validat
             client: req.user,
             recipients: adminStaffEmails,
         }).catch(() => {});
+
+        emitInstitutionRealtimeEvent(institutionId, {
+            eventType: 'payment_submitted',
+            title: 'Novo Comprovativo de Pagamento',
+            message: `${req.user?.name || 'Cliente'} submeteu um pagamento de ${Number(payment.amount || 0).toLocaleString()} MT.`,
+            link: '/payments',
+            clientId: req.user?._id?.toString() || null,
+            timestamp: new Date().toISOString(),
+        });
 
         res.status(201).json({
             success: true,

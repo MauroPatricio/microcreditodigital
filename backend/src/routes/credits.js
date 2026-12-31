@@ -23,6 +23,8 @@ import {
     evaluateDisbursementSegregation
 } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
+import { emitInstitutionRealtimeEvent } from '../services/realtimeEvents.js';
+import { notifyInstitutionActivity } from '../services/institutionActivityNotifier.js';
 import { creditRequestValidation, validate } from '../middleware/validation.js';
 import { addMonths } from 'date-fns';
 import { calculateConfidence } from '../services/confidenceService.js';
@@ -324,6 +326,28 @@ router.post('/simulate', protect, async (req, res) => {
 
         if (appliedPackage) {
             simulation.summary.package = appliedPackage;
+        }
+
+        // Se for um cliente a fazer simulação, notificar proprietário + atualizar painel em tempo real
+        if (req.user?.role === 'client') {
+            const simInstId = req.institutionId || req.institution?._id || req.user?.institution?._id || req.user?.institution;
+            if (simInstId) {
+                notifyInstitutionActivity({
+                    institutionId: simInstId,
+                    eventType: 'credit_simulated',
+                    notificationType: 'general',
+                    title: 'Nova Simulação de Crédito',
+                    message: `O cliente ${req.user.name} simulou um crédito de ${Number(amount || 0).toLocaleString()} MT (${term} ${periodicity === 'daily' ? 'dias' : 'meses'}).`,
+                    link: '/loans',
+                    client: req.user,
+                    detailsRows: [
+                        { label: 'Cliente', value: req.user.name },
+                        { label: 'Telefone', value: req.user.phone || '—' },
+                        { label: 'Montante Simulado', value: `${Number(amount || 0).toLocaleString()} MT` },
+                        { label: 'Prazo', value: `${term} (${periodicity || 'monthly'})` },
+                    ],
+                });
+            }
         }
 
         res.json({
@@ -710,6 +734,20 @@ router.post('/request', protect, auditAction('Credit', 'request', 'medium'), cre
             if (sentEmails.size === 0 && currentInst) {
                 await emailService.sendCreditRequestOwner(null, client, credit, currentInst);
             }
+            // Garantir envio também para o Email de Contato configurado na instituição se ainda não recebeu
+            if (currentInst?.email && !sentEmails.has(currentInst.email)) {
+                sentEmails.add(currentInst.email);
+                await emailService.sendCreditRequestOwner(currentInst.email, client, credit, currentInst);
+            }
+            emitInstitutionRealtimeEvent(targetInstId, {
+                eventType: 'credit_requested',
+                title: 'Nova Solicitação de Crédito',
+                message: `${client?.name || 'Cliente'} solicitou um crédito de ${Number(credit.amount || 0).toLocaleString()} MT.`,
+                link: `/loans/${credit._id}`,
+                clientId: client?._id?.toString() || null,
+                creditId: credit._id?.toString() || null,
+                timestamp: new Date().toISOString(),
+            });
             console.log(`[Notification] Sent notifications for Credit Request ${credit._id}`);
         } catch (notifErr) {
             console.error('[Notification] Error sending credit request notifications:', notifErr.message);

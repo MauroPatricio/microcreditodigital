@@ -7,6 +7,7 @@ import CommunicationTemplate from '../models/CommunicationTemplate.js';
 import MessageSchedule from '../models/MessageSchedule.js';
 import communicationService from './communicationService.js';
 import Notification from '../models/Notification.js';
+import { UNVERIFIED_GRACE_DAYS } from '../utils/accountVerificationHelper.js';
 import {
     apiGatewayResponse,
     startEsistafeGatewayResponseJob
@@ -30,10 +31,18 @@ class CronService {
             try {
                 await this.processDailyCollectionRules();
                 await this.processExpiredSubscriptions();
+                await this.processUnverifiedInactiveAccounts();
             } catch (error) {
                 console.error('[CronService] Erro na rotina diária:', error);
             }
         });
+
+        // Verificar contas não validadas há mais de 7 dias logo após o arranque
+        setTimeout(() => {
+            this.processUnverifiedInactiveAccounts().catch((err) => {
+                console.error('[CronService] Erro ao inativar contas não validadas no arranque:', err);
+            });
+        }, 15000);
 
         // 2. Job de Fila (Corre a cada minuto)
         // Expressão: '* * * * *'
@@ -53,6 +62,34 @@ class CronService {
 
     async runEsistafeGatewayResponse(options = {}) {
         return apiGatewayResponse(options);
+    }
+
+    async processUnverifiedInactiveAccounts() {
+        const now = new Date();
+        const cutoffDate = new Date(now.getTime() - UNVERIFIED_GRACE_DAYS * 24 * 60 * 60 * 1000);
+        const reason = `Conta inativada automaticamente por não ter sido validada no prazo de ${UNVERIFIED_GRACE_DAYS} dias.`;
+
+        const result = await User.updateMany(
+            {
+                role: 'client',
+                isVerified: { $ne: true },
+                isActive: { $ne: false },
+                createdAt: { $lte: cutoffDate }
+            },
+            {
+                $set: {
+                    isActive: false,
+                    inactivatedAt: now,
+                    inactivationReason: reason
+                }
+            }
+        );
+
+        const modifiedCount = result?.modifiedCount || 0;
+        if (modifiedCount > 0) {
+            console.log(`[CronService] ${modifiedCount} conta(s) não verificada(s) inativada(s) após ${UNVERIFIED_GRACE_DAYS} dias.`);
+        }
+        return modifiedCount;
     }
 
     async processDailyCollectionRules() {

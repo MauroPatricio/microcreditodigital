@@ -151,7 +151,16 @@ const userSchema = new mongoose.Schema({
         verifiedAt: { type: Date, default: null },
         identityDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
         identityBackDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
-        selfieDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null }
+        selfieDocId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
+        faceMatchScore: { type: Number, default: null },
+        faceMatchDistance: { type: Number, default: null },
+        faceMatchStatus: {
+            type: String,
+            enum: ['pending', 'matched', 'review', 'mismatch', 'no_face_id', 'no_face_selfie', 'error'],
+            default: 'pending'
+        },
+        faceMatchMessage: { type: String, default: null },
+        faceMatchCheckedAt: { type: Date, default: null }
     },
     riskProfile: {
         score: { type: Number, default: 500, min: 0, max: 1000 },
@@ -216,6 +225,18 @@ const userSchema = new mongoose.Schema({
     isVerified: {
         type: Boolean,
         default: false
+    },
+    isActive: {
+        type: Boolean,
+        default: true
+    },
+    inactivatedAt: {
+        type: Date,
+        default: null
+    },
+    inactivationReason: {
+        type: String,
+        default: null
     },
     isBlocked: {
         type: Boolean,

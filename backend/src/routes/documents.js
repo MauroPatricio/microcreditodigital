@@ -5,6 +5,14 @@ import Notification from '../models/Notification.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
+import AuditLog from '../models/AuditLog.js';
+import {
+    analyzeClientDocumentation,
+    processDocumentDecision,
+    PREDEFINED_REJECTION_REASONS,
+    CLIENT_NOTIFICATION_MESSAGES,
+    GLOBAL_DOC_STATES,
+} from '../services/documentIntelligenceService.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -115,98 +123,161 @@ router.get('/pending', protect, authorize('manager', 'owner', 'super_admin', 'ad
 });
 
 // @route   PUT /api/documents/:id/verify
-// @desc    Aprovar ou rejeitar documento
+// @desc    Aprovar, rejeitar ou marcar para revisão documento individual (idempotente e com controlo de concorrência)
 router.put('/:id/verify', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'agent', 'analyst', 'representative'), auditAction('Document', 'verify', 'medium'), async (req, res) => {
     try {
-        const { status, reason, notes } = req.body; // status: 'approved' | 'rejected'
-        const isApproved = status === 'approved';
+        const { status, reason, systemProblem, notes, clientMessage, expectedVersion } = req.body || {};
+        const result = await processDocumentDecision({
+            documentId: req.params.id,
+            adminUser: req.user,
+            institutionId: req.institutionId,
+            status,
+            reason,
+            systemProblem,
+            notes,
+            clientMessage,
+            expectedVersion,
+        });
 
-        const document = await Document.findById(req.params.id).populate('client');
-        if (!document) {
-            return res.status(404).json({ success: false, message: 'Documento não encontrado' });
+        if (!result.ok) {
+            return res.status(result.httpStatus || 400).json({
+                success: false,
+                code: result.code,
+                message: result.message,
+                data: result.data || undefined,
+            });
+        }
+
+        const globalAnalysis = result.data?.client?._id
+            ? await analyzeClientDocumentation(result.data.client._id).catch(() => null)
+            : null;
+
+        res.json({
+            success: true,
+            message: result.message,
+            data: result.data,
+            globalAnalysis,
+        });
+    } catch (error) {
+        console.error('Erro ao verificar documento:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   GET /api/documents/client/:clientId/global-analysis
+// @desc    Obter análise global e consistência do processo documental de um cliente
+router.get('/client/:clientId/global-analysis', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor', 'agent', 'analyst', 'representative'), async (req, res) => {
+    try {
+        const client = await User.findById(req.params.clientId).select('_id institution');
+        if (!client) {
+            return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+        }
+        const currentInstId = (req.institutionId || req.user.institution?._id || req.user.institution || '').toString();
+        const clientInstId = (client.institution?._id || client.institution || '').toString();
+        if (req.user.role !== 'super_admin' && (!clientInstId || clientInstId !== currentInstId)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este cliente.' });
+        }
+
+        const analysis = await analyzeClientDocumentation(req.params.clientId);
+        return res.json({
+            success: true,
+            data: {
+                ...analysis,
+                predefinedRejectionReasons: PREDEFINED_REJECTION_REASONS,
+                notificationTemplates: CLIENT_NOTIFICATION_MESSAGES,
+            },
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// @route   POST /api/documents/client/:clientId/global-approve
+// @desc    Aprovação global final do processo documental do cliente (com suporte a aprovação manual fundamentada)
+router.post('/client/:clientId/global-approve', protect, authorize('manager', 'owner', 'super_admin', 'admin', 'supervisor'), auditAction('User', 'global_approve_documents', 'high'), async (req, res) => {
+    try {
+        const { justification = '', manualOverride = false } = req.body || {};
+        const client = await User.findById(req.params.clientId);
+        if (!client) {
+            return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
         }
 
         const currentInstId = (req.institutionId || req.user.institution?._id || req.user.institution || '').toString();
-        const docInstId = (document.institution?._id || document.institution || document.client?.institution || '').toString();
-        if (req.user.role !== 'super_admin' && (!docInstId || docInstId !== currentInstId)) {
-            return res.status(403).json({ success: false, message: 'Acesso negado a este documento' });
+        const clientInstId = (client.institution?._id || client.institution || '').toString();
+        if (req.user.role !== 'super_admin' && (!clientInstId || clientInstId !== currentInstId)) {
+            return res.status(403).json({ success: false, message: 'Acesso negado a este cliente.' });
         }
 
-        document.isVerified = isApproved;
-        document.verifiedBy = req.user._id;
-        document.verifiedAt = new Date();
-        document.rejectionReason = isApproved ? null : (reason || 'Documento não em conformidade');
-        document.notes = notes;
-
-        await document.save();
-
-        // Sincronizar estado de validação facial (BI ↔ Selfie) no perfil do cliente
-        if (document.client?._id) {
-            const isIdentityType = ['identity_card', 'identity_back', 'bi', 'selfie'].includes(String(document.type || '').toLowerCase());
-            if (isIdentityType) {
-                if (!isApproved) {
-                    const mismatchMsg = reason || 'A foto do documento ou a foto do cliente (Selfie) foi rejeitada.';
-                    await User.findByIdAndUpdate(document.client._id, {
-                        isVerified: false,
-                        onboardingStatus: 'rejected',
-                        'identityVerification.status': 'mismatch',
-                        'identityVerification.mismatchReason': mismatchMsg,
-                        'identityVerification.verifiedBy': req.user._id,
-                        'identityVerification.verifiedAt': new Date()
-                    });
-                } else {
-                    const [latestId, latestIdBack, latestSelfie] = await Promise.all([
-                        Document.findOne({ client: document.client._id, type: { $in: ['identity_card', 'bi'] } }).sort({ createdAt: -1 }),
-                        Document.findOne({ client: document.client._id, type: 'identity_back' }).sort({ createdAt: -1 }),
-                        Document.findOne({ client: document.client._id, type: 'selfie' }).sort({ createdAt: -1 })
-                    ]);
-                    if (latestId?.isVerified && latestIdBack?.isVerified && latestSelfie?.isVerified) {
-                        await User.findByIdAndUpdate(document.client._id, {
-                            'identityVerification.status': 'matched',
-                            'identityVerification.mismatchReason': null,
-                            'identityVerification.verifiedBy': req.user._id,
-                            'identityVerification.verifiedAt': new Date(),
-                            'identityVerification.identityDocId': latestId._id,
-                            'identityVerification.identityBackDocId': latestIdBack._id,
-                            'identityVerification.selfieDocId': latestSelfie._id
-                        });
-                    }
-                }
-            }
+        const analysis = await analyzeClientDocumentation(client._id);
+        if (!analysis) {
+            return res.status(404).json({ success: false, message: 'Análise documental indisponível.' });
         }
 
-        // Se todos os documentos obrigatórios estiverem validados, marcar cliente como verificado
-        if (document.client?._id && isApproved) {
-            const REQUIRED_DOC_TYPES = ['identity_card', 'identity_back', 'nuit', 'residence_proof', 'income_proof', 'selfie'];
-            const verifiedDocs = await Document.find({
-                client: document.client._id,
-                type: { $in: REQUIRED_DOC_TYPES },
-                isVerified: true
+        if (analysis.overallState === GLOBAL_DOC_STATES.APPROVED && client.isVerified) {
+            return res.status(409).json({
+                success: false,
+                code: 'ALREADY_GLOBALLY_APPROVED',
+                message: 'A documentação deste cliente já foi aprovada globalmente.',
+                data: analysis,
             });
-            const verifiedTypeSet = new Set(verifiedDocs.map(d => d.type));
-            const allVerified = REQUIRED_DOC_TYPES.every(t => verifiedTypeSet.has(t));
-            if (allVerified) {
-                await User.findByIdAndUpdate(document.client._id, { isVerified: true, onboardingStatus: 'verified' });
-            }
         }
 
-        // Notificar o cliente se o cliente existir
-        if (document.client?._id) {
-            await Notification.create({
-                user: document.client._id,
-                institution: document.institution,
-                type: 'document_update',
-                title: isApproved ? 'Documento Aprovado' : 'Documento Rejeitado',
-                message: isApproved
-                    ? `Seu documento (${document.type}) foi validado com sucesso.`
-                    : `Seu documento (${document.type}) foi rejeitado. Motivo: ${reason || 'Não especificado'}`,
-                metadata: { documentId: document._id, type: document.type }
-            }).catch(err => console.error('Erro ao criar notificação:', err));
+        const hasBlockingIssues =
+            analysis.missing.length > 0 ||
+            analysis.rejected.length > 0 ||
+            analysis.pending.length > 0 ||
+            !analysis.consistency.consistent;
+
+        if (hasBlockingIssues && (!manualOverride || String(justification || '').trim().length < 8)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Para aprovação global com pendências ou inconsistências é obrigatória a aprovação manual fundamentada (mínimo 8 caracteres na justificação).',
+                data: analysis,
+            });
         }
 
-        res.json({ success: true, message: `Documento ${isApproved ? 'aprovado' : 'rejeitado'} com sucesso`, data: document });
+        client.isVerified = true;
+        client.onboardingStatus = 'verified';
+        if (client.identityVerification) {
+            client.identityVerification.status = 'matched';
+            client.identityVerification.mismatchReason = null;
+            client.identityVerification.verifiedBy = req.user._id;
+            client.identityVerification.verifiedAt = new Date();
+        }
+        await client.save();
+
+        await Notification.create({
+            user: client._id,
+            institution: client.institution,
+            type: 'document_update',
+            title: 'Documentação Aprovada',
+            message: CLIENT_NOTIFICATION_MESSAGES.approved,
+            metadata: { globalApproval: true },
+        }).catch(() => {});
+
+        await AuditLog.create({
+            user: req.user._id,
+            institution: client.institution,
+            action: manualOverride ? 'global_documents_manual_approved' : 'global_documents_approved',
+            resource: 'User',
+            resourceId: client._id,
+            severity: manualOverride ? 'high' : 'medium',
+            details: {
+                clientId: client._id,
+                manualOverride: Boolean(manualOverride),
+                justification: String(justification || '').trim() || null,
+                previousState: analysis.overallState,
+                summary: analysis.summary,
+            },
+        }).catch(() => {});
+
+        const updatedAnalysis = await analyzeClientDocumentation(client._id);
+        return res.json({
+            success: true,
+            message: 'Documentação aprovada globalmente com sucesso!',
+            data: updatedAnalysis,
+        });
     } catch (error) {
-        console.error('Erro ao verificar documento:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 });

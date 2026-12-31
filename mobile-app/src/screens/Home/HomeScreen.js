@@ -18,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
 import { useAlert } from '../../context/AlertContext';
 import { subscribeNotificationReceived, navigateFromNotification } from '../../navigation/navigationRef';
+import { getTodaySpecialDate } from '../../utils/specialDates';
 import { Bell, UserPlus, Receipt, AlertCircle, FileSignature, Wallet, CheckCircle2, ShieldCheck, ChevronRight, Activity, Timer, X, Check, CreditCard, FileText, Users, Clock } from 'lucide-react-native';
 
 const CountdownTimer = ({ credit, onInsist }) => {
@@ -81,7 +82,7 @@ const CountdownTimer = ({ credit, onInsist }) => {
 };
 
 export default function HomeScreen({ navigation }) {
-    const { user } = useAuth();
+    const { user, pendingUnverifiedAlert, clearPendingUnverifiedAlert } = useAuth();
     const [data, setData] = useState({ credits: [], notifications: [], collections: [] });
     const [agentSummary, setAgentSummary] = useState({
         clientsCount: 0,
@@ -188,6 +189,28 @@ export default function HomeScreen({ navigation }) {
             loadData();
         });
     }, [loadData]);
+
+    useEffect(() => {
+        if (!pendingUnverifiedAlert || !user || user.role !== 'client' || user.isVerified) return;
+
+        const days = Number(pendingUnverifiedAlert.daysRemaining ?? 7);
+        const daysText = days <= 0
+            ? 'menos de 1 dia (inativação iminente)'
+            : days === 1
+            ? '1 dia restante'
+            : `${days} dias restantes`;
+
+        clearPendingUnverifiedAlert();
+        showAlert(
+            'Atenção — Conta Não Validada',
+            `A sua conta ainda não está validada.\n\nAs contas que não estejam validadas ou que não tenham a documentação submetida são automaticamente inativadas/removidas após 7 dias.\n\nPrazo para inativação ou remoção: ${daysText}.`,
+            [
+                { text: 'Depois', style: 'cancel', onPress: () => {} },
+                { text: 'Submeter Documentos', onPress: () => navigation.navigate('DocumentCenter') }
+            ],
+            'warning'
+        );
+    }, [pendingUnverifiedAlert, user, clearPendingUnverifiedAlert, showAlert, navigation]);
 
     const onRefresh = () => {
         setRefreshing(true);
@@ -301,6 +324,7 @@ export default function HomeScreen({ navigation }) {
     const renderClientHome = () => {
         const activeCredit = data.credits.find((c) => c.status === 'active');
         const pendingCredit = data.credits.find((c) => c.status === 'pending');
+        const specialDate = getTodaySpecialDate(user);
 
         return (
             <>
@@ -341,6 +365,30 @@ export default function HomeScreen({ navigation }) {
                 </View>
 
                 <View style={styles.mainContent}>
+                    {specialDate && (
+                        <View
+                            style={[
+                                styles.specialDateCard,
+                                { backgroundColor: specialDate.bg, borderColor: specialDate.border },
+                            ]}
+                        >
+                            <View style={styles.specialDateEmojiBox}>
+                                <Text style={styles.specialDateEmoji}>{specialDate.emoji}</Text>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <View style={styles.specialDateTopRow}>
+                                    <Text style={[styles.specialDateTitle, { color: specialDate.color }]}>
+                                        {specialDate.title}
+                                    </Text>
+                                    <Text style={[styles.specialDateTag, { color: specialDate.color, borderColor: specialDate.border }]}>
+                                        {specialDate.dateLabel}
+                                    </Text>
+                                </View>
+                                <Text style={styles.specialDateMessage}>{specialDate.message}</Text>
+                            </View>
+                        </View>
+                    )}
+
                     {/* Pendências Críticas */}
                     {(!user?.documents || user.documents.length === 0) && !user?.isVerified && (
                         <TouchableOpacity
@@ -692,6 +740,42 @@ const styles = StyleSheet.create({
     greeting: { fontSize: 14, color: '#64748b', fontWeight: '500', marginBottom: 2 },
     userName: { fontSize: 22, fontWeight: '800', color: '#1e293b', letterSpacing: -0.5 },
     instName: { fontSize: 12, color: '#3b82f6', fontWeight: '700', marginTop: 2 },
+    specialDateCard: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        padding: 14,
+        borderRadius: 16,
+        borderWidth: 1,
+        marginBottom: 16,
+    },
+    specialDateEmojiBox: {
+        width: 44,
+        height: 44,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.85)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    specialDateEmoji: { fontSize: 22 },
+    specialDateTopRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        marginBottom: 2,
+    },
+    specialDateTitle: { fontSize: 14, fontWeight: '800', flex: 1 },
+    specialDateTag: {
+        fontSize: 11,
+        fontWeight: '700',
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        backgroundColor: 'rgba(255,255,255,0.75)',
+    },
+    specialDateMessage: { fontSize: 12.5, color: '#334155', lineHeight: 17 },
     
     notificationBtn: {
         width: 48,

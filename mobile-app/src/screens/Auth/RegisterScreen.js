@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
     View,
     Text,
@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { User, Mail, Phone, Calendar, Lock, FileText, Building, Search, X, ChevronRight, AlertCircle, CheckCircle, Wallet } from 'lucide-react-native';
+import { User, Mail, Phone, Calendar, Lock, FileText, Building, Search, X, ChevronRight, ChevronLeft, AlertCircle, CheckCircle, Wallet } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import { clientService, institutionService } from '../../services';
 import PremiumInput from '../../components/PremiumInput';
@@ -58,6 +58,19 @@ export default function RegisterScreen({ navigation }) {
     const [loadingInstitutions, setLoadingInstitutions] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
     const [successMsg, setSuccessMsg] = useState('');
+    const [currentStep, setCurrentStep] = useState(1);
+    const scrollViewRef = useRef(null);
+
+    const STEPS = isAgent
+        ? [
+            { id: 1, title: 'Dados da Conta', subtitle: 'Acesso e contacto principal' },
+            { id: 2, title: 'Dados Profissionais e BI', subtitle: 'Documento, trabalho e rendimento' },
+        ]
+        : [
+            { id: 1, title: 'Dados da Conta', subtitle: 'Acesso e contacto principal' },
+            { id: 2, title: 'Instituição Financeira', subtitle: 'Selecione a instituição financeira' },
+            { id: 3, title: 'Dados Profissionais e BI', subtitle: 'Documento, trabalho e rendimento' },
+        ];
 
     React.useEffect(() => {
         if (!isAgent) {
@@ -120,6 +133,50 @@ export default function RegisterScreen({ navigation }) {
         return date.toLocaleDateString('pt-PT');
     };
 
+    const goToStep = (nextStep) => {
+        setCurrentStep(nextStep);
+        scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    };
+
+    const handleNextStep = () => {
+        setErrorMsg('');
+        setSuccessMsg('');
+
+        if (currentStep === 1) {
+            if (!formData.name?.trim() || !formData.phone?.trim()) {
+                setErrorMsg('Por favor, preencha o Nome Completo e o Telefone.');
+                return;
+            }
+            if (!isAgent) {
+                if (!formData.password || formData.password.length < 6) {
+                    setErrorMsg('A senha deve ter no mínimo 6 caracteres.');
+                    return;
+                }
+                if (formData.password !== formData.confirmPassword) {
+                    setErrorMsg('As senhas não coincidem.');
+                    return;
+                }
+            }
+            goToStep(2);
+            return;
+        }
+
+        if (currentStep === 2) {
+            if (!isAgent && !formData.institutionId) {
+                setErrorMsg('Por favor, selecione uma instituição financeira.');
+                return;
+            }
+            goToStep(3);
+        }
+    };
+
+    const handlePrevStep = () => {
+        setErrorMsg('');
+        if (currentStep > 1) {
+            goToStep(currentStep - 1);
+        }
+    };
+
     const handleRegister = async () => {
         setErrorMsg('');
         setSuccessMsg('');
@@ -136,7 +193,7 @@ export default function RegisterScreen({ navigation }) {
         }
 
         if (!isAgent && !formData.institutionId) {
-            setErrorMsg('Por favor, selecione uma instituição (empresa/escola)');
+            setErrorMsg('Por favor, selecione uma instituição financeira.');
             return;
         }
 
@@ -223,19 +280,59 @@ export default function RegisterScreen({ navigation }) {
         setLoading(false);
     };
 
+    const activeStepInfo = STEPS[currentStep - 1];
+
     return (
         <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={[styles.container, { backgroundColor: colors.background }]}
         >
-            <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            <ScrollView ref={scrollViewRef} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
                 <View style={styles.header}>
                     <Text style={[styles.title, { color: colors.primary, fontWeight:'bold' }]}>{isAgent ? 'Novo Cliente' : 'Criar Conta'}</Text>
-                    <Text style={[styles.subtitle, { color: colors.text.secondary }]}>Preencha os dados para começar</Text>
+                    <Text style={[styles.subtitle, { color: colors.text.secondary }]}>
+                        Etapa {currentStep} de {STEPS.length} • {activeStepInfo.title}
+                    </Text>
+
+                    <View style={styles.stepIndicatorRow}>
+                        {STEPS.map((step) => {
+                            const isCompleted = currentStep > step.id;
+                            const isActive = currentStep === step.id;
+                            return (
+                                <View key={step.id} style={styles.stepItem}>
+                                    <View
+                                        style={[
+                                            styles.stepBar,
+                                            {
+                                                backgroundColor: isCompleted || isActive ? colors.primary : colors.border,
+                                                opacity: isCompleted ? 0.65 : 1,
+                                            },
+                                        ]}
+                                    />
+                                    <Text
+                                        style={[
+                                            styles.stepItemLabel,
+                                            {
+                                                color: isActive ? colors.primary : colors.text.muted,
+                                                fontFamily: isActive ? typography.family.bold : typography.family.regular,
+                                            },
+                                        ]}
+                                        numberOfLines={1}
+                                    >
+                                        {step.id}. {step.title}
+                                    </Text>
+                                </View>
+                            );
+                        })}
+                    </View>
                 </View>
 
                 <View style={[styles.form, { backgroundColor: colors.surface, shadowColor: colors.shadow }]}>
-                    
+                    <View style={styles.stepCardHeader}>
+                        <Text style={[styles.stepCardTitle, { color: colors.text.primary }]}>{activeStepInfo.title}</Text>
+                        <Text style={[styles.stepCardSubtitle, { color: colors.text.secondary }]}>{activeStepInfo.subtitle}</Text>
+                    </View>
+
                     {errorMsg ? (
                         <View style={[styles.errorContainer, { backgroundColor: `${colors.status.error}15`, borderColor: colors.status.error }]}>
                             <AlertCircle color={colors.status.error} size={20} style={{ marginRight: spacing.sm }} />
@@ -250,155 +347,182 @@ export default function RegisterScreen({ navigation }) {
                         </View>
                     ) : null}
 
-                    <PremiumInput
-                        label="Nome Completo *"
-                        placeholder="João Silva"
-                        value={formData.name}
-                        onChangeText={(value) => handleChange('name', value)}
-                        autoCapitalize="words"
-                        icon={User}
-                    />
+                    {currentStep === 1 && (
+                        <>
+                            <PremiumInput
+                                label="Nome Completo *"
+                                placeholder="João Silva"
+                                value={formData.name}
+                                onChangeText={(value) => handleChange('name', value)}
+                                autoCapitalize="words"
+                                icon={User}
+                            />
 
-                    {!isAgent && (
+                            <PremiumInput
+                                label="Email"
+                                placeholder="seu@email.com"
+                                value={formData.email}
+                                onChangeText={(value) => handleChange('email', value)}
+                                keyboardType="email-address"
+                                autoCapitalize="none"
+                                autoComplete="email"
+                                icon={Mail}
+                            />
+
+                            <PremiumInput
+                                label="Telefone *"
+                                placeholder="841234567"
+                                value={formData.phone}
+                                onChangeText={(value) => handleChange('phone', value)}
+                                keyboardType="phone-pad"
+                                icon={Phone}
+                            />
+
+                            {!isAgent && (
+                                <>
+                                    <PremiumInput
+                                        label="Senha *"
+                                        placeholder="Mínimo 6 caracteres"
+                                        value={formData.password}
+                                        onChangeText={(value) => handleChange('password', value)}
+                                        isPassword={true}
+                                        icon={Lock}
+                                    />
+
+                                    <PremiumInput
+                                        label="Confirmar Senha *"
+                                        placeholder="Repita sua senha"
+                                        value={formData.confirmPassword}
+                                        onChangeText={(value) => handleChange('confirmPassword', value)}
+                                        isPassword={true}
+                                        icon={Lock}
+                                    />
+                                </>
+                            )}
+                        </>
+                    )}
+
+                    {!isAgent && currentStep === 2 && (
                         <View style={styles.datePickerContainer}>
-                            <Text style={[styles.label, { color: colors.text.secondary }]}>Instituição *</Text>
+                            <Text style={[styles.label, { color: colors.text.secondary }]}>Instituição Financeira *</Text>
                             <TouchableOpacity
                                 style={[styles.datePickerBox, { backgroundColor: colors.background, borderColor: colors.border }]}
                                 onPress={() => setShowInstitutionModal(true)}
                             >
                                 <Building color={colors.text.muted} size={20} style={{ marginRight: spacing.sm }} />
                                 <Text style={{ flex: 1, color: selectedInstitutionName ? colors.text.primary : colors.text.muted }} numberOfLines={1}>
-                                    {selectedInstitutionName || 'Selecione a instituição'}
+                                    {selectedInstitutionName || 'Selecione a instituição financeira'}
                                 </Text>
                                 <ChevronRight color={colors.text.muted} size={20} />
                             </TouchableOpacity>
                         </View>
                     )}
 
-                    <PremiumInput
-                        label="Email"
-                        placeholder="seu@email.com"
-                        value={formData.email}
-                        onChangeText={(value) => handleChange('email', value)}
-                        keyboardType="email-address"
-                        autoCapitalize="none"
-                        autoComplete="email"
-                        icon={Mail}
-                    />
-
-                    <PremiumInput
-                        label="Telefone *"
-                        placeholder="841234567"
-                        value={formData.phone}
-                        onChangeText={(value) => handleChange('phone', value)}
-                        keyboardType="phone-pad"
-                        icon={Phone}
-                    />
-
-                    <PremiumInput
-                        label="Número do BI"
-                        placeholder="123456789BI"
-                        value={formData.identityDocument}
-                        onChangeText={(value) => handleChange('identityDocument', value)}
-                        icon={FileText}
-                    />
-
-                    <View style={styles.datePickerContainer}>
-                        <Text style={[styles.label, { color: colors.text.secondary }]}>Data de Nascimento</Text>
-                        <TouchableOpacity
-                            style={[styles.datePickerBox, { backgroundColor: colors.background, borderColor: colors.border }]}
-                            onPress={() => setShowDatePicker(true)}
-                        >
-                            <Calendar color={colors.text.muted} size={20} style={{ marginRight: spacing.sm }} />
-                            <Text style={{ color: formData.dateOfBirth ? colors.text.primary : colors.text.muted }}>
-                                {formData.dateOfBirth ? displayDate(formData.dateOfBirth) : 'DD/MM/AAAA'}
-                            </Text>
-                        </TouchableOpacity>
-                        
-                        {showDatePicker && (
-                            <DateTimePicker
-                                value={formData.dateOfBirth || new Date()}
-                                mode="date"
-                                display="default"
-                                onChange={handleDateChange}
-                                maximumDate={new Date()}
-                            />
-                        )}
-                    </View>
-
-                    <View style={styles.switchContainer}>
-                        <Text style={[styles.switchLabel, { color: colors.text.primary }]}>É Funcionário Público?</Text>
-                        <Switch
-                            value={formData.isPublicServant}
-                            onValueChange={togglePublicServant}
-                            trackColor={{ false: '#cbd5e1', true: colors.primary }}
-                            thumbColor="#ffffff"
-                        />
-                    </View>
-
-                    {formData.isPublicServant ? (
-                        <PremiumInput
-                            label="Instituição / Ministério onde trabalha *"
-                            placeholder="Ex: Ministério da Saúde"
-                            value={formData.company}
-                            onChangeText={(value) => handleChange('company', value)}
-                            icon={Building}
-                        />
-                    ) : (
-                        <PremiumInput
-                            label="Empresa / Instituição (Opcional)"
-                            placeholder="Ex: Empresa Privada Lda"
-                            value={formData.company}
-                            onChangeText={(value) => handleChange('company', value)}
-                            icon={Building}
-                        />
-                    )}
-
-                    <PremiumInput
-                        label="Profissão / Cargo (Opcional)"
-                        placeholder="Ex: Professor"
-                        value={formData.role}
-                        onChangeText={(value) => handleChange('role', value)}
-                        icon={FileText}
-                    />
-
-                    <PremiumInput
-                        label="Rendimento Mensal (Opcional)"
-                        placeholder="Ex: 25000"
-                        value={formData.salary}
-                        onChangeText={(value) => handleChange('salary', value)}
-                        keyboardType="numeric"
-                        icon={Wallet}
-                    />
-
-                    {!isAgent && (
+                    {((!isAgent && currentStep === 3) || (isAgent && currentStep === 2)) && (
                         <>
                             <PremiumInput
-                                label="Senha *"
-                                placeholder="Mínimo 6 caracteres"
-                                value={formData.password}
-                                onChangeText={(value) => handleChange('password', value)}
-                                isPassword={true}
-                                icon={Lock}
+                                label="Número do BI"
+                                placeholder="123456789BI"
+                                value={formData.identityDocument}
+                                onChangeText={(value) => handleChange('identityDocument', value)}
+                                icon={FileText}
+                            />
+
+                            <View style={styles.datePickerContainer}>
+                                <Text style={[styles.label, { color: colors.text.secondary }]}>Data de Nascimento</Text>
+                                <TouchableOpacity
+                                    style={[styles.datePickerBox, { backgroundColor: colors.background, borderColor: colors.border }]}
+                                    onPress={() => setShowDatePicker(true)}
+                                >
+                                    <Calendar color={colors.text.muted} size={20} style={{ marginRight: spacing.sm }} />
+                                    <Text style={{ color: formData.dateOfBirth ? colors.text.primary : colors.text.muted }}>
+                                        {formData.dateOfBirth ? displayDate(formData.dateOfBirth) : 'DD/MM/AAAA'}
+                                    </Text>
+                                </TouchableOpacity>
+
+                                {showDatePicker && (
+                                    <DateTimePicker
+                                        value={formData.dateOfBirth || new Date()}
+                                        mode="date"
+                                        display="default"
+                                        onChange={handleDateChange}
+                                        maximumDate={new Date()}
+                                    />
+                                )}
+                            </View>
+
+                            <View style={styles.switchContainer}>
+                                <Text style={[styles.switchLabel, { color: colors.text.primary }]}>É Funcionário Público?</Text>
+                                <Switch
+                                    value={formData.isPublicServant}
+                                    onValueChange={togglePublicServant}
+                                    trackColor={{ false: '#cbd5e1', true: colors.primary }}
+                                    thumbColor="#ffffff"
+                                />
+                            </View>
+
+                            {formData.isPublicServant ? (
+                                <PremiumInput
+                                    label="Instituição / Ministério onde trabalha *"
+                                    placeholder="Ex: Ministério da Saúde"
+                                    value={formData.company}
+                                    onChangeText={(value) => handleChange('company', value)}
+                                    icon={Building}
+                                />
+                            ) : (
+                                <PremiumInput
+                                    label="Empresa / Instituição (Opcional)"
+                                    placeholder="Ex: Empresa Privada Lda"
+                                    value={formData.company}
+                                    onChangeText={(value) => handleChange('company', value)}
+                                    icon={Building}
+                                />
+                            )}
+
+                            <PremiumInput
+                                label="Profissão / Cargo (Opcional)"
+                                placeholder="Ex: Professor"
+                                value={formData.role}
+                                onChangeText={(value) => handleChange('role', value)}
+                                icon={FileText}
                             />
 
                             <PremiumInput
-                                label="Confirmar Senha *"
-                                placeholder="Repita sua senha"
-                                value={formData.confirmPassword}
-                                onChangeText={(value) => handleChange('confirmPassword', value)}
-                                isPassword={true}
-                                icon={Lock}
+                                label="Rendimento Mensal (Opcional)"
+                                placeholder="Ex: 25000"
+                                value={formData.salary}
+                                onChangeText={(value) => handleChange('salary', value)}
+                                keyboardType="numeric"
+                                icon={Wallet}
                             />
                         </>
                     )}
 
-                    <View style={styles.buttonContainer}>
-                        <PremiumButton
-                            title={isAgent ? 'Registrar Cliente' : 'Criar Conta'}
-                            onPress={handleRegister}
-                            loading={loading}
-                        />
+                    <View style={styles.stepActionsRow}>
+                        {currentStep > 1 && (
+                            <TouchableOpacity
+                                style={[styles.backButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                                onPress={handlePrevStep}
+                                disabled={loading}
+                            >
+                                <ChevronLeft color={colors.text.primary} size={18} />
+                                <Text style={[styles.backButtonText, { color: colors.text.primary }]}>Voltar</Text>
+                            </TouchableOpacity>
+                        )}
+                        <View style={{ flex: 1 }}>
+                            {currentStep < STEPS.length ? (
+                                <PremiumButton
+                                    title="Continuar"
+                                    onPress={handleNextStep}
+                                />
+                            ) : (
+                                <PremiumButton
+                                    title={isAgent ? 'Registrar Cliente' : 'Criar Conta'}
+                                    onPress={handleRegister}
+                                    loading={loading}
+                                />
+                            )}
+                        </View>
                     </View>
 
                     {!isAgent && (
@@ -426,7 +550,7 @@ export default function RegisterScreen({ navigation }) {
                         <TouchableOpacity onPress={() => setShowInstitutionModal(false)} style={styles.modalCloseButton}>
                             <X color={colors.text.primary} size={24} />
                         </TouchableOpacity>
-                        <Text style={[styles.modalTitle, { color: colors.text.primary }]}>Selecionar Instituição</Text>
+                        <Text style={[styles.modalTitle, { color: colors.text.primary }]}>Selecionar Instituição Financeira</Text>
                         <View style={{ width: 24 }} />
                     </View>
 
@@ -434,7 +558,7 @@ export default function RegisterScreen({ navigation }) {
                         <Search color={colors.text.muted} size={20} />
                         <TextInput
                             style={[styles.searchInput, { color: colors.text.primary }]}
-                            placeholder="Buscar instituição..."
+                            placeholder="Buscar instituição financeira..."
                             placeholderTextColor={colors.text.muted}
                             value={searchQuery}
                             onChangeText={handleSearch}
@@ -462,7 +586,7 @@ export default function RegisterScreen({ navigation }) {
                         ListEmptyComponent={
                             <View style={styles.emptyContainer}>
                                 <Text style={[styles.emptyText, { color: colors.text.muted }]}>
-                                    Nenhuma instituição encontrada
+                                    Nenhuma instituição financeira encontrada
                                 </Text>
                             </View>
                         }
@@ -483,7 +607,58 @@ const styles = StyleSheet.create({
         paddingTop: Platform.OS === 'ios' ? 60 : spacing.xxl,
     },
     header: {
-        marginBottom: spacing.xxl,
+        marginBottom: spacing.lg,
+    },
+    stepIndicatorRow: {
+        flexDirection: 'row',
+        gap: 8,
+        marginTop: spacing.md,
+    },
+    stepItem: {
+        flex: 1,
+    },
+    stepBar: {
+        height: 5,
+        borderRadius: 999,
+        marginBottom: 6,
+    },
+    stepItemLabel: {
+        fontSize: 11,
+    },
+    stepCardHeader: {
+        marginBottom: spacing.md,
+        paddingBottom: spacing.sm,
+        borderBottomWidth: 1,
+        borderBottomColor: '#e2e8f0',
+    },
+    stepCardTitle: {
+        fontFamily: typography.family.bold,
+        fontSize: typography.size.lg,
+    },
+    stepCardSubtitle: {
+        fontFamily: typography.family.regular,
+        fontSize: typography.size.xs,
+        marginTop: 2,
+    },
+    stepActionsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: spacing.sm,
+        marginTop: spacing.lg,
+    },
+    backButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 4,
+        height: 52,
+        paddingHorizontal: spacing.md,
+        borderRadius: borderRadius.md,
+        borderWidth: 1,
+    },
+    backButtonText: {
+        fontFamily: typography.family.semibold,
+        fontSize: typography.size.sm,
     },
     title: {
         fontFamily: typography.family.bold,

@@ -11,6 +11,8 @@ import { auditAction } from '../middleware/auditMiddleware.js';
 import multer from 'multer';
 import upload from '../middleware/uploadMiddleware.js';
 import emailService, { escapeHtml } from '../services/emailService.js';
+import { getUnverifiedAccountStatus, UNVERIFIED_GRACE_DAYS } from '../utils/accountVerificationHelper.js';
+import { notifyInstitutionActivity } from '../services/institutionActivityNotifier.js';
 
 const router = express.Router();
 
@@ -167,19 +169,24 @@ router.post('/register', handleLogoUpload, auditAction('User', 'register', 'high
 
         await user.save();
 
-        // Se for novo cliente de uma instituição, disparar alerta por email para a microcrédito
+        // Se for novo cliente de uma instituição, atualizar painel em tempo real e notificar proprietário + email configurado
         if (userRole === 'client' && user.institution) {
-            try {
-                const inst = await Institution.findById(user.institution);
-                if (inst) {
-                    await emailService.sendClientRegistrationAlert({
-                        institution: inst,
-                        client: user
-                    });
-                }
-            } catch (err) {
-                console.error('[Register] Falha ao enviar alerta de novo cliente:', err.message);
-            }
+            notifyInstitutionActivity({
+                institutionId: user.institution,
+                eventType: 'client_registered',
+                notificationType: 'general',
+                title: 'Novo Cliente Registado',
+                message: `O cliente ${user.name} (${user.phone || user.email || 'sem contacto'}) acabou de criar conta.`,
+                link: '/clients',
+                client: user,
+                detailsRows: [
+                    { label: 'Nome do Cliente', value: user.name },
+                    { label: 'Telefone', value: user.phone || '—' },
+                    { label: 'Email', value: user.email || '—' },
+                    { label: 'Nº do BI', value: user.identityDocument || 'Pendente' },
+                    { label: 'Origem', value: 'Registo na Aplicação / Web' },
+                ],
+            });
         }
 
         // Se for nova instituição registada por owner, notificar Super Admins (email configurado + in-app)
@@ -323,6 +330,29 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
             });
         }
 
+        // Verificar se a conta foi inativada (ex.: após 7 dias sem validação)
+        if (user.isActive === false) {
+            return res.status(403).json({
+                success: false,
+                accountInactivated: true,
+                message: user.inactivationReason || `A sua conta foi inativada por não ter sido validada no prazo de ${UNVERIFIED_GRACE_DAYS} dias.`
+            });
+        }
+
+        const unverifiedWarning = getUnverifiedAccountStatus(user);
+        if (unverifiedWarning?.expired) {
+            const reason = `Conta inativada automaticamente por não ter sido validada no prazo de ${UNVERIFIED_GRACE_DAYS} dias.`;
+            user.isActive = false;
+            user.inactivatedAt = new Date();
+            user.inactivationReason = reason;
+            await user.save();
+            return res.status(403).json({
+                success: false,
+                accountInactivated: true,
+                message: reason
+            });
+        }
+
         const { DEFAULT_ROLE_PERMISSIONS, resolveInstitutionFeatures } = await import('../middleware/rbac.js');
         const { ALL_FEATURE_CODES } = await import('../config/packageFeatures.js');
 
@@ -359,6 +389,9 @@ router.post('/login', auditAction('User', 'login', 'medium'), loginValidation, v
         }
         userData.effectiveFeatures = effectiveFeatures;
         userData.mustChangePassword = Boolean(user.mustChangePassword);
+        if (unverifiedWarning) {
+            userData.unverifiedWarning = unverifiedWarning;
+        }
 
         res.json({
             success: true,
@@ -469,6 +502,10 @@ router.get('/me', protect, async (req, res) => {
 
         userData.effectivePermissions = effectivePermissions;
         userData.effectiveFeatures = effectiveFeatures;
+        const unverifiedWarning = getUnverifiedAccountStatus(user);
+        if (unverifiedWarning) {
+            userData.unverifiedWarning = unverifiedWarning;
+        }
 
         res.json({
             success: true,

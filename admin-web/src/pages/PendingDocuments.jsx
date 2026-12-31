@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Layout from '../components/Layout';
 import SecureDocumentPreview, { downloadSecureDocument } from '../components/SecureDocumentPreview';
+import SmartRejectModal from '../components/SmartRejectModal';
 import { FiFileText, FiCheck, FiX, FiDownload, FiClock, FiSearch, FiMessageSquare, FiZap, FiAlertTriangle, FiUser, FiShield, FiColumns } from 'react-icons/fi';
 import api from '../api';
 
@@ -15,6 +16,9 @@ const PendingDocuments = () => {
     const [compareMode, setCompareMode] = useState(true);
     const [ocrResults, setOcrResults] = useState({});
     const [ocrLoadingId, setOcrLoadingId] = useState(null);
+    const [faceMatchResults, setFaceMatchResults] = useState({});
+    const [faceMatchLoadingId, setFaceMatchLoadingId] = useState(null);
+    const [rejectModalDoc, setRejectModalDoc] = useState(null);
 
     const isIdentityDocType = (docType) => ['bi', 'identity_card', 'identity_back', 'selfie'].includes(String(docType || '').toLowerCase());
     const isOcrEligible = (docType) => ['bi', 'identity_card', 'identity_back', 'nuit', 'passport', 'dire'].includes(String(docType || '').toLowerCase());
@@ -64,8 +68,56 @@ const PendingDocuments = () => {
         }
     };
 
+    const handleRunFaceMatch = async (clientId) => {
+        if (!clientId) return;
+        setFaceMatchLoadingId(clientId);
+        try {
+            const res = await api.post(`/ocr/compare-faces/${clientId}`, {}, { timeout: 60000 });
+            const fm = res.data?.data || null;
+            if (fm) {
+                setFaceMatchResults((prev) => ({ ...prev, [clientId]: fm }));
+                setPreviewDoc((prev) =>
+                    prev && prev.client?._id === clientId
+                        ? {
+                              ...prev,
+                              client: {
+                                  ...prev.client,
+                                  identityVerification: {
+                                      ...(prev.client?.identityVerification || {}),
+                                      faceMatchScore: fm.score,
+                                      faceMatchDistance: fm.distance,
+                                      faceMatchStatus: fm.status,
+                                      faceMatchMessage: fm.message,
+                                      faceMatchCheckedAt: new Date().toISOString(),
+                                  },
+                              },
+                          }
+                        : prev
+                );
+            }
+        } catch (err) {
+            setFaceMatchResults((prev) => ({
+                ...prev,
+                [clientId]: {
+                    status: 'error',
+                    score: 0,
+                    message: err.response?.data?.message || 'Erro ao executar comparação facial automática.',
+                },
+            }));
+        } finally {
+            setFaceMatchLoadingId(null);
+        }
+    };
+
     useEffect(() => {
         fetchPending();
+        const handleRealtime = (e) => {
+            if (e?.detail?.eventType === 'document_submitted') {
+                fetchPending();
+            }
+        };
+        window.addEventListener('nhiquela:realtime', handleRealtime);
+        return () => window.removeEventListener('nhiquela:realtime', handleRealtime);
     }, []);
 
     const fetchPending = async () => {
@@ -82,13 +134,36 @@ const PendingDocuments = () => {
         }
     };
 
-    const handleVerify = async (id, status, reason = '') => {
+    const handleVerify = async (id, status, extra = {}) => {
+        if (actioning) return;
         setActioning(true);
+        const payload = typeof extra === 'string' ? { reason: extra } : (extra || {});
         try {
-            await api.put(`/documents/${id}/verify`, { status, reason });
-            fetchPending();
+            const targetDoc = documents.find(d => d._id === id) || previewDoc;
+            const res = await api.put(`/documents/${id}/verify`, {
+                status,
+                reason: payload.reason || '',
+                systemProblem: payload.systemProblem || '',
+                notes: payload.notes || '',
+                clientMessage: payload.clientMessage || '',
+                expectedVersion: targetDoc?.version,
+            });
+            if (res.data?.success) {
+                const isApproved = status === 'approved';
+                setDocuments(prev => prev.filter(d => d._id !== id));
+                if (previewDoc && previewDoc._id === id) {
+                    setPreviewDoc(prev => ({
+                        ...prev,
+                        isVerified: isApproved,
+                        reviewStatus: status,
+                        rejectionReason: isApproved ? null : payload.reason,
+                    }));
+                }
+                window.dispatchEvent(new Event('badges:refresh'));
+            }
         } catch (error) {
             alert('Erro ao processar documento: ' + (error.response?.data?.message || error.message));
+            fetchPending();
         } finally {
             setActioning(false);
         }
@@ -481,10 +556,7 @@ const PendingDocuments = () => {
                                             <FiCheck size={18} /> Aprovar
                                         </button>
                                         <button
-                                            onClick={() => {
-                                                const reason = window.prompt('Motivo da rejeição:');
-                                                if (reason) handleVerify(doc._id, 'rejected', reason);
-                                            }}
+                                            onClick={() => setRejectModalDoc(doc)}
                                             disabled={actioning}
                                             style={{
                                                 flex: 1,
@@ -564,6 +636,16 @@ const PendingDocuments = () => {
                                 >
                                     <FiColumns size={15} /> {compareMode ? 'Ver Documento Único' : 'Comparar BI + Selfie'}
                                 </button>
+                                {compareMode && previewDoc.identityComparison?.identityDoc && previewDoc.identityComparison?.selfieDoc && (
+                                    <button
+                                        type="button"
+                                        disabled={faceMatchLoadingId === previewDoc.client?._id}
+                                        onClick={() => handleRunFaceMatch(previewDoc.client?._id)}
+                                        style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', background: '#7c3aed', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                    >
+                                        <FiUser size={15} /> {faceMatchLoadingId === previewDoc.client?._id ? 'A comparar rostos...' : 'Comparar Rostos (IA)'}
+                                    </button>
+                                )}
                                 {compareMode &&
                                     previewDoc.identityComparison?.identityDoc &&
                                     previewDoc.identityComparison?.identityBackDoc &&
@@ -605,27 +687,31 @@ const PendingDocuments = () => {
                                         <FiZap size={15} /> {ocrLoadingId === previewDoc._id ? 'A ler...' : 'Extrair Dados (OCR)'}
                                     </button>
                                 )}
-                                <button
-                                    onClick={() => {
-                                        handleVerify(previewDoc._id, 'approved');
-                                        setPreviewDoc(null);
-                                    }}
-                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#10b981', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
-                                >
-                                    <FiCheck size={16} /> Aprovar Este
-                                </button>
-                                <button
-                                    onClick={() => {
-                                        const reason = window.prompt('Motivo da rejeição:');
-                                        if (reason) {
-                                            handleVerify(previewDoc._id, 'rejected', reason);
-                                            setPreviewDoc(null);
-                                        }
-                                    }}
-                                    style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
-                                >
-                                    <FiX size={16} /> Rejeitar
-                                </button>
+                                {!previewDoc.isVerified ? (
+                                    <>
+                                        <button
+                                            disabled={actioning}
+                                            onClick={async () => {
+                                                await handleVerify(previewDoc._id, 'approved');
+                                                setPreviewDoc(null);
+                                            }}
+                                            style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: '#10b981', color: '#fff', border: 'none', fontWeight: 700, cursor: actioning ? 'not-allowed' : 'pointer', opacity: actioning ? 0.65 : 1, display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                        >
+                                            <FiCheck size={16} /> {actioning ? 'A aprovar...' : 'Aprovar Este'}
+                                        </button>
+                                        <button
+                                            disabled={actioning}
+                                            onClick={() => setRejectModalDoc(previewDoc)}
+                                            style={{ padding: '0.5rem 1rem', borderRadius: '10px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', fontWeight: 700, cursor: actioning ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }}
+                                        >
+                                            <FiX size={16} /> Rejeitar
+                                        </button>
+                                    </>
+                                ) : (
+                                    <span style={{ padding: '0.45rem 0.85rem', borderRadius: '10px', background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700, fontSize: '0.8rem' }}>
+                                        Documento Aprovado
+                                    </span>
+                                )}
                                 <button
                                     type="button"
                                     onClick={() => handleSafeDownload(previewDoc)}
@@ -652,7 +738,37 @@ const PendingDocuments = () => {
                         )}
                         <div style={{ flex: 1, overflow: 'auto', padding: compareMode ? '1.25rem' : 0, background: '#020617', minHeight: '480px' }}>
                             {compareMode ? (
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', height: '100%' }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', height: '100%' }}>
+                                    {(() => {
+                                        const cid = previewDoc.client?._id;
+                                        const liveFm = cid ? faceMatchResults[cid] : null;
+                                        const iv = previewDoc.client?.identityVerification || {};
+                                        const fmStatus = liveFm?.status || iv.faceMatchStatus;
+                                        const fmScore = liveFm?.score ?? iv.faceMatchScore;
+                                        const fmMessage = liveFm?.message || iv.faceMatchMessage;
+                                        if (!fmStatus || fmStatus === 'pending') return null;
+                                        const isMatched = fmStatus === 'matched';
+                                        const isReview = fmStatus === 'review';
+                                        const color = isMatched ? '#10b981' : isReview ? '#f59e0b' : '#ef4444';
+                                        const bg = isMatched ? 'rgba(16,185,129,0.12)' : isReview ? 'rgba(245,158,11,0.12)' : 'rgba(239,68,68,0.12)';
+                                        return (
+                                            <div style={{ padding: '0.75rem 1rem', borderRadius: '12px', background: bg, border: `1px solid ${color}55`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color }}>
+                                                    <FiShield size={18} />
+                                                    <div>
+                                                        <strong style={{ fontSize: '0.88rem' }}>
+                                                            Comparação Facial Automática: {fmScore != null ? `${fmScore}% de semelhança` : fmStatus}
+                                                        </strong>
+                                                        {fmMessage && <div style={{ fontSize: '0.78rem', color: 'var(--text-main)', marginTop: '0.15rem' }}>{fmMessage}</div>}
+                                                    </div>
+                                                </div>
+                                                <span style={{ fontSize: '0.74rem', fontWeight: 800, padding: '0.25rem 0.65rem', borderRadius: '999px', background: color, color: '#fff' }}>
+                                                    {isMatched ? 'COMPATÍVEL' : isReview ? 'REVISÃO MANUAL' : 'DIVERGENTE'}
+                                                </span>
+                                            </div>
+                                        );
+                                    })()}
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', flex: 1 }}>
                                     {/* Painel 1: BI (Frente) */}
                                     <div style={{ background: 'var(--bg-card)', borderRadius: '18px', border: '1px solid var(--border-light)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                                         <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -731,6 +847,7 @@ const PendingDocuments = () => {
                                         </div>
                                     </div>
                                 </div>
+                                </div>
                             ) : (
                                 <div style={{ width: '100%', height: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                     <SecureDocumentPreview
@@ -784,6 +901,24 @@ const PendingDocuments = () => {
                     box-shadow: 0 8px 15px -5px rgba(16, 185, 129, 0.3) !important;
                 }
             `}</style>
+            <SmartRejectModal
+                isOpen={Boolean(rejectModalDoc)}
+                docLabel={docTypeLabels[rejectModalDoc?.type] || rejectModalDoc?.type || 'Documento'}
+                systemProblem={
+                    ocrResults[rejectModalDoc?._id]?.comparison?.mismatches?.length > 0
+                        ? ocrResults[rejectModalDoc._id].comparison.summary
+                        : ''
+                }
+                submitting={actioning}
+                onClose={() => setRejectModalDoc(null)}
+                onConfirm={async (payload) => {
+                    if (!rejectModalDoc?._id) return;
+                    const docId = rejectModalDoc._id;
+                    await handleVerify(docId, 'rejected', payload);
+                    setRejectModalDoc(null);
+                    if (previewDoc?._id === docId) setPreviewDoc(null);
+                }}
+            />
         </Layout>
     );
 };

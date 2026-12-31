@@ -226,7 +226,12 @@ const CreditSimulatorSettings = () => {
                         <FiDollarSign color="#2563eb" /> A. Valores e Limites de Crédito
                     </h2>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem' }}>
+                    <style>{`
+                        @media (max-width: 900px) {
+                            .sim-limits-grid { grid-template-columns: 1fr !important; }
+                        }
+                    `}</style>
+                    <div className="sim-limits-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '1.25rem' }}>
                         <div>
                             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.4rem' }}>
                                 Valor Mínimo Permitido (MT) *
@@ -235,7 +240,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="100"
-                                step="100"
+                                step="any"
                                 value={config.minAmount ?? ''}
                                 onChange={(e) => handleBasicChange('minAmount', sanitizeNumericInput(e.target.value))}
                                 required
@@ -251,7 +256,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="100"
-                                step="100"
+                                step="any"
                                 value={config.initialAmount ?? ''}
                                 onChange={(e) => handleBasicChange('initialAmount', sanitizeNumericInput(e.target.value))}
                                 required
@@ -267,7 +272,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="10"
-                                step="10"
+                                step="any"
                                 value={config.stepAmount ?? ''}
                                 onChange={(e) => handleBasicChange('stepAmount', sanitizeNumericInput(e.target.value))}
                                 required
@@ -283,7 +288,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="100"
-                                step="100"
+                                step="any"
                                 value={config.newClientLimit ?? ''}
                                 onChange={(e) => handleBasicChange('newClientLimit', sanitizeNumericInput(e.target.value))}
                                 required
@@ -299,7 +304,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="100"
-                                step="500"
+                                step="any"
                                 value={config.recurringClientMaxLimit ?? ''}
                                 onChange={(e) => handleBasicChange('recurringClientMaxLimit', sanitizeNumericInput(e.target.value))}
                                 required
@@ -315,7 +320,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="100"
-                                step="1000"
+                                step="any"
                                 value={config.maxAmount ?? ''}
                                 onChange={(e) => handleBasicChange('maxAmount', sanitizeNumericInput(e.target.value))}
                                 required
@@ -383,57 +388,22 @@ const CreditSimulatorSettings = () => {
                                     </label>
                                 </div>
 
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                                    <div>
-                                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>
-                                            Taxa de Juros (%) *
-                                        </label>
-                                        <div style={{ position: 'relative' }}>
-                                            <input
-                                                type="number"
-                                                className="form-control"
-                                                min="0"
-                                                step="0.5"
-                                                value={term.interestRate ?? ''}
-                                                onChange={(e) => handleTermChange(index, 'interestRate', sanitizeNumericInput(e.target.value))}
-                                                disabled={!term.active}
-                                                required
-                                            />
-                                        </div>
-                                    </div>
-
-                                    <div>
-                                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>
-                                            Comissão (%)
-                                        </label>
+                                <div>
+                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>
+                                        Taxa de Juros (%) *
+                                    </label>
+                                    <div style={{ position: 'relative' }}>
                                         <input
                                             type="number"
                                             className="form-control"
                                             min="0"
-                                            step="0.5"
-                                            value={term.feeRate ?? ''}
-                                            onChange={(e) => handleTermChange(index, 'feeRate', sanitizeNumericInput(e.target.value))}
+                                            step="any"
+                                            value={term.interestRate ?? ''}
+                                            onChange={(e) => handleTermChange(index, 'interestRate', sanitizeNumericInput(e.target.value))}
                                             disabled={!term.active}
+                                            required
                                         />
                                     </div>
-                                </div>
-
-                                <div>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '0.3rem' }}>
-                                        Encargo Fixo de Processamento (MT)
-                                    </label>
-                                    <input
-                                        type="number"
-                                        className="form-control"
-                                        min="0"
-                                        step="10"
-                                        value={term.fixedFee ?? ''}
-                                        onChange={(e) => handleTermChange(index, 'fixedFee', sanitizeNumericInput(e.target.value))}
-                                        disabled={!term.active}
-                                    />
-                                    <small style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>
-                                        Taxa administrativa fixa somada ao montante
-                                    </small>
                                 </div>
                             </div>
                         ))}
@@ -446,7 +416,12 @@ const CreditSimulatorSettings = () => {
                         <FiPercent color="#2563eb" /> C. Configuração Financeira & Regras de Atraso
                     </h2>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem' }}>
+                    <style>{`
+                        @media (max-width: 900px) {
+                            .sim-limits-grid { grid-template-columns: 1fr !important; }
+                        }
+                    `}</style>
+                    <div className="sim-limits-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '1.25rem' }}>
                         <div>
                             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.4rem' }}>
                                 Método de Amortização
@@ -470,7 +445,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="0"
-                                step="0.5"
+                                step="any"
                                 value={config.taxRate ?? ''}
                                 onChange={(e) => handleBasicChange('taxRate', sanitizeNumericInput(e.target.value))}
                             />
@@ -485,7 +460,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="0"
-                                step="0.1"
+                                step="any"
                                 value={config.lateFeeDailyRate ?? ''}
                                 onChange={(e) => handleBasicChange('lateFeeDailyRate', sanitizeNumericInput(e.target.value))}
                             />
@@ -500,7 +475,7 @@ const CreditSimulatorSettings = () => {
                                 type="number"
                                 className="form-control"
                                 min="0"
-                                step="10"
+                                step="any"
                                 value={config.lateFeeFixed ?? ''}
                                 onChange={(e) => handleBasicChange('lateFeeFixed', sanitizeNumericInput(e.target.value))}
                             />
@@ -520,7 +495,12 @@ const CreditSimulatorSettings = () => {
                         </span>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem' }}>
+                    <style>{`
+                        @media (max-width: 900px) {
+                            .sim-limits-grid { grid-template-columns: 1fr !important; }
+                        }
+                    `}</style>
+                    <div className="sim-limits-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '1.25rem' }}>
                         <div>
                             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.4rem' }}>
                                 Mínimo de Créditos Liquidados (Nível 2)

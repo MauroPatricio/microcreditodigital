@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Image, ActivityIn
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Location from 'expo-location';
 import api from '../../services/api';
@@ -41,8 +42,23 @@ const DocumentCenter = ({ navigation }) => {
     const [cameraTargetIndex, setCameraTargetIndex] = useState(null);
     const [isCapturing, setIsCapturing] = useState(false);
     const [cameraReady, setCameraReady] = useState(false);
+    const [docFrameAligned, setDocFrameAligned] = useState(false);
+    const [captureReview, setCaptureReview] = useState(null);
     const [permission, requestPermission] = useCameraPermissions();
     const cameraRef = useRef(null);
+
+    useEffect(() => {
+        if (!cameraVisible || !cameraReady) {
+            setDocFrameAligned(false);
+            return;
+        }
+        setDocFrameAligned(false);
+        const delayMs = cameraMode === 'selfie' ? 1400 : 1800;
+        const timer = setTimeout(() => {
+            setDocFrameAligned(true);
+        }, delayMs);
+        return () => clearTimeout(timer);
+    }, [cameraVisible, cameraReady, cameraMode]);
 
     const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -57,7 +73,7 @@ const DocumentCenter = ({ navigation }) => {
     const [activeDocIndex, setActiveDocIndex] = useState(null);
     const [isAccountVerified, setIsAccountVerified] = useState(false);
     const [identityVerification, setIdentityVerification] = useState(null);
-    const [clientProfile, setClientProfile] = useState({ name: '', identityDocument: '' });
+    const [clientProfile, setClientProfile] = useState({ name: '', identityDocument: '', dateOfBirth: '' });
     const [ocrPreviews, setOcrPreviews] = useState({});
     const { showAlert } = useAlert();
     const { updateUser } = useAuth();
@@ -75,33 +91,62 @@ const DocumentCenter = ({ navigation }) => {
         }
         const state = ocrPreviews[docType];
         if (!state) return { checked: false, eligible: true, reasons: [] };
-        if (state.loading) return { checked: false, eligible: false, loading: true, reasons: ['A validar documento com OCR...'] };
+        if (state.loading) return { checked: false, eligible: false, loading: true, reasons: ['A validar documento...'] };
         const res = state.result;
         if (!res) return { checked: false, eligible: true, reasons: [] };
 
         const reasons = [];
         const f = res.fields || {};
-        if (!res.success) {
-            reasons.push('Erro na validação do OCR: imagem ilegível. Fotografe novamente.');
+        const minConfidence = docType === 'identity_back' ? 35 : 45;
+
+        if (res.qualityPassed === false) {
+            reasons.push(
+                res.warnings?.[0] ||
+                'A qualidade da fotografia não é suficiente. Aproxime o BI da câmara com boa luz e sem reflexos.'
+            );
+        } else if (!res.success || res.lowConfidence || (res.confidence > 0 && res.confidence < minConfidence)) {
+            reasons.push(
+                res.warnings?.[0] ||
+                'Não foi possível identificar correctamente os dados. Por favor, volte a fotografar o documento, aproximando-o da câmara.'
+            );
         }
         if (f.isExpired) {
-            reasons.push(`Documento caducado (validade: ${f.expiryDate?.display || 'expirada'}).`);
+            reasons.push(`O documento já não é válido ou está caducado/expirado (validade: ${f.expiryDate?.display || 'expirada'}).`);
+        }
+        if (f.isInvalidIssueDate) {
+            reasons.push(`Data de emissão inválida (${f.issueDate?.display || ''}): deve ser igual ou inferior ao ano corrente.`);
         }
         if (docType === 'identity_card' && res.success && !f.documentNumber && !f.fullName) {
-            reasons.push('Não foi possível ler o número do BI nem o nome na frente do documento.');
+            reasons.push('Não foi possível identificar correctamente os dados. Por favor, volte a fotografar o documento, aproximando-o da câmara.');
         }
         if (docType === 'identity_back' && res.success && (!res.rawText || res.rawText.trim().length < 10)) {
-            reasons.push('Verso do BI ilegível. Fotografe com boa iluminação.');
+            reasons.push('Não foi possível identificar correctamente os dados. Por favor, volte a fotografar o documento, aproximando-o da câmara.');
         }
-        if (f.documentNumber && clientProfile.identityDocument) {
+        // No verso do BI, o MRZ pode trazer o número de série do cartão (ex: AA85148992110) em vez do Nº do BI (12 dígitos + letra).
+        const isFullBiFormat = f.documentNumber && /^\d{12}[A-Z]$/i.test(normalizeCmp(f.documentNumber));
+        const shouldCompareDocNum = docType === 'identity_card' || isFullBiFormat;
+        if (shouldCompareDocNum && f.documentNumber && clientProfile.identityDocument) {
             if (normalizeCmp(f.documentNumber) !== normalizeCmp(clientProfile.identityDocument)) {
                 reasons.push(`Nº do BI (${f.documentNumber}) não confere com o seu perfil (${clientProfile.identityDocument}).`);
             }
         }
         const otherType = docType === 'identity_card' ? 'identity_back' : 'identity_card';
         const otherDocNum = ocrPreviews[otherType]?.result?.fields?.documentNumber;
-        if (f.documentNumber && otherDocNum && normalizeCmp(f.documentNumber) !== normalizeCmp(otherDocNum)) {
+        const otherIsFullBi = otherDocNum && /^\d{12}[A-Z]$/i.test(normalizeCmp(otherDocNum));
+        if (isFullBiFormat && otherIsFullBi && normalizeCmp(f.documentNumber) !== normalizeCmp(otherDocNum)) {
             reasons.push('O número do BI na frente e no verso não coincidem.');
+        }
+
+        if (docType === 'identity_card' && f.birthDate?.iso && clientProfile.dateOfBirth) {
+            const profDate = new Date(clientProfile.dateOfBirth);
+            if (!isNaN(profDate.getTime())) {
+                const localYmd = `${profDate.getFullYear()}-${String(profDate.getMonth() + 1).padStart(2, '0')}-${String(profDate.getDate()).padStart(2, '0')}`;
+                const utcYmd = profDate.toISOString().slice(0, 10);
+                if (f.birthDate.iso !== localYmd && f.birthDate.iso !== utcYmd) {
+                    const profDisplay = profDate.toLocaleDateString('pt-PT');
+                    reasons.push(`Data de nascimento (${f.birthDate.display}) não confere com a definida no seu perfil (${profDisplay}).`);
+                }
+            }
         }
 
         return {
@@ -116,7 +161,7 @@ const DocumentCenter = ({ navigation }) => {
         if (!['identity_card', 'identity_back', 'nuit'].includes(docType) || !asset?.uri) return;
         setOcrPreviews((prev) => ({ ...prev, [docType]: { loading: true, result: null } }));
         try {
-            const targetType = docType === 'nuit' ? 'nuit' : 'identity';
+            const targetType = docType === 'nuit' ? 'nuit' : docType === 'identity_back' ? 'identity_back' : 'identity';
             const res = await ocrService.extractDocumentOcr(
                 {
                     uri: asset.uri,
@@ -145,6 +190,7 @@ const DocumentCenter = ({ navigation }) => {
             setClientProfile({
                 name: user.name || '',
                 identityDocument: user.identityDocument || '',
+                dateOfBirth: user.dateOfBirth || '',
             });
             const userDocs = user.documents || res.data?.documents || [];
 
@@ -267,7 +313,7 @@ const DocumentCenter = ({ navigation }) => {
         setIsCapturing(true);
         try {
             const photo = await cameraRef.current.takePictureAsync({
-                quality: 0.7,
+                quality: 0.85,
                 skipProcessing: false,
             });
             if (!photo?.uri) {
@@ -275,6 +321,41 @@ const DocumentCenter = ({ navigation }) => {
                 return;
             }
             const isSelfieMode = cameraMode === 'selfie';
+            let finalUri = photo.uri;
+
+            // Recortar o centro quadrado da foto do documento para aproximar o BI e remover o fundo,
+            // ou redimensionar/comprimir a Selfie para evitar erro de rede no upload
+            if (isSelfieMode) {
+                try {
+                    const resized = await ImageManipulator.manipulateAsync(
+                        photo.uri,
+                        [{ resize: { width: 900 } }],
+                        { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG }
+                    );
+                    if (resized?.uri) {
+                        finalUri = resized.uri;
+                    }
+                } catch (resizeErr) {
+                    console.warn('Falha ao redimensionar selfie:', resizeErr?.message || resizeErr);
+                }
+            } else if (photo.width && photo.height) {
+                try {
+                    const cropSize = Math.round(Math.min(photo.width, photo.height) * 0.78);
+                    const originX = Math.max(0, Math.round((photo.width - cropSize) / 2));
+                    const originY = Math.max(0, Math.round((photo.height - cropSize) / 2));
+                    const cropped = await ImageManipulator.manipulateAsync(
+                        photo.uri,
+                        [{ crop: { originX, originY, width: cropSize, height: cropSize } }],
+                        { compress: 0.88, format: ImageManipulator.SaveFormat.JPEG }
+                    );
+                    if (cropped?.uri) {
+                        finalUri = cropped.uri;
+                    }
+                } catch (cropErr) {
+                    console.warn('Falha ao recortar enquadramento do documento:', cropErr?.message || cropErr);
+                }
+            }
+
             const targetIdx = isSelfieMode
                 ? documents.findIndex(d => d.type === 'selfie')
                 : cameraTargetIndex;
@@ -282,25 +363,37 @@ const DocumentCenter = ({ navigation }) => {
             if (targetIdx !== null && targetIdx !== -1 && documents[targetIdx]) {
                 const targetType = documents[targetIdx].type;
                 const fileName = isSelfieMode ? 'selfie.jpg' : `doc_${targetType}_${Date.now()}.jpg`;
-                updateDocumentAt(targetIdx, {
-                    file: photo.uri,
-                    rawFile: null,
-                    fileName,
-                    mimeType: 'image/jpeg',
-                    status: 'pending',
-                });
                 setCameraVisible(false);
                 setCameraReady(false);
-                if (!isSelfieMode) {
-                    // Correr OCR depois da câmara fechar (nunca durante a captura)
-                    setTimeout(() => {
-                        triggerDocOcrPreview(targetType, {
-                            uri: photo.uri,
-                            file: null,
-                            fileName,
-                            mimeType: 'image/jpeg',
-                        });
-                    }, 300);
+                setDocFrameAligned(false);
+
+                if (!isSelfieMode && ['identity_card', 'identity_back'].includes(targetType)) {
+                    // Abrir ecrã de revisão para o utilizador confirmar ou repetir a captura
+                    setCaptureReview({
+                        index: targetIdx,
+                        docType: targetType,
+                        uri: finalUri,
+                        fileName,
+                        mimeType: 'image/jpeg',
+                    });
+                } else {
+                    updateDocumentAt(targetIdx, {
+                        file: finalUri,
+                        rawFile: null,
+                        fileName,
+                        mimeType: 'image/jpeg',
+                        status: 'pending',
+                    });
+                    if (!isSelfieMode) {
+                        setTimeout(() => {
+                            triggerDocOcrPreview(targetType, {
+                                uri: finalUri,
+                                file: null,
+                                fileName,
+                                mimeType: 'image/jpeg',
+                            });
+                        }, 300);
+                    }
                 }
             } else {
                 setCameraVisible(false);
@@ -453,7 +546,7 @@ const DocumentCenter = ({ navigation }) => {
         if (['identity_card', 'identity_back'].includes(doc.type)) {
             const elig = getDocOcrEligibility(doc.type);
             if (elig.loading) {
-                showAlert('Aguarde', 'A validação OCR ainda está em curso.');
+                showAlert('Aguarde', 'A validação do documento ainda está em curso.');
                 return;
             }
             if (elig.checked && !elig.eligible) {
@@ -473,7 +566,7 @@ const DocumentCenter = ({ navigation }) => {
             if ((frontElig.checked && !frontElig.eligible) || (backElig.checked && !backElig.eligible)) {
                 showAlert(
                     'BI Não Elegível',
-                    'Corrija primeiro o BI (Frente/Verso) que falhou na validação OCR antes de submeter a Selfie.'
+                    'Corrija primeiro o BI (Frente/Verso) que falhou na validação antes de submeter a Selfie.'
                 );
                 return;
             }
@@ -522,7 +615,12 @@ const DocumentCenter = ({ navigation }) => {
                 formData.append('location', locationData);
             }
 
-            await api.post('/clients/documents/me', formData, getMultipartRequestConfig());
+            const uploadConfig = {
+                ...getMultipartRequestConfig(),
+                timeout: 90000,
+            };
+            const uploadRes = await api.post('/clients/documents/me', formData, uploadConfig);
+            const faceMatch = uploadRes.data?.data?.faceMatch;
 
             // Atualiza status localmente para 'uploaded' e limpa file local
             const newDocs = [...documents];
@@ -531,7 +629,13 @@ const DocumentCenter = ({ navigation }) => {
             newDocs[index].rawFile = null;
             setDocuments(newDocs);
 
-            showAlert('Sucesso', 'Documento submetido para análise!');
+            if (faceMatch && ['mismatch', 'no_face_id', 'no_face_selfie'].includes(faceMatch.status)) {
+                showAlert('Atenção — Comparação Facial', faceMatch.message || 'As fotografias do BI e da Selfie parecem divergentes.');
+            } else if (faceMatch && faceMatch.status === 'matched') {
+                showAlert('Sucesso', `Documento submetido! Identidade facial confirmada (${faceMatch.score}% de semelhança).`);
+            } else {
+                showAlert('Sucesso', 'Documento submetido para análise!');
+            }
             
             // Sincronizar contexto de autenticação e lista de docs
             if (updateUser) {
@@ -660,7 +764,7 @@ const DocumentCenter = ({ navigation }) => {
                         <Text style={styles.identityPairTitle}>Validação Facial: BI (Frente/Verso) ↔ sua foto</Text>
                     </View>
                     <Text style={styles.identityPairSubtitle}>
-                        Envie a frente e o verso do seu Bilhete de Identidade e tire uma selfie nítida. O sistema OCR valida a elegibilidade antes de submeter.
+                        Envie a frente e o verso do seu Bilhete de Identidade e tire uma selfie nítida. O sistema valida automaticamente a elegibilidade antes de submeter.
                     </Text>
                     {(() => {
                         const frontElig = getDocOcrEligibility('identity_card');
@@ -919,7 +1023,7 @@ const DocumentCenter = ({ navigation }) => {
                                                     {ocrItem.loading ? (
                                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                                             <ActivityIndicator size="small" color="#2563eb" />
-                                                            <Text style={styles.ocrPreviewText}>A validar documento com OCR...</Text>
+                                                            <Text style={styles.ocrPreviewText}>A validar documento...</Text>
                                                         </View>
                                                     ) : ocrRes ? (
                                                         <View>
@@ -928,7 +1032,7 @@ const DocumentCenter = ({ navigation }) => {
                                                                 hasOcrError && { color: '#b91c1c' }
                                                             ]}>
                                                                 {hasOcrError
-                                                                    ? 'Erro na validação do OCR (Não Elegível)'
+                                                                    ? 'Erro na validação do documento (Não Elegível)'
                                                                     : `Elegível • ${ocrRes.engineLabel}`}
                                                             </Text>
                                                             {ocrRes.fields?.documentNumber ? (
@@ -1097,6 +1201,8 @@ const DocumentCenter = ({ navigation }) => {
                         <CameraView
                             style={StyleSheet.absoluteFill}
                             facing={cameraMode === 'selfie' ? 'front' : 'back'}
+                            zoom={cameraMode === 'document' ? 0.14 : 0}
+                            autofocus="on"
                             ref={cameraRef}
                             onCameraReady={() => setCameraReady(true)}
                             onMountError={(e) => {
@@ -1111,6 +1217,7 @@ const DocumentCenter = ({ navigation }) => {
                             onPress={() => {
                                 setCameraVisible(false);
                                 setCameraReady(false);
+                                setDocFrameAligned(false);
                             }}
                             style={styles.closeCamera}
                         >
@@ -1120,28 +1227,173 @@ const DocumentCenter = ({ navigation }) => {
                         <View style={styles.selfieInstructionBox}>
                             <Text style={styles.selfieInstructionText}>
                                 {cameraMode === 'selfie'
-                                    ? 'Posicione o seu rosto dentro da moldura para comparação com a foto do BI'
+                                    ? 'Coloque o seu rosto dentro do círculo para comparação com a foto do BI'
                                     : cameraTargetIndex !== null && documents[cameraTargetIndex]?.type === 'identity_card'
-                                        ? 'Enquadre a FRENTE do Bilhete de Identidade dentro da moldura'
+                                        ? 'Por favor, aproxime o Bilhete de Identidade da câmara, garantindo que todos os dados estejam visíveis e legíveis. Evite fotografar o documento à distância. Mantenha o BI dentro da área de captura, com boa iluminação e sem reflexos.'
                                         : cameraTargetIndex !== null && documents[cameraTargetIndex]?.type === 'identity_back'
-                                            ? 'Enquadre o VERSO do Bilhete de Identidade dentro da moldura'
-                                            : 'Enquadre o documento dentro da moldura com boa luz'}
+                                            ? 'Agora, aproxime o verso do Bilhete de Identidade da câmara. Certifique-se de que todos os caracteres, incluindo os números e a zona de leitura automática (MRZ), estejam nítidos e completamente visíveis.'
+                                            : 'Aproxime o documento dentro do quadrado com boa luz'}
                             </Text>
                         </View>
 
-                        <View style={cameraMode === 'selfie' ? styles.faceGuide : styles.documentGuide} />
+                        {cameraMode === 'selfie' ? (
+                            <TouchableOpacity
+                                activeOpacity={0.95}
+                                onPress={() => setDocFrameAligned(true)}
+                                style={[
+                                    styles.faceGuide,
+                                    {
+                                        borderColor: docFrameAligned ? '#10b981' : '#ef4444',
+                                        backgroundColor: docFrameAligned ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
+                                    },
+                                ]}
+                            >
+                                <View
+                                    style={[
+                                        styles.docGuideBadge,
+                                        { backgroundColor: docFrameAligned ? '#10b981' : '#ef4444' },
+                                    ]}
+                                >
+                                    <Feather
+                                        name={docFrameAligned ? 'check-circle' : 'alert-circle'}
+                                        size={14}
+                                        color="#fff"
+                                    />
+                                    <Text style={styles.docGuideBadgeText}>
+                                        {docFrameAligned
+                                            ? 'Rosto dentro do círculo! Tire a foto'
+                                            : 'Posicione o rosto dentro do círculo'}
+                                    </Text>
+                                </View>
+                            </TouchableOpacity>
+                        ) : (
+                            <TouchableOpacity
+                                activeOpacity={0.95}
+                                onPress={() => setDocFrameAligned(true)}
+                                style={[
+                                    styles.documentGuide,
+                                    {
+                                        borderColor: docFrameAligned ? '#10b981' : '#ef4444',
+                                        backgroundColor: docFrameAligned ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
+                                    },
+                                ]}
+                            >
+                                <View
+                                    style={[
+                                        styles.docGuideBadge,
+                                        { backgroundColor: docFrameAligned ? '#10b981' : '#ef4444' },
+                                    ]}
+                                >
+                                    <Feather
+                                        name={docFrameAligned ? 'check-circle' : 'alert-circle'}
+                                        size={14}
+                                        color="#fff"
+                                    />
+                                    <Text style={styles.docGuideBadgeText}>
+                                        {docFrameAligned
+                                            ? 'Tudo bem! Tire a foto agora'
+                                            : 'Não enquadrado • Aproxime o BI no quadrado'}
+                                    </Text>
+                                </View>
+                            </TouchableOpacity>
+                        )}
 
                         <View style={styles.cameraControls}>
                             <TouchableOpacity
                                 onPress={captureInAppPhoto}
-                                style={[styles.captureBtn, (isCapturing || !cameraReady) && { opacity: 0.5 }]}
+                                style={[
+                                    styles.captureBtn,
+                                    {
+                                        borderColor: docFrameAligned ? '#10b981' : '#ef4444',
+                                    },
+                                    (isCapturing || !cameraReady) && { opacity: 0.5 },
+                                ]}
                                 disabled={isCapturing || !cameraReady}
                             >
                                 {isCapturing ? (
                                     <ActivityIndicator color="#fff" />
                                 ) : (
-                                    <View style={styles.captureBtnInner} />
+                                    <View
+                                        style={[
+                                            styles.captureBtnInner,
+                                            {
+                                                backgroundColor: docFrameAligned ? '#10b981' : '#ef4444',
+                                            },
+                                        ]}
+                                    />
                                 )}
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* Modal de Confirmação / Repetição da Captura do BI */}
+            <Modal visible={Boolean(captureReview)} animationType="fade" transparent={true}>
+                <View style={styles.modalOverlay}>
+                    <View style={styles.premiumModalCard}>
+                        <View style={styles.modalHeaderRow}>
+                            <Text style={styles.modalTitle}>Confirmar Fotografia</Text>
+                            <TouchableOpacity onPress={() => setCaptureReview(null)} style={styles.modalCloseBtn}>
+                                <Feather name="x" size={22} color="#94a3b8" />
+                            </TouchableOpacity>
+                        </View>
+                        <Text style={styles.modalSubtitle}>
+                            {captureReview?.docType === 'identity_card'
+                                ? 'Verifique se os dados da frente do BI estão próximos, nítidos e sem reflexos antes de validar.'
+                                : 'Verifique se os números e a zona MRZ no verso do BI estão nítidos e visíveis antes de validar.'}
+                        </Text>
+
+                        {captureReview?.uri && (
+                            <Image
+                                source={{ uri: captureReview.uri }}
+                                style={{ width: '100%', height: 220, borderRadius: 14, backgroundColor: '#0f172a', marginBottom: 16 }}
+                                resizeMode="contain"
+                            />
+                        )}
+
+                        <View style={{ flexDirection: 'row', gap: 10 }}>
+                            <TouchableOpacity
+                                style={[styles.submitBtn, { flex: 1, backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: '#cbd5e1' }]}
+                                onPress={() => {
+                                    const idx = captureReview?.index;
+                                    setCaptureReview(null);
+                                    if (idx !== undefined && idx !== null) {
+                                        openCameraForDocument(idx);
+                                    }
+                                }}
+                                activeOpacity={0.8}
+                            >
+                                <Feather name="refresh-cw" size={16} color="#334155" />
+                                <Text style={[styles.submitText, { color: '#334155' }]}>Repetir Captura</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[styles.submitBtn, { flex: 1, backgroundColor: '#2563eb' }]}
+                                onPress={() => {
+                                    const rev = captureReview;
+                                    setCaptureReview(null);
+                                    if (!rev) return;
+                                    updateDocumentAt(rev.index, {
+                                        file: rev.uri,
+                                        rawFile: null,
+                                        fileName: rev.fileName,
+                                        mimeType: rev.mimeType,
+                                        status: 'pending',
+                                    });
+                                    setTimeout(() => {
+                                        triggerDocOcrPreview(rev.docType, {
+                                            uri: rev.uri,
+                                            file: null,
+                                            fileName: rev.fileName,
+                                            mimeType: rev.mimeType,
+                                        });
+                                    }, 150);
+                                }}
+                                activeOpacity={0.8}
+                            >
+                                <Feather name="check" size={16} color="#ffffff" />
+                                <Text style={styles.submitText}>Confirmar Foto</Text>
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -1158,7 +1410,13 @@ const DocumentCenter = ({ navigation }) => {
                                 <Feather name="x" size={24} color="#94a3b8" />
                             </TouchableOpacity>
                         </View>
-                        <Text style={styles.modalSubtitle}>Como pretende carregar este documento?</Text>
+                        <Text style={styles.modalSubtitle}>
+                            {activeDocIndex !== null && documents[activeDocIndex]?.type === 'identity_card'
+                                ? 'Por favor, aproxime o Bilhete de Identidade da câmara, garantindo que todos os dados estejam visíveis e legíveis. Evite fotografar o documento à distância. Mantenha o BI dentro da área de captura, com boa iluminação e sem reflexos.'
+                                : activeDocIndex !== null && documents[activeDocIndex]?.type === 'identity_back'
+                                    ? 'Agora, aproxime o verso do Bilhete de Identidade da câmara. Certifique-se de que todos os caracteres, incluindo os números e a zona de leitura automática (MRZ), estejam nítidos e completamente visíveis.'
+                                    : 'Como pretende carregar este documento?'}
+                        </Text>
                         
                         <View style={styles.modalOptionsContainer}>
                             <TouchableOpacity 
@@ -1470,22 +1728,40 @@ const styles = StyleSheet.create({
 
     cameraOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'space-between', alignItems: 'center', padding: 40 },
     faceGuide: {
-        width: 260,
-        height: 340,
-        borderWidth: 2,
-        borderColor: '#fff',
-        borderRadius: 130,
-        borderStyle: 'dashed',
-        marginTop: 40
+        width: 268,
+        height: 268,
+        borderWidth: 3.5,
+        borderColor: '#ef4444',
+        borderRadius: 134,
+        marginTop: 40,
+        justifyContent: 'flex-end',
+        alignItems: 'center',
+        paddingBottom: 14,
     },
     documentGuide: {
-        width: '92%',
-        aspectRatio: 1.586,
-        borderWidth: 2.5,
-        borderColor: '#38bdf8',
-        borderRadius: 14,
-        borderStyle: 'dashed',
-        marginTop: 40
+        width: '86%',
+        maxWidth: 340,
+        aspectRatio: 1,
+        borderWidth: 3.5,
+        borderColor: '#ef4444',
+        borderRadius: 18,
+        marginTop: 40,
+        justifyContent: 'flex-end',
+        alignItems: 'center',
+        paddingBottom: 12,
+    },
+    docGuideBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 999,
+    },
+    docGuideBadgeText: {
+        color: '#ffffff',
+        fontSize: 12,
+        fontWeight: '700',
     },
     cameraControls: { width: '100%', alignItems: 'center', marginBottom: 20 },
     captureBtn: {

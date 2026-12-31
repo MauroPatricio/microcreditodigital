@@ -7,10 +7,31 @@ import { unsubscribeFromWebPush } from '../services/webPush';
 
 const AuthContext = createContext({});
 
+const buildUnverifiedWarning = (userData) => {
+    if (!userData || userData.role !== 'client' || userData.isVerified || userData.isActive === false) {
+        return null;
+    }
+    if (userData.unverifiedWarning?.isUnverified) {
+        return userData.unverifiedWarning;
+    }
+    const createdAt = userData.createdAt ? new Date(userData.createdAt) : new Date();
+    const deadlineAt = new Date(createdAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const msRemaining = deadlineAt.getTime() - Date.now();
+    const daysRemaining = msRemaining <= 0 ? 0 : Math.max(1, Math.ceil(msRemaining / (24 * 60 * 60 * 1000)));
+    return {
+        isUnverified: true,
+        daysRemaining,
+        totalGraceDays: 7,
+        deadlineAt: deadlineAt.toISOString(),
+        hasSubmittedDocs: Array.isArray(userData.documents) && userData.documents.length > 0,
+    };
+};
+
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
     const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const [pendingUnverifiedAlert, setPendingUnverifiedAlert] = useState(null);
 
     // Load user from storage on app start
     useEffect(() => {
@@ -69,6 +90,7 @@ export const AuthProvider = ({ children }) => {
 
             setUser(userData);
             setIsAuthenticated(true);
+            setPendingUnverifiedAlert(buildUnverifiedWarning(userData));
             
             // Registar para Push Notifications após o login (e após o token estar salvo para a API o enviar)
             setTimeout(() => {
@@ -135,6 +157,7 @@ export const AuthProvider = ({ children }) => {
             await AsyncStorage.multiRemove(['token', 'refreshToken', 'user']);
             setUser(null);
             setIsAuthenticated(false);
+            setPendingUnverifiedAlert(null);
         }
     };
 
@@ -158,10 +181,15 @@ export const AuthProvider = ({ children }) => {
             await AsyncStorage.multiRemove(['token', 'refreshToken', 'user']);
             setUser(null);
             setIsAuthenticated(false);
+            setPendingUnverifiedAlert(null);
         } catch (error) {
             console.error('Delete account error:', error);
             throw error;
         }
+    };
+
+    const clearPendingUnverifiedAlert = () => {
+        setPendingUnverifiedAlert(null);
     };
 
     return (
@@ -170,6 +198,8 @@ export const AuthProvider = ({ children }) => {
                 user,
                 loading,
                 isAuthenticated,
+                pendingUnverifiedAlert,
+                clearPendingUnverifiedAlert,
                 login,
                 register,
                 logout,

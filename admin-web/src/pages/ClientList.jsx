@@ -29,7 +29,18 @@ const ClientList = () => {
             fetchClients();
         }, 300);
 
-        return () => clearTimeout(timer);
+        const handleRealtime = (e) => {
+            const eventType = e?.detail?.eventType;
+            if (!eventType || ['client_registered', 'document_submitted'].includes(eventType)) {
+                fetchClients();
+            }
+        };
+        window.addEventListener('nhiquela:realtime', handleRealtime);
+
+        return () => {
+            clearTimeout(timer);
+            window.removeEventListener('nhiquela:realtime', handleRealtime);
+        };
     }, [searchTerm]);
 
     return (

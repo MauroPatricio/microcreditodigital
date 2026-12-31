@@ -49,6 +49,13 @@ export const protect = async (req, res, next) => {
                 });
             }
 
+            if (req.user.isActive === false) {
+                return res.status(403).json({
+                    success: false,
+                    message: req.user.inactivationReason || 'A sua conta foi inativada por falta de validação no prazo de 7 dias.'
+                });
+            }
+
             if (req.user.mustChangePassword) {
                 const reqPath = (req.originalUrl || req.url || '').split('?')[0];
                 const allowedPaths = [

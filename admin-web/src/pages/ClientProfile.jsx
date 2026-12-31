@@ -17,6 +17,7 @@ import {
 import ConfidenceIndicator from '../components/ConfidenceIndicator';
 import ContractViewer from '../components/ContractViewer';
 import SecureDocumentPreview from '../components/SecureDocumentPreview';
+import SmartRejectModal from '../components/SmartRejectModal';
 
 const ClientProfile = () => {
     const { t } = useTranslation();
@@ -31,6 +32,10 @@ const ClientProfile = () => {
     const [previewBlobUrl, setPreviewBlobUrl] = useState('');
     const [previewLoading, setPreviewLoading] = useState(false);
     const [contractModalCredit, setContractModalCredit] = useState(null);
+    const [verifyingDocId, setVerifyingDocId] = useState(null);
+    const [globalAnalysis, setGlobalAnalysis] = useState(null);
+    const [globalApproving, setGlobalApproving] = useState(false);
+    const [rejectModalDoc, setRejectModalDoc] = useState(null);
 
     useEffect(() => {
         let activeUrl = '';
@@ -274,8 +279,20 @@ const ClientProfile = () => {
         }
     };
 
+    const fetchGlobalAnalysis = async () => {
+        try {
+            const res = await api.get(`/documents/client/${id}/global-analysis`);
+            if (res.data?.success) {
+                setGlobalAnalysis(res.data.data);
+            }
+        } catch {
+            // ignore if unavailable
+        }
+    };
+
     useEffect(() => {
         fetchClientData();
+        fetchGlobalAnalysis();
     }, [id]);
 
     const handleToggleVerify = async (status = true) => {
@@ -295,24 +312,100 @@ const ClientProfile = () => {
 
     const handleVerify = (status = true) => handleToggleVerify(status);
 
-    const handleVerifyDocument = async (docId, isVerified, rejectionReason = '') => {
+    const handleVerifyDocument = async (docId, decision, extra = {}) => {
+        if (!docId || verifyingDocId === docId) return;
+        const normalizedStatus =
+            decision === true ? 'approved' : decision === false ? 'rejected' : decision;
+        const isApproved = normalizedStatus === 'approved';
+        setVerifyingDocId(docId);
         try {
+            const targetDoc = (client?.documents || []).find(d => d._id === docId) || previewDoc;
             const res = await api.put(`/documents/${docId}/verify`, {
-                status: isVerified ? 'approved' : 'rejected',
-                reason: rejectionReason
+                status: normalizedStatus,
+                reason: extra.reason || '',
+                systemProblem: extra.systemProblem || '',
+                notes: extra.notes || '',
+                clientMessage: extra.clientMessage || '',
+                expectedVersion: targetDoc?.version,
             });
-            if (res.data.success) {
+            if (res.data?.success) {
+                const updatedDoc = res.data.data || {};
                 setClient(prev => ({
                     ...prev,
-                    documents: (prev.documents || []).map(d => d._id === docId ? { ...d, isVerified, rejectionReason: isVerified ? null : rejectionReason } : d)
+                    documents: (prev.documents || []).map(d =>
+                        d._id === docId
+                            ? {
+                                  ...d,
+                                  ...updatedDoc,
+                                  isVerified: isApproved,
+                                  reviewStatus: normalizedStatus,
+                                  rejectionReason: isApproved ? null : (extra.reason || updatedDoc.rejectionReason),
+                              }
+                            : d
+                    ),
                 }));
                 if (previewDoc && previewDoc._id === docId) {
-                    setPreviewDoc(prev => ({ ...prev, isVerified, rejectionReason: isVerified ? null : rejectionReason }));
+                    setPreviewDoc(prev => ({
+                        ...prev,
+                        ...updatedDoc,
+                        isVerified: isApproved,
+                        reviewStatus: normalizedStatus,
+                        rejectionReason: isApproved ? null : (extra.reason || updatedDoc.rejectionReason),
+                    }));
                 }
+                if (res.data.globalAnalysis) {
+                    setGlobalAnalysis(res.data.globalAnalysis);
+                } else {
+                    fetchGlobalAnalysis();
+                }
+                window.dispatchEvent(new Event('badges:refresh'));
             }
         } catch (error) {
             console.error("Error verifying document", error);
             alert('Erro ao atualizar documento: ' + (error.response?.data?.message || error.message));
+            fetchClientData();
+            fetchGlobalAnalysis();
+        } finally {
+            setVerifyingDocId(null);
+        }
+    };
+
+    const handleGlobalApprove = async () => {
+        if (globalApproving) return;
+        const hasIssues =
+            globalAnalysis &&
+            (globalAnalysis.missing?.length > 0 ||
+                globalAnalysis.rejected?.length > 0 ||
+                globalAnalysis.pending?.length > 0 ||
+                globalAnalysis.consistency?.consistent === false);
+
+        let justification = '';
+        let manualOverride = false;
+        if (hasIssues) {
+            const promptVal = window.prompt(
+                'Existem pendências ou inconsistências. Para aprovação manual fundamentada, informe a justificação (mínimo 8 caracteres):'
+            );
+            if (!promptVal || promptVal.trim().length < 8) return;
+            justification = promptVal.trim();
+            manualOverride = true;
+        }
+
+        setGlobalApproving(true);
+        try {
+            const res = await api.post(`/documents/client/${id}/global-approve`, {
+                manualOverride,
+                justification,
+            });
+            if (res.data?.success) {
+                setGlobalAnalysis(res.data.data);
+                setClient(prev => ({ ...prev, isVerified: true, onboardingStatus: 'verified' }));
+                window.dispatchEvent(new Event('badges:refresh'));
+                alert(res.data.message || 'Documentação aprovada globalmente!');
+            }
+        } catch (error) {
+            alert('Erro na aprovação global: ' + (error.response?.data?.message || error.message));
+        } finally {
+            setGlobalApproving(false);
         }
     };
 
@@ -326,6 +419,33 @@ const ClientProfile = () => {
     const latestSelfieDoc = [...clientDocsList]
         .reverse()
         .find(d => d && d.type === 'selfie');
+
+    const [faceMatchLoading, setFaceMatchLoading] = useState(false);
+
+    const handleRunFaceMatch = async () => {
+        setFaceMatchLoading(true);
+        try {
+            const res = await api.post(`/ocr/compare-faces/${id}`, {}, { timeout: 60000 });
+            const fm = res.data?.data;
+            if (fm) {
+                setClient(prev => ({
+                    ...prev,
+                    identityVerification: {
+                        ...(prev?.identityVerification || {}),
+                        faceMatchScore: fm.score,
+                        faceMatchDistance: fm.distance,
+                        faceMatchStatus: fm.status,
+                        faceMatchMessage: fm.message,
+                        faceMatchCheckedAt: new Date().toISOString()
+                    }
+                }));
+            }
+        } catch (error) {
+            alert('Erro ao comparar rostos: ' + (error.response?.data?.message || error.message));
+        } finally {
+            setFaceMatchLoading(false);
+        }
+    };
 
     const handleVerifyIdentityPair = async (status = 'approved', reason = '') => {
         try {
@@ -1135,6 +1255,80 @@ const ClientProfile = () => {
                             </div>
                         </div>
 
+                        {/* Indicador: Estado Geral da Documentação (Análise Global) */}
+                        {globalAnalysis && (
+                            <div style={{
+                                marginBottom: '1.25rem',
+                                padding: '1rem 1.15rem',
+                                borderRadius: '14px',
+                                background: 'var(--bg-main)',
+                                border: '1px solid var(--border-light)'
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.6rem' }}>
+                                    <div>
+                                        <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                                            Estado Geral da Documentação
+                                        </div>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
+                                            <span style={{
+                                                fontSize: '0.88rem',
+                                                fontWeight: 800,
+                                                padding: '0.25rem 0.7rem',
+                                                borderRadius: '999px',
+                                                background:
+                                                    globalAnalysis.overallState === 'Documentação aprovada' ? 'rgba(16,185,129,0.16)' :
+                                                    globalAnalysis.overallState === 'Pronta para aprovação final' ? 'rgba(37,99,235,0.16)' :
+                                                    globalAnalysis.overallState === 'Necessita de correcção' ? 'rgba(239,68,68,0.16)' :
+                                                    'rgba(245,158,11,0.16)',
+                                                color:
+                                                    globalAnalysis.overallState === 'Documentação aprovada' ? '#059669' :
+                                                    globalAnalysis.overallState === 'Pronta para aprovação final' ? '#2563eb' :
+                                                    globalAnalysis.overallState === 'Necessita de correcção' ? '#dc2626' :
+                                                    '#d97706',
+                                            }}>
+                                                {globalAnalysis.overallState}
+                                            </span>
+                                            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                                Aprovados: <strong>{globalAnalysis.summary?.approvedCount || 0}/{globalAnalysis.summary?.totalRequired || 6}</strong> • Pendentes: <strong>{globalAnalysis.summary?.pendingCount || 0}</strong> • Rejeitados: <strong>{globalAnalysis.summary?.rejectedCount || 0}</strong>
+                                            </span>
+                                        </div>
+                                    </div>
+                                    {globalAnalysis.overallState !== 'Documentação aprovada' && (
+                                        <button
+                                            type="button"
+                                            disabled={globalApproving}
+                                            onClick={handleGlobalApprove}
+                                            style={{
+                                                padding: '0.5rem 1rem',
+                                                borderRadius: '10px',
+                                                border: 'none',
+                                                background: globalAnalysis.overallState === 'Pronta para aprovação final' ? '#059669' : '#2563eb',
+                                                color: '#fff',
+                                                fontWeight: 700,
+                                                fontSize: '0.8rem',
+                                                cursor: globalApproving ? 'not-allowed' : 'pointer',
+                                                opacity: globalApproving ? 0.65 : 1,
+                                            }}
+                                        >
+                                            {globalApproving ? 'A aprovar...' : 'Aprovação Global Final'}
+                                        </button>
+                                    )}
+                                </div>
+                                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                    {globalAnalysis.recommendation}
+                                </div>
+                                {globalAnalysis.consistency?.inconsistencies?.length > 0 && (
+                                    <div style={{ marginTop: '0.55rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                                        {globalAnalysis.consistency.inconsistencies.map((inc, idx) => (
+                                            <div key={idx} style={{ fontSize: '0.78rem', color: '#dc2626', fontWeight: 600 }}>
+                                                • {inc.message}
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
                         {/* Painel de Validação Visual: BI (Frente e Verso) ↔ Foto Tirada pelo Cliente (Selfie) */}
                         {(latestIdentityDoc || latestIdentityBackDoc || latestSelfieDoc) && (
                             <div style={{
@@ -1773,22 +1967,37 @@ const ClientProfile = () => {
                             </div>
 
                             <div className="doc-preview-actions">
+                                {['identity_card', 'identity_back', 'bi', 'selfie'].includes(previewDoc.type) && latestIdentityDoc && latestSelfieDoc && (
+                                    <button
+                                        type="button"
+                                        disabled={faceMatchLoading}
+                                        onClick={handleRunFaceMatch}
+                                        className="btn-action"
+                                        style={{ background: '#7c3aed', color: '#fff' }}
+                                    >
+                                        <FiUser size={15} /> {faceMatchLoading ? 'A comparar rostos...' : 'Comparar Rostos (IA)'}
+                                    </button>
+                                )}
                                 {!previewDoc.isVerified ? (
                                     <>
                                         <button
                                             type="button"
-                                            onClick={() => handleVerifyDocument(previewDoc._id, true)}
+                                            disabled={verifyingDocId === previewDoc._id}
+                                            onClick={() => handleVerifyDocument(previewDoc._id, 'approved')}
                                             className="btn-action"
-                                            style={{ background: '#10b981', color: '#fff' }}
+                                            style={{
+                                                background: '#10b981',
+                                                color: '#fff',
+                                                opacity: verifyingDocId === previewDoc._id ? 0.65 : 1,
+                                                cursor: verifyingDocId === previewDoc._id ? 'not-allowed' : 'pointer',
+                                            }}
                                         >
-                                            <FiCheck size={15} /> Aprovar
+                                            <FiCheck size={15} /> {verifyingDocId === previewDoc._id ? 'A aprovar...' : 'Aprovar'}
                                         </button>
                                         <button
                                             type="button"
-                                            onClick={() => {
-                                                const reason = window.prompt('Motivo da rejeição:');
-                                                if (reason) handleVerifyDocument(previewDoc._id, false, reason);
-                                            }}
+                                            disabled={verifyingDocId === previewDoc._id}
+                                            onClick={() => setRejectModalDoc(previewDoc)}
                                             className="btn-action"
                                             style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)' }}
                                         >
@@ -1830,7 +2039,27 @@ const ClientProfile = () => {
 
                         <div className="doc-preview-body">
                             {['identity_card', 'identity_back', 'bi', 'selfie'].includes(previewDoc.type) && (latestIdentityDoc || latestIdentityBackDoc || latestSelfieDoc) ? (
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', width: '100%', padding: '1rem' }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', width: '100%', padding: '1rem' }}>
+                                    {client?.identityVerification?.faceMatchStatus && client.identityVerification.faceMatchStatus !== 'pending' && (
+                                        <div style={{
+                                            padding: '0.7rem 1rem',
+                                            borderRadius: '10px',
+                                            background: client.identityVerification.faceMatchStatus === 'matched' ? 'rgba(16,185,129,0.15)' : client.identityVerification.faceMatchStatus === 'review' ? 'rgba(245,158,11,0.15)' : 'rgba(239,68,68,0.15)',
+                                            border: `1px solid ${client.identityVerification.faceMatchStatus === 'matched' ? '#10b981' : client.identityVerification.faceMatchStatus === 'review' ? '#f59e0b' : '#ef4444'}`,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            flexWrap: 'wrap',
+                                            gap: '0.5rem',
+                                            color: '#f8fafc'
+                                        }}>
+                                            <div style={{ fontSize: '0.84rem' }}>
+                                                <strong>Comparação Facial (IA): {client.identityVerification.faceMatchScore ?? 0}%</strong>
+                                                {client.identityVerification.faceMatchMessage ? ` — ${client.identityVerification.faceMatchMessage}` : ''}
+                                            </div>
+                                        </div>
+                                    )}
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', width: '100%' }}>
                                     <div style={{ background: '#0f172a', borderRadius: '14px', border: '1px solid rgba(255,255,255,0.1)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                                         <div style={{ padding: '0.6rem 0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                                             <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>1. BI (Frente)</strong>
@@ -1882,6 +2111,7 @@ const ClientProfile = () => {
                                             />
                                         </div>
                                     </div>
+                                </div>
                                 </div>
                             ) : previewLoading ? (
                                 <p style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>A carregar documento seguro...</p>
@@ -1957,6 +2187,20 @@ const ClientProfile = () => {
                     </div>
                 </div>
             )}
+            <SmartRejectModal
+                isOpen={Boolean(rejectModalDoc)}
+                docLabel={rejectModalDoc?.type || 'Documento'}
+                systemProblem={
+                    globalAnalysis?.consistency?.inconsistencies?.map(i => i.message).join(' ') || ''
+                }
+                submitting={Boolean(verifyingDocId)}
+                onClose={() => setRejectModalDoc(null)}
+                onConfirm={async (payload) => {
+                    if (!rejectModalDoc?._id) return;
+                    await handleVerifyDocument(rejectModalDoc._id, 'rejected', payload);
+                    setRejectModalDoc(null);
+                }}
+            />
         </Layout >
     );
 };

@@ -7,23 +7,32 @@ import {
     Alert,
     ScrollView,
     Modal,
-    Platform
+    Platform,
+    TextInput,
+    ActivityIndicator
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
 import { useAlert } from '../../context/AlertContext';
 import { registerForPushNotificationsAsync, updatePushTokenOnServer } from '../../services/pushNotificationService';
 import { isWebPushSupported, getWebPushPermission, subscribeToWebPush } from '../../services/webPush';
-import { notificationService } from '../../services';
+import { notificationService, clientService } from '../../services';
 import { PRIVACY_POLICY_URL, TERMS_URL, openLegalUrl } from '../../constants/legal';
-import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass, Bell, CheckCircle2, Shield } from 'lucide-react-native';
+import { FileText, LogOut, Trash2, PenTool, ChevronRight, ShieldAlert, ShieldCheck, Clock, AlertCircle, Building2, Compass, Bell, CheckCircle2, Shield, Edit3, Calendar, X } from 'lucide-react-native';
 import SecureDocumentImage from '../../components/SecureDocumentImage';
 
 export default function ProfileScreen({ navigation }) {
     const { user, logout, deleteAccount, updateUser } = useAuth();
     const { showAlert } = useAlert();
     const [isDeleteModalVisible, setDeleteModalVisible] = useState(false);
+    const [isEditModalVisible, setEditModalVisible] = useState(false);
+    const [editIdentityDocument, setEditIdentityDocument] = useState('');
+    const [editDateOfBirth, setEditDateOfBirth] = useState(null);
+    const [editDobText, setEditDobText] = useState('');
+    const [showDobPicker, setShowDobPicker] = useState(false);
+    const [savingProfile, setSavingProfile] = useState(false);
     const [webPushPerm, setWebPushPerm] = useState(() => (Platform.OS === 'web' ? getWebPushPermission() : 'native'));
     const [notifBusy, setNotifBusy] = useState(false);
 
@@ -128,6 +137,86 @@ export default function ProfileScreen({ navigation }) {
         setDeleteModalVisible(true);
     };
 
+    const formatDisplayDate = (dateVal) => {
+        if (!dateVal) return 'Não definida';
+        const d = new Date(dateVal);
+        if (isNaN(d.getTime())) return 'Não definida';
+        return d.toLocaleDateString('pt-PT');
+    };
+
+    const openEditProfileModal = () => {
+        setEditIdentityDocument(user?.identityDocument || '');
+        const parsed = user?.dateOfBirth ? new Date(user.dateOfBirth) : null;
+        const validDate = parsed && !isNaN(parsed.getTime()) ? parsed : null;
+        setEditDateOfBirth(validDate);
+        setEditDobText(
+            validDate
+                ? `${String(validDate.getDate()).padStart(2, '0')}/${String(validDate.getMonth() + 1).padStart(2, '0')}/${validDate.getFullYear()}`
+                : ''
+        );
+        setShowDobPicker(false);
+        setEditModalVisible(true);
+    };
+
+    const handleDobPickerChange = (event, selectedDate) => {
+        setShowDobPicker(false);
+        if (selectedDate && !isNaN(selectedDate.getTime())) {
+            setEditDateOfBirth(selectedDate);
+            setEditDobText(
+                `${String(selectedDate.getDate()).padStart(2, '0')}/${String(selectedDate.getMonth() + 1).padStart(2, '0')}/${selectedDate.getFullYear()}`
+            );
+        }
+    };
+
+    const parsePtDateText = (text) => {
+        const match = String(text || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        if (!match) return null;
+        const day = Number(match[1]);
+        const month = Number(match[2]);
+        const year = Number(match[3]);
+        const dt = new Date(year, month - 1, day);
+        if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) return null;
+        if (dt > new Date()) return null;
+        return dt;
+    };
+
+    const handleSaveProfileDetails = async () => {
+        const cleanBI = String(editIdentityDocument || '').trim();
+        let finalDob = editDateOfBirth;
+
+        if (Platform.OS === 'web' && editDobText.trim()) {
+            const parsedWeb = parsePtDateText(editDobText);
+            if (!parsedWeb) {
+                showAlert('Data Inválida', 'Informe a data de nascimento no formato DD/MM/AAAA.', 'warning');
+                return;
+            }
+            finalDob = parsedWeb;
+        }
+
+        if (!cleanBI && !finalDob) {
+            showAlert('Atenção', 'Preencha o número do BI ou a data de nascimento.', 'warning');
+            return;
+        }
+
+        setSavingProfile(true);
+        try {
+            const payload = {};
+            if (cleanBI) payload.identityDocument = cleanBI;
+            if (finalDob) payload.dateOfBirth = finalDob.toISOString();
+
+            await clientService.updateProfile(user._id, payload);
+            if (updateUser) {
+                await updateUser();
+            }
+            setEditModalVisible(false);
+            showAlert('Sucesso', 'Dados pessoais atualizados com sucesso!', 'success');
+        } catch (err) {
+            showAlert('Erro', err?.response?.data?.message || 'Não foi possível atualizar os dados.', 'error');
+        } finally {
+            setSavingProfile(false);
+        }
+    };
+
     const ProfileOption = ({ icon, title, subtitle, onPress, destructive }) => (
         <TouchableOpacity 
             style={styles.optionBtn} 
@@ -209,6 +298,9 @@ export default function ProfileScreen({ navigation }) {
 
                     <Text style={styles.userContact}>{user?.email || 'Sem email'}</Text>
                     <Text style={styles.userContact}>{user?.phone || 'Sem telefone'}</Text>
+                    <Text style={styles.userContact}>
+                        BI: {user?.identityDocument || 'Não informado'} • Nasc.: {formatDisplayDate(user?.dateOfBirth)}
+                    </Text>
                     
                     {user?.isVerified && !isIdentityMismatch ? (
                         <View style={[styles.badgeContainer, { backgroundColor: '#d1fae5', borderColor: '#a7f3d0', borderWidth: 1 }]}>
@@ -239,6 +331,13 @@ export default function ProfileScreen({ navigation }) {
                 <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Gestão e Documentos</Text>
                     
+                    <ProfileOption 
+                        icon={<Edit3 size={22} color="#0284c7" />}
+                        title="Editar BI e Data de Nascimento"
+                        subtitle={`BI: ${user?.identityDocument || 'Por preencher'} • Nasc.: ${formatDisplayDate(user?.dateOfBirth)}`}
+                        onPress={openEditProfileModal}
+                    />
+
                     <ProfileOption 
                         icon={<FileText size={22} color="#3b82f6" />}
                         title="Centro de Documentos"
@@ -305,21 +404,111 @@ export default function ProfileScreen({ navigation }) {
                     <Text style={styles.sectionTitle}>Opções de Conta</Text>
                     
                     <ProfileOption 
-                        icon={<LogOut size={22} color="#64748b" />}
-                        title="Terminar Sessão"
-                        onPress={handleLogout}
-                    />
-                    
-                    <ProfileOption 
                         icon={<Trash2 size={22} color="#ef4444" />}
                         title="Apagar Conta"
                         subtitle="Desativar conta permanentemente"
                         destructive={true}
                         onPress={handleDeleteAccount}
                     />
+
+                    <ProfileOption 
+                        icon={<LogOut size={22} color="#64748b" />}
+                        title="Terminar Sessão"
+                        onPress={handleLogout}
+                    />
                 </View>
 
             </ScrollView>
+
+            <Modal
+                visible={isEditModalVisible}
+                transparent={true}
+                animationType="fade"
+                onRequestClose={() => setEditModalVisible(false)}
+            >
+                <View style={styles.modalOverlay}>
+                    <View style={styles.editModalContent}>
+                        <View style={styles.editModalHeader}>
+                            <Text style={styles.editModalTitle}>Editar Dados Pessoais</Text>
+                            <TouchableOpacity onPress={() => setEditModalVisible(false)} style={{ padding: 4 }}>
+                                <X size={22} color="#64748b" />
+                            </TouchableOpacity>
+                        </View>
+
+                        <View style={styles.editFieldGroup}>
+                            <Text style={styles.editFieldLabel}>Número do BI</Text>
+                            <TextInput
+                                style={styles.editInput}
+                                placeholder="Ex: 110100123456B"
+                                placeholderTextColor="#94a3b8"
+                                value={editIdentityDocument}
+                                onChangeText={setEditIdentityDocument}
+                                autoCapitalize="characters"
+                            />
+                        </View>
+
+                        <View style={styles.editFieldGroup}>
+                            <Text style={styles.editFieldLabel}>Data de Nascimento</Text>
+                            {Platform.OS === 'web' ? (
+                                <TextInput
+                                    style={styles.editInput}
+                                    placeholder="DD/MM/AAAA"
+                                    placeholderTextColor="#94a3b8"
+                                    value={editDobText}
+                                    onChangeText={setEditDobText}
+                                    keyboardType="numbers-and-punctuation"
+                                />
+                            ) : (
+                                <>
+                                    <TouchableOpacity
+                                        style={styles.editDateBtn}
+                                        onPress={() => setShowDobPicker(true)}
+                                        activeOpacity={0.8}
+                                    >
+                                        <Calendar size={18} color="#64748b" style={{ marginRight: 8 }} />
+                                        <Text style={{ color: editDateOfBirth ? '#0f172a' : '#94a3b8', fontSize: 15 }}>
+                                            {editDateOfBirth ? formatDisplayDate(editDateOfBirth) : 'DD/MM/AAAA'}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    {showDobPicker && (
+                                        <DateTimePicker
+                                            value={editDateOfBirth || new Date(1995, 0, 1)}
+                                            mode="date"
+                                            display="default"
+                                            onChange={handleDobPickerChange}
+                                            maximumDate={new Date()}
+                                        />
+                                    )}
+                                </>
+                            )}
+                        </View>
+
+                        <View style={styles.modalActions}>
+                            <TouchableOpacity
+                                style={styles.modalBtnCancel}
+                                onPress={() => setEditModalVisible(false)}
+                                disabled={savingProfile}
+                                activeOpacity={0.7}
+                            >
+                                <Text style={styles.modalBtnCancelText}>Cancelar</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={styles.editModalBtnSave}
+                                onPress={handleSaveProfileDetails}
+                                disabled={savingProfile}
+                                activeOpacity={0.7}
+                            >
+                                {savingProfile ? (
+                                    <ActivityIndicator size="small" color="#ffffff" />
+                                ) : (
+                                    <Text style={styles.modalBtnDeleteText}>Guardar</Text>
+                                )}
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
 
             <Modal
                 visible={isDeleteModalVisible}
@@ -534,5 +723,65 @@ const styles = StyleSheet.create({
         color: '#ffffff',
         fontSize: 16,
         fontWeight: '700',
+    },
+    editModalContent: {
+        backgroundColor: '#ffffff',
+        borderRadius: 24,
+        padding: 24,
+        width: '100%',
+        maxWidth: 420,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 20 },
+        shadowOpacity: 0.15,
+        shadowRadius: 28,
+        elevation: 10,
+    },
+    editModalHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 20,
+    },
+    editModalTitle: {
+        fontSize: 20,
+        fontWeight: '800',
+        color: '#0f172a',
+    },
+    editFieldGroup: {
+        marginBottom: 16,
+    },
+    editFieldLabel: {
+        fontSize: 13,
+        fontWeight: '700',
+        color: '#475569',
+        marginBottom: 6,
+    },
+    editInput: {
+        borderWidth: 1.5,
+        borderColor: '#cbd5e1',
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        height: 50,
+        fontSize: 15,
+        color: '#0f172a',
+        backgroundColor: '#f8fafc',
+    },
+    editDateBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderWidth: 1.5,
+        borderColor: '#cbd5e1',
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        height: 50,
+        backgroundColor: '#f8fafc',
+    },
+    editModalBtnSave: {
+        flex: 1,
+        backgroundColor: '#2563eb',
+        paddingVertical: 16,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
 });

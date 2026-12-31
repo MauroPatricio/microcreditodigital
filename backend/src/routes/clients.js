@@ -8,6 +8,8 @@ import Credit from '../models/Credit.js';
 import Notification from '../models/Notification.js';
 import emailService from '../services/emailService.js';
 import { simulateOnboardingRisk } from '../services/confidenceService.js';
+import { compareClientIdentityDocs } from '../services/faceMatchService.js';
+import { notifyInstitutionActivity } from '../services/institutionActivityNotifier.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireFeature, requirePermission } from '../middleware/rbac.js';
 import { auditAction } from '../middleware/auditMiddleware.js';
@@ -177,17 +179,24 @@ router.post('/', protect, authorize('agent', 'manager', 'owner', 'super_admin', 
 
         await client.save();
 
-        // Disparar alerta por email de novo cliente para a microcrédito
-        try {
-            const inst = await Institution.findById(req.institutionId);
-            if (inst) {
-                await emailService.sendClientRegistrationAlert({
-                    institution: inst,
-                    client: client
-                });
-            }
-        } catch (alertErr) {
-            console.error('[Clients] Falha ao enviar alerta de novo cliente:', alertErr.message);
+        // Atualizar painel em tempo real e notificar proprietário + email configurado
+        if (req.institutionId) {
+            notifyInstitutionActivity({
+                institutionId: req.institutionId,
+                eventType: 'client_registered',
+                notificationType: 'general',
+                title: 'Novo Cliente Registado',
+                message: `O cliente ${client.name} (${client.phone || client.email || 'sem contacto'}) foi registado.`,
+                link: '/clients',
+                client,
+                detailsRows: [
+                    { label: 'Nome do Cliente', value: client.name },
+                    { label: 'Telefone', value: client.phone || '—' },
+                    { label: 'Email', value: client.email || '—' },
+                    { label: 'Nº do BI', value: client.identityDocument || 'Pendente' },
+                    { label: 'Registado por', value: req.user?.name || 'Operador' },
+                ],
+            });
         }
 
         console.log(`Client registered: ${client._id} by user ${req.user._id} in institution ${req.institutionId}`); // Added logging
@@ -589,13 +598,41 @@ router.post('/:id/documents', protect, upload.single('document'), async (req, re
             $push: { documents: document._id }
         });
 
+        let faceMatch = null;
+        if (['identity_card', 'bi', 'selfie'].includes(String(normalizedType || '').toLowerCase())) {
+            try {
+                faceMatch = await compareClientIdentityDocs(targetClient._id, { saveToUser: true });
+            } catch (faceErr) {
+                console.warn('Falha na comparação facial automática:', faceErr?.message || faceErr);
+            }
+        }
+
+        const docInstId = targetClient.institution || req.institutionId;
+        if (docInstId) {
+            notifyInstitutionActivity({
+                institutionId: docInstId,
+                eventType: 'document_submitted',
+                notificationType: 'general',
+                title: 'Nova Documentação Submetida',
+                message: `Documento (${normalizedType}) submetido para o cliente ${targetClient.name}.`,
+                link: '/documents/pending',
+                client: targetClient,
+                detailsRows: [
+                    { label: 'Cliente', value: targetClient.name },
+                    { label: 'Tipo de Documento', value: normalizedType },
+                    { label: 'Ficheiro', value: req.file.originalname },
+                ],
+            });
+        }
+
         res.status(201).json({
             success: true,
             message: statementAnalysis ? 'Documento enviado e analisado com sucesso' : 'Documento enviado com sucesso',
             data: {
                 document,
                 ...(statementAnalysis ? { statementAnalysis } : {}),
-                ...(riskEvaluation ? { riskEvaluation } : {})
+                ...(riskEvaluation ? { riskEvaluation } : {}),
+                ...(faceMatch ? { faceMatch } : {})
             }
         });
     } catch (error) {
@@ -659,10 +696,48 @@ router.post('/documents/me', protect, upload.single('document'), async (req, res
         }
         await User.findByIdAndUpdate(req.user._id, userUpdate);
 
+        let faceMatch = null;
+        if (['identity_card', 'bi', 'selfie'].includes(String(docType || '').toLowerCase())) {
+            try {
+                // Evita bloquear o upload se a primeira carga dos modelos WASM demorar mais que 10s
+                const facePromise = compareClientIdentityDocs(req.user._id, { saveToUser: true }).catch((faceErr) => {
+                    console.warn('Falha na comparação facial automática (cliente):', faceErr?.message || faceErr);
+                    return null;
+                });
+                faceMatch = await Promise.race([
+                    facePromise,
+                    new Promise((resolve) => setTimeout(() => resolve(null), 10000)),
+                ]);
+            } catch (faceErr) {
+                console.warn('Falha na comparação facial automática (cliente):', faceErr?.message || faceErr);
+            }
+        }
+
+        if (resolvedInstitution) {
+            notifyInstitutionActivity({
+                institutionId: resolvedInstitution,
+                eventType: 'document_submitted',
+                notificationType: 'general',
+                title: 'Nova Documentação Submetida',
+                message: `O cliente ${req.user.name} submeteu o documento (${docType}).`,
+                link: '/documents/pending',
+                client: req.user,
+                detailsRows: [
+                    { label: 'Cliente', value: req.user.name },
+                    { label: 'Telefone', value: req.user.phone || '—' },
+                    { label: 'Tipo de Documento', value: docType },
+                    { label: 'Ficheiro', value: req.file.originalname },
+                ],
+            });
+        }
+
         res.status(201).json({
             success: true,
             message: 'Documento enviado com sucesso',
-            data: { document }
+            data: {
+                document,
+                ...(faceMatch ? { faceMatch } : {})
+            }
         });
     } catch (error) {
         res.status(500).json({
